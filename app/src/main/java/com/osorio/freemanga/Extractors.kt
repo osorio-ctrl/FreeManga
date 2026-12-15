@@ -67,7 +67,7 @@ internal data class WorkInspection(val work: Work, val chapters: ChapterResult)
 object CatalogPolicy {
     fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
-    private fun searchKey(text: String): String = Normalizer.normalize(
+    internal fun searchKey(text: String): String = Normalizer.normalize(
         Normalizer.normalize(normalize(text), Normalizer.Form.NFD)
             .replace(Regex("(?<=\\p{IsLatin})\\p{M}+"), ""), Normalizer.Form.NFC)
     fun matches(work: Work, query: String): Boolean {

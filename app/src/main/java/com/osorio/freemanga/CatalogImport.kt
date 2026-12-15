@@ -11,11 +11,11 @@ internal class CatalogImport(context: Context, private val store: CatalogStore, 
 
     data class Progress(val hasMore: Boolean, val succeeded: Boolean)
 
-    suspend fun advance(onBatch: suspend () -> Unit = {}): Progress = importLock.withLock {
+    suspend fun advance(only: Set<String>? = null, onBatch: suspend () -> Unit = {}): Progress = importLock.withLock {
         var advanced = false
         var succeeded = false
         // Read the two primary sources first, then make progress on every configured source.
-        val sources = wrapper.adapters.sortedBy { if (it is TmoExtractor) 0 else 1 }
+        val sources = wrapper.adapters.filter { only == null || it.source.name in only }.sortedBy { if (it is TmoExtractor) 0 else 1 }
         for (adapter in sources) {
             val name = adapter.source.name
             val now = System.currentTimeMillis()

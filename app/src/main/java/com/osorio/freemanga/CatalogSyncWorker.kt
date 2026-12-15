@@ -6,24 +6,43 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
-    override suspend fun doWork():Result=withContext(Dispatchers.IO){
+    override suspend fun doWork():Result=syncLock.withLock { withContext(Dispatchers.IO){
+        val syncPrefs=applicationContext.getSharedPreferences("catalog-sync-local-first",0)
+        if(!inputData.getBoolean("force",false) && System.currentTimeMillis()-syncPrefs.getLong("lastAttempt",0)<TimeUnit.MINUTES.toMillis(30))
+            return@withContext Result.success()
+        syncPrefs.edit().putLong("lastAttempt",System.currentTimeMillis()).apply()
         val wrapper=WrapperExtractor()
         val store=CatalogStore(applicationContext)
         try{
-            val importer = CatalogImport(applicationContext, store, wrapper)
-            var ok = false
-            withTimeoutOrNull(TimeUnit.MINUTES.toMillis(6)) {
-                do {
-                    val progress = importer.advance()
-                    ok = ok || progress.succeeded
-                    if (progress.hasMore) delay(15_000)
-                } while (progress.hasMore)
+            val cloud=CatalogCloud(applicationContext,store)
+            cloud.seedBundled()
+            val cloudSources=cloud.sync()
+            var ok=cloudSources.isNotEmpty()
+            // Only sources missing from the central snapshot need on-device discovery.
+            val missing=Sources.all.map{it.name}.toSet()-cloudSources
+            if(missing.isNotEmpty()){
+                val importer=CatalogImport(applicationContext,store,wrapper)
+                withTimeoutOrNull(TimeUnit.MINUTES.toMillis(4)){
+                    repeat(2){
+                        val progress=importer.advance(only=missing)
+                        ok=ok||progress.succeeded
+                        if(!progress.hasMore)return@withTimeoutOrNull
+                        delay(15_000)
+                    }
+                }
             }
+            // Publish a coherent local snapshot once, rather than per result.
+            changes.value=changes.value+1
+            withTimeoutOrNull(30_000){CoverCache.warm(applicationContext,StarterCatalog.combine(store.search("")))}
             val prefs=applicationContext.getSharedPreferences("library",0)
             val saved=runCatching{
                 val a=JSONArray(prefs.getString("remote","[]"));(0 until a.length()).mapNotNull{i->
@@ -44,14 +63,25 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){Result.retry()}
         finally{store.close()}
-    }
+    } }
     companion object{
+        private val syncLock=Mutex()
+        private val changes=MutableStateFlow(0L)
+        val revision=changes.asStateFlow()
         private val network=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         fun schedule(context:Context){
             val manager=WorkManager.getInstance(context)
             val periodic=PeriodicWorkRequestBuilder<CatalogSyncWorker>(6,TimeUnit.HOURS)
                 .setConstraints(network).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.MINUTES).build()
             manager.enqueueUniquePeriodicWork("catalog-periodic",ExistingPeriodicWorkPolicy.KEEP,periodic)
+            val last=context.getSharedPreferences("catalog-sync-local-first",0).getLong("lastAttempt",0)
+            if(System.currentTimeMillis()-last>=TimeUnit.HOURS.toMillis(6))refresh(context,false)
+        }
+        fun refresh(context:Context,force:Boolean=true){
+            val work=OneTimeWorkRequestBuilder<CatalogSyncWorker>().setConstraints(network)
+                .setInputData(workDataOf("force" to force))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.MINUTES).build()
+            WorkManager.getInstance(context).enqueueUniqueWork("catalog-once-v1",ExistingWorkPolicy.KEEP,work)
         }
     }
 }

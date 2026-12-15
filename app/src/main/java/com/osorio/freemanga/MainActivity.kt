@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra("open_news", false)) newsIntent++
+        CoverCache.install(applicationContext)
         CatalogSyncWorker.schedule(applicationContext)
         NewPipeBridge.install(OkHttpClient())
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
@@ -123,46 +124,34 @@ class MainActivity : ComponentActivity() {
     }
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val store = remember { CatalogStore(context.applicationContext) }
-    val importer = remember { CatalogImport(context.applicationContext, store, wrapper) }
-    var homeWorks by remember { mutableStateOf(StarterCatalog.works) }
-    var refreshingHome by remember { mutableStateOf(true) }
-    var refresh by rememberSaveable { mutableIntStateOf(0) }
+    var homeIndex by remember { mutableStateOf(CatalogLocalIndex(StarterCatalog.works)) }
+    val homeWorks = homeIndex.works
     var selectedWork by remember { mutableStateOf<Work?>(null) }
-    LaunchedEffect(refresh, selectedWork == null) {
-        if (selectedWork != null) return@LaunchedEffect
-        suspend fun reloadCatalog() {
-            homeWorks = withContext(Dispatchers.IO) { StarterCatalog.combine(store.search("")) }
+    val catalogRevision by CatalogSyncWorker.revision.collectAsState()
+    suspend fun reloadLocalCatalog() {
+        val next = withContext(Dispatchers.IO) {
+            CatalogCloud(context.applicationContext,store).seedBundled()
+            CatalogLocalIndex(StarterCatalog.combine(store.search("")))
         }
-        reloadCatalog()
-        refreshingHome = true
-        try {
-            do {
-                val more = withContext(Dispatchers.IO) { importer.advance { reloadCatalog() }.hasMore }
-                if (more) delay(20_000)
-            } while (more)
-        } finally {
-            refreshingHome = false
-        }
+        homeIndex = next
     }
+    LaunchedEffect(catalogRevision) { reloadLocalCatalog() }
     var searchingSources by remember { mutableStateOf(false) }
     LaunchedEffect(query, search) {
-        if (!search || query.trim().length < 3) { searchingSources = false; return@LaunchedEffect }
-        delay(600)
-        val requested = query.trim()
-        searchingSources = true
+        if (!search || query.trim().length < 3) { searchingSources=false; return@LaunchedEffect }
+        delay(800)
+        val requested=query.trim()
+        // Normal searches never wait on a source. A miss gets a bounded, all-source fallback.
+        if (withContext(Dispatchers.Default) { homeIndex.find(requested).isNotEmpty() }) return@LaunchedEffect
+        searchingSources=true
         try {
-            wrapper.search(requested) { result ->
-                if (result.works.isNotEmpty()) {
-                    val found = withContext(Dispatchers.IO) {
-                        store.save(result)
-                        store.search(requested)
-                    }
-                    withContext(Dispatchers.Main.immediate) {
-                        homeWorks = StarterCatalog.combine(found + homeWorks)
-                    }
+            withContext(Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(90_000) {
+                    wrapper.search(requested) { result -> if(result.works.isNotEmpty())store.save(result) }
                 }
             }
-        } finally { searchingSources = false }
+            reloadLocalCatalog()
+        } finally { searchingSources=false }
     }
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
@@ -274,9 +263,9 @@ class MainActivity : ComponentActivity() {
         AnimatedContent(targetState=tab,modifier=Modifier.padding(insets).fillMaxSize(),
             transitionSpec={ (fadeIn(tween(240))+slideInHorizontally(tween(300)){it/10}) togetherWith (fadeOut(tween(180))+slideOutHorizontally(tween(250)){-it/12}) },label="navigation") { page ->
             if (page == 0) {
-                HomeCatalog(homeWorks, search, query, refreshingHome || searchingSources,
+                HomeCatalog(homeIndex, search, query, searchingSources,
                     onToggleSearch = { search = !search }, onQuery = { query = it },
-                    onRefresh = { refresh++ }, isSaved = ::isSaved, onOpen = ::selectBook, onSave = ::toggleWork)
+                    onRefresh = { CatalogSyncWorker.refresh(context.applicationContext) }, isSaved = ::isSaved, onOpen = ::selectBook, onSave = ::toggleWork)
             } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                 Spacer(Modifier.height(4.dp))
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -414,15 +403,11 @@ class MainActivity : ComponentActivity() {
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
-    var lookup by remember(w) { mutableStateOf(w.cover == null) }
-    val published by produceState<String?>(null, w, lookup) {
-        if (lookup && bundledCover(w) == null) value = PublishedImages.publishedCover(w)
-    }
-    val cover = coverModel(w, published ?: w.cover)
+    val cover = coverModel(w, w.cover)
     var failed by remember(cover){mutableStateOf(false)}
     Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
         if(cover!=null&&!failed){
-            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true;lookup=true})
+            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }
@@ -460,13 +445,14 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun HomeCatalog(
-    works: List<Work>, search: Boolean, query: String, refreshing: Boolean,
+    index: CatalogLocalIndex, search: Boolean, query: String, refreshing: Boolean,
     onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit
 ) {
     var section by rememberSaveable { mutableIntStateOf(0) }
+    val works = index.works
     val requested = if (search) query else ""
-    val matches = remember(works, requested) { works.filter { CatalogPolicy.matches(it, requested) } }
+    val matches = remember(index, requested) { index.find(requested) }
     val shelves = remember(matches, section, requested) {
         val all = mapOf("Todas las obras" to matches.sortedBy { CatalogPolicy.normalize(it.title) })
         val categories = groupedShelves(matches.map { it.category.ifBlank { "Sin categoría" } to it })
@@ -518,7 +504,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 }
             }
         }
-        if (refreshing) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green) }
+        // Keep existing shelves visible; no global loading indicator during background sync.
         if (shelves.isEmpty()) item("empty") {
             Text(if (refreshing) "Buscando obras disponibles…" else "Sin obras disponibles en esta sección")
         }
