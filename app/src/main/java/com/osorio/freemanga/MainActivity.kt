@@ -81,6 +81,10 @@ class MainActivity : ComponentActivity() {
     val wrapper = remember { WrapperExtractor() }
     val results = remember { mutableStateListOf<CatalogResult>() }
     val scope = rememberCoroutineScope()
+    val updater = remember { AppUpdate(context.applicationContext) }
+    var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
+    LaunchedEffect(Unit) { readyUpdate=updater.prepare() }
+    LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
     var job by remember { mutableStateOf<Job?>(null) }
     var loading by remember { mutableStateOf(false) }
     fun fetch() { job?.cancel(); results.clear(); loading=true; job=scope.launch { try { wrapper.search(query) { results.add(it) } } finally { if(kotlinx.coroutines.currentCoroutineContext().isActive) loading=false } } }
@@ -99,7 +103,7 @@ class MainActivity : ComponentActivity() {
                     when(page) {
                         0 -> { Symbol(Icons.Outlined.Notifications,"Noticias") { tab=4 }; Symbol(Icons.Outlined.Search,"Buscar",search) { search=!search } }
                         1 -> { Symbol(Icons.Outlined.AddCircleOutline,"Añadir") { tab=0; search=true }; Symbol(Icons.Outlined.MoreHoriz,"Vista",shelf==1) { shelf=1-shelf } }
-                        2 -> Symbol(Icons.Outlined.Settings,"Ajustes") { dialog="Ajustes" }
+                        2 -> Symbol(Icons.Outlined.Settings,"Ajustes") { dialog=if(readyUpdate!=null) "Actualización disponible" else "Ajustes" }
                         3 -> { Symbol(Icons.Outlined.Search,"Buscar clubs") { dialog="Clubs de demostración" }; Symbol(Icons.Outlined.Add,"Crear club") { dialog="Clubs de demostración" } }
                         4 -> { Symbol(Icons.Outlined.Notifications,"Alertas") { dialog="Noticias de demostración" }; Symbol(Icons.Outlined.Search,"Buscar obras") { tab=0;search=true } }
                     }
@@ -178,7 +182,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    if(dialog.isNotEmpty()) AlertDialog(onDismissRequest={dialog=""},text={Text(dialog)},confirmButton={IconButton(onClick={dialog=""}){Icon(Icons.Outlined.Check,"Cerrar")}})
+    if(dialog.isNotEmpty()) AlertDialog(onDismissRequest={dialog=""},text={Text(dialog)},confirmButton={IconButton(onClick={ if(dialog=="Actualización disponible") { readyUpdate?.let { if(updater.install(it)) dialog="" } } else if(dialog=="Ajustes") { dialog="";scope.launch { readyUpdate=updater.prepare(); if(readyUpdate==null) dialog="Sin actualización disponible" } } else dialog="" }){Icon(if(dialog=="Actualización disponible"||dialog=="Ajustes") Icons.Outlined.SystemUpdate else Icons.Outlined.Check,if(dialog=="Actualización disponible") "Instalar actualización" else if(dialog=="Ajustes") "Buscar actualización" else "Cerrar")}}, dismissButton={IconButton(onClick={dialog=""}){Icon(Icons.Outlined.Close,"Cerrar")}})
 }
 @Composable private fun Panel(content: @Composable ColumnScope.()->Unit) { Surface(shape=Round,color=Paper,shadowElevation=2.dp,modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)} }
 @Composable private fun Symbol(icon:ImageVector,label:String,selected:Boolean=false,onClick:()->Unit) {
