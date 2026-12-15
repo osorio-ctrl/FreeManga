@@ -32,7 +32,8 @@ object Sources {
         Source("TMO", "https://lectortmo.com/"),
         Source("WEBTOON", "https://www.webtoons.com/"),
         Source("MGeko", "https://www.mgeko.cc/"),
-        Source("NovelCool", "https://www.novelcool.com/")
+        Source("NovelCool", "https://www.novelcool.com/"),
+        Source("Naver Webtoon", "https://comic.naver.com/")
     )
     fun host(url: String): String? = runCatching {
         val u = URI(url)
@@ -118,6 +119,13 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
         val rows = parse(fetched.body, source, query)
         return CatalogResult(source, rows, if (rows.isEmpty()) Status.EMPTY else Status.OK)
     }
+    override suspend fun chapters(work: Work): ChapterResult {
+        if (Sources.match(work.url) != source) return ChapterResult(emptyList(), Status.ERROR, false, "Invalid source")
+        val response = fetchPublic(client, work.url, "text/html")
+        if(response.status != Status.OK) return ChapterResult(emptyList(), response.status, false, response.reason)
+        val rows=EpisodeIndex.parse(response.body,work,source)
+        return ChapterResult(rows,if(rows.isEmpty())Status.EMPTY else Status.OK,false,"Published links on this page only")
+    }
     companion object {
         fun parse(html: String, source: Source, query: String): List<Work> {
             val doc = Jsoup.parse(html, source.root)
@@ -129,7 +137,7 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
                 val url = a.absUrl("href")
                 if (Sources.host(url) != Sources.host(source.root)) return@mapNotNull null
                 val path = runCatching { URI(url).path }.getOrNull() ?: return@mapNotNull null
-                if (!paths.containsMatchIn(path) || path.contains("/chapter", true) ||
+                if ((!paths.containsMatchIn(path) && !EpisodeIndex.isSeriesLink(url, source)) || path.contains("/chapter", true) ||
                     path.contains("/reader", true) || path.contains("/lector", true) || path.contains("/leer/", true)) return@mapNotNull null
                 val img = a.selectFirst("img")
                 val name = a.attr("title").ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
