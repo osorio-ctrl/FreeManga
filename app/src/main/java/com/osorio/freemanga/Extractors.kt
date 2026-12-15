@@ -88,8 +88,8 @@ object CatalogPolicy {
             else listOf("number",c.volume.orEmpty(),number,c.language.lowercase(Locale.ROOT)).joinToString("|")
         }.values.toList()
 }
-private data class Fetch(val status: Status, val body: String = "", val reason: String? = null)
-private suspend fun fetchPublic(client: OkHttpClient, url: String, accept: String): Fetch =
+internal data class Fetch(val status: Status, val body: String = "", val reason: String? = null)
+internal suspend fun fetchPublic(client: OkHttpClient, url: String, accept: String, maxBytes: Long = 2_000_000L): Fetch =
     withContext(Dispatchers.IO) {
         // Only ordinary public requests. Never retry access restrictions or rate limits.
         for (attempt in 0..1) {
@@ -97,7 +97,7 @@ private suspend fun fetchPublic(client: OkHttpClient, url: String, accept: Strin
                 val result = client.newCall(Request.Builder().url(url)
                     .header("User-Agent", "FreeManga/0.2 (public catalog client)")
                     .header("Accept", accept).build()).execute().use { r ->
-                    val body = r.peekBody(2_000_000L).string()
+                    val body = r.peekBody(maxBytes).string()
                     val status = CatalogPolicy.status(r.code, body,
                         r.header("cf-mitigated").equals("challenge", true))
                     if (status == Status.OK) Fetch(status, body)
@@ -130,7 +130,14 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
         if (Sources.match(work.url) != source) return ChapterResult(emptyList(), Status.ERROR, false, "Invalid source")
         val response = fetchPublic(client, work.url, "text/html")
         if(response.status != Status.OK) return ChapterResult(emptyList(), response.status, false, response.reason)
-        val rows=EpisodeIndex.parse(response.body,work,source)
+        val listed = EpisodeIndex.parse(response.body, work, source)
+        // WEBTOON publishes the full episode menu on the first viewer page.
+        val first = if (source.name == "WEBTOON") listed.firstOrNull { it.number == "1" } else null
+        val menu = first?.let { episode ->
+            val viewer = fetchPublic(client, episode.url, "text/html", 8_000_000L)
+            if (viewer.status == Status.OK) EpisodeIndex.parse(viewer.body, work, source) else emptyList()
+        }.orEmpty()
+        val rows = (listed + menu).distinctBy(CatalogPolicy::chapterKey)
         return ChapterResult(rows,if(rows.isEmpty())Status.EMPTY else Status.OK,false,"Published links on this page only")
     }
     companion object {
@@ -150,8 +157,7 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
                 val img = a.selectFirst("img")
                 val name = a.attr("title").ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
                 if (name.length !in 1..180) return@mapNotNull null
-                // Restrict remote cover links to the same source; never follow ad domains.
-                val cover = img?.absUrl("src")?.takeIf { Sources.host(it) == Sources.host(source.root) || (source.name=="WEBTOON" && Sources.host(it) in setOf("webtoon-phinf.pstatic.net","swebtoon-phinf.pstatic.net")) }
+                val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang)
                     .takeIf { CatalogPolicy.matches(it, query) }
             }).take(40)
@@ -211,6 +217,7 @@ class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
                 for(i in 0 until data.length()){
                     val row=data.getJSONObject(i);val cid=row.getString("id");val a=row.getJSONObject("attributes")
                     fun field(k:String)=if(a.isNull(k))null else a.optString(k).takeIf{it.isNotBlank()}
+                    if (!field("externalUrl").isNullOrBlank() || a.optInt("pages", 0) <= 0) continue
                     found.add(ChapterLink(cid,field("title").orEmpty(),field("chapter"),field("volume"),field("translatedLanguage"),"https://mangadex.org/chapter/$cid",source.name))
                 }
                 offset+=data.length()

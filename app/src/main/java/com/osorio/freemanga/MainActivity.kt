@@ -14,6 +14,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -76,6 +77,7 @@ class MainActivity : ComponentActivity() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var newsFilter by rememberSaveable { mutableIntStateOf(0) }
     var category by rememberSaveable { mutableIntStateOf(-1) }
     var shelf by rememberSaveable { mutableIntStateOf(0) }
     var dialog by rememberSaveable { mutableStateOf("") }
@@ -129,6 +131,14 @@ class MainActivity : ComponentActivity() {
     }
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     var chapterResult by remember { mutableStateOf<ChapterResult?>(null) }
+    var readingChapter by remember { mutableStateOf<ChapterLink?>(null) }
+    var readerResult by remember { mutableStateOf<ReaderResult?>(null) }
+    var startReading by remember { mutableStateOf(false) }
+    fun selectBook(work: Work) {
+        chapterResult = null
+        selectedWork = work
+        startReading = true
+    }
     LaunchedEffect(selectedWork) {
         chapterResult=null
         selectedWork?.let { work ->
@@ -145,11 +155,21 @@ class MainActivity : ComponentActivity() {
     var updateSettings by remember{mutableStateOf(false)}
     var updateToken by remember{mutableStateOf("")}
     var tokenError by remember{mutableStateOf(false)}
-    var readingChapter by remember{mutableStateOf<ChapterLink?>(null)}
-    var readerResult by remember{mutableStateOf<ReaderResult?>(null)}
+
+    var readerAttempt by remember { mutableIntStateOf(0) }
     val chapterReader=remember{ChapterReader()}
     fun readChapter(chapter:ChapterLink){readerResult=null;readingChapter=chapter}
-    LaunchedEffect(readingChapter){readingChapter?.let{readerResult=chapterReader.load(it)}}
+    LaunchedEffect(selectedWork, chapterResult, startReading) {
+        if (startReading) {
+            val available = chapterResult?.chapters.orEmpty()
+            val first = available.minByOrNull { it.number?.toDoubleOrNull() ?: Double.MAX_VALUE }
+            if (first != null) {
+                startReading = false
+                readChapter(first)
+            }
+        }
+    }
+    LaunchedEffect(readingChapter,readerAttempt){readingChapter?.let{readerResult=chapterReader.load(it)}}
     var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
     LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
     LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
@@ -195,8 +215,9 @@ class MainActivity : ComponentActivity() {
                                     Symbol(when(r.status){ Status.OK->Icons.Outlined.CheckCircle; Status.BLOCKED->Icons.Outlined.Lock; Status.EMPTY->Icons.Outlined.SearchOff; Status.ERROR->Icons.Outlined.ErrorOutline },r.source.name+": "+r.status.name,r.status==Status.OK){open(r.source.root)}
                                 } }
                                 CatalogPolicy.unique(results.flatMap { it.works } + cachedWorks + StarterCatalog.works).filter { CatalogPolicy.matches(it,query) }.take(100).forEach { w ->
-                                    Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{chapterResult=null;selectedWork=w}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else CozyArt(0,Modifier.size(52.dp,72.dp))
+                                    Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{selectBook(w)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                                        val cover = coverModel(w)
+                                        if(cover!=null) AsyncImage(cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else CozyArt(0,Modifier.size(52.dp,72.dp))
                                         Column(Modifier.weight(1f).padding(8.dp)) { Text(w.title,maxLines=2); Text(w.source,style=MaterialTheme.typography.labelSmall) }
                                         Symbol(Icons.Outlined.BookmarkBorder,"Guardar "+w.title,remote.any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) { if(remote.none{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) remote.add(w) else remote.removeAll{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)};persistRemote() }
                                     } }
@@ -211,7 +232,7 @@ class MainActivity : ComponentActivity() {
                             CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
                             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=10.dp),horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.Bottom){
                                 homeWorks.take(3).forEachIndexed{i,w->
-                                    WorkCover(w,Modifier.weight(1f).height(if(i==1)166.dp else 142.dp),isSaved(w),{selectedWork=w},{toggleWork(w)})
+                                    WorkCover(w,Modifier.weight(1f).height(if(i==1)166.dp else 142.dp),isSaved(w),{selectBook(w)},{toggleWork(w)})
                                 }
                             }
                         }
@@ -231,7 +252,7 @@ class MainActivity : ComponentActivity() {
                         if(features.isEmpty() && category>=0)Text("Sin obras en esta categoría",style=MaterialTheme.typography.labelMedium,modifier=Modifier.align(Alignment.CenterHorizontally))
                         features.chunked(3).forEach{group->
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                group.forEach{w->WorkCover(w,Modifier.weight(1f).height(148.dp),isSaved(w),{selectedWork=w},{toggleWork(w)})}
+                                group.forEach{w->WorkCover(w,Modifier.weight(1f).height(148.dp),isSaved(w),{selectBook(w)},{toggleWork(w)})}
                                 repeat(3-group.size){Spacer(Modifier.weight(1f))}
                             }
                         }
@@ -239,19 +260,12 @@ class MainActivity : ComponentActivity() {
                     }
                     1 -> {
                         val ordered=if(shelf==0)remote.toList() else remote.reversed()
-                        if(ordered.isEmpty()){
-                            Panel{
-                                Text("Tu biblioteca",style=MaterialTheme.typography.titleMedium)
-                                Text("Pulsa + en una obra para guardarla.",style=MaterialTheme.typography.bodySmall)
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
-                                    homeWorks.take(3).forEach{w->WorkCover(w,Modifier.weight(1f).padding(3.dp).height(126.dp),false,{selectedWork=w},{toggleWork(w)})}
-                                }
-                            }
-                        }
-                        for(group in ordered.chunked(3)){
+                        if (ordered.isEmpty()) Text("Guarda tus favoritas con +", style=MaterialTheme.typography.labelMedium)
+                        val books = ordered.ifEmpty { homeWorks.take(6) }
+                        for(group in books.chunked(3)){
                             Column{
                                 Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.Bottom){
-                                    group.forEach{w->WorkCover(w,Modifier.weight(1f).height(155.dp),true,{selectedWork=w},{toggleWork(w)})}
+                                    group.forEach{w->WorkCover(w,Modifier.weight(1f).height(155.dp),isSaved(w),{selectBook(w)},{toggleWork(w)})}
                                     repeat(3-group.size){Spacer(Modifier.weight(1f))}
                                 }
                                 Box(Modifier.fillMaxWidth().height(11.dp).shadow(3.dp,RoundedCornerShape(4.dp)).background(Peach,RoundedCornerShape(4.dp)))
@@ -275,7 +289,7 @@ class MainActivity : ComponentActivity() {
                         Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.ChatBubbleOutline,Icons.Outlined.BarChart,Icons.Outlined.PieChart).forEachIndexed{i,v->Symbol(v,"Actividad del club "+(i+1)){dialog="Club de demostración"}}} }
                     }
                     4 -> {
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.WbSunny,Icons.Outlined.MenuBook,Icons.Outlined.Movie,Icons.Outlined.Campaign,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Filtro "+(i+1),category==i){category=i}}}
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.WbSunny,Icons.Outlined.MenuBook,Icons.Outlined.Movie,Icons.Outlined.Campaign,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Filtro "+(i+1),newsFilter==i){newsFilter=i}}}
                         CozyArt(13,Modifier.fillMaxWidth().height(150.dp).clickable{dialog="Actualizaciones de tu biblioteca"})
                         if(recentChapters.isNotEmpty()) Panel {
                             recentChapters.forEach { (work,chapter) ->
@@ -290,7 +304,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.AutoStories,"Capítulos",tint=Coral); Spacer(Modifier.width(12.dp)); LinearProgressIndicator(progress={.5f},modifier=Modifier.weight(1f),color=Green,trackColor=Sage);Symbol(Icons.Outlined.ChevronRight,"Abrir actualización"){dialog="Actualización de demostración"}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.RocketLaunch,"Novedades",tint=Coral);Spacer(Modifier.width(8.dp));homeWorks.take(3).forEach{w->WorkCover(w,Modifier.weight(1f).height(85.dp),isSaved(w),{selectedWork=w},{toggleWork(w)},false)};Symbol(Icons.Outlined.ChevronRight,"Abrir catálogo"){tab=0;search=true}} }
+                        Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.RocketLaunch,"Novedades",tint=Coral);Spacer(Modifier.width(8.dp));homeWorks.take(3).forEach{w->WorkCover(w,Modifier.weight(1f).height(85.dp),isSaved(w),{selectBook(w)},{toggleWork(w)},false)};Symbol(Icons.Outlined.ChevronRight,"Abrir catálogo"){tab=0;search=true}} }
                         Panel { Row(verticalAlignment=Alignment.CenterVertically){CozyArt(9,Modifier.size(49.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){Box(Modifier.fillMaxWidth(.8f).height(6.dp).background(Peach,Round));Box(Modifier.fillMaxWidth(.5f).height(6.dp).background(Sage,Round))}; Symbol(Icons.Outlined.ChevronRight,"Comunicado"){dialog="Noticia de demostración"}} }
                     }
                 }
@@ -302,12 +316,12 @@ class MainActivity : ComponentActivity() {
     readingChapter?.let{chapter->
         val result=readerResult
         val book=result?.chapter
-        if(book!=null)LocalComicReader(book.pages.map{Uri.parse(it)},book.credit,CatalogPolicy.chapterKey(chapter)){readingChapter=null}
+        if(book!=null)LocalComicReader(book.pages.map{Uri.parse(it)},book.credit,CatalogPolicy.chapterKey(chapter),book.referer){readingChapter=null}
         else AlertDialog(onDismissRequest={readingChapter=null},title={Text(chapter.title.ifBlank{chapter.number.orEmpty()})},text={
             if(result==null)LinearProgressIndicator(Modifier.fillMaxWidth())
             else Text(result.reason.orEmpty())
         },confirmButton={TextButton(onClick={readingChapter=null}){Text("Volver")}},dismissButton={
-            if(result!=null)TextButton(onClick={open(chapter.url)}){Text("Sitio original")}
+            if(result!=null)TextButton(onClick={readerResult=null;readerAttempt++}){Text("Reintentar")}
         })
     }
     if(updateSettings)AlertDialog(onDismissRequest={updateSettings=false;updateToken=""},title={Text("Actualizaciones privadas")},text={
@@ -324,13 +338,13 @@ class MainActivity : ComponentActivity() {
     }){Text("Guardar y comprobar")}},dismissButton={TextButton(onClick={updateSettings=false;updateToken=""}){Text("Cerrar")}})
     if(readingChapter==null)selectedWork?.let { work ->
         AlertDialog(onDismissRequest={selectedWork=null},title={Text(work.title,maxLines=2)},text={
-            Column(Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.heightIn(max=380.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 val result=chapterResult
-                if(result==null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(result==null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 else {
-                    if(result.chapters.isEmpty()) Text(if(result.status==Status.BLOCKED) "Acceso restringido" else "Sin episodios encontrados")
-                    if(!result.complete && result.chapters.isNotEmpty()) Text("Índice parcial",style=MaterialTheme.typography.labelSmall)
-                    CatalogPolicy.chapterGroups(result.chapters).forEach { variants ->
+                    if(result.chapters.isEmpty()) item { Text(if(result.status==Status.BLOCKED) "Acceso restringido" else "Sin episodios encontrados") }
+                    if(!result.complete && result.chapters.isNotEmpty()) item { Text("Índice parcial",style=MaterialTheme.typography.labelSmall) }
+                    items(CatalogPolicy.chapterGroups(result.chapters)) { variants ->
                         val chapter=variants.first()
                         var expanded by remember(chapter.id){mutableStateOf(false)}
                         Row(Modifier.fillMaxWidth().clickable{if(variants.size==1)readChapter(chapter) else expanded=!expanded}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -348,7 +362,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        },confirmButton={IconButton(onClick={open(work.url)}){Icon(Icons.Outlined.Public,"Abrir publicación original")}},dismissButton={IconButton(onClick={selectedWork=null}){Icon(Icons.Outlined.Close,"Cerrar")}})
+        },confirmButton={chapterResult?.chapters?.minByOrNull { it.number?.toDoubleOrNull() ?: Double.MAX_VALUE }?.let { first -> TextButton(onClick={readChapter(first)}){Text("Leer capítulo "+first.number.orEmpty())} }},dismissButton={IconButton(onClick={selectedWork=null}){Icon(Icons.Outlined.Close,"Cerrar")}})
     }
     if(dialog.isNotEmpty()) AlertDialog(onDismissRequest={dialog=""},text={Text(dialog)},confirmButton={IconButton(onClick={ if(dialog=="Actualización disponible") { readyUpdate?.let { if(updater.install(it)) dialog="" } } else if(dialog=="Ajustes") { dialog="";scope.launch { readyUpdate=updater.prepare(); if(readyUpdate==null) dialog="Sin actualización disponible" } } else dialog="" }){Icon(if(dialog=="Actualización disponible"||dialog=="Ajustes") Icons.Outlined.SystemUpdate else Icons.Outlined.Check,if(dialog=="Actualización disponible") "Instalar actualización" else if(dialog=="Ajustes") "Buscar actualización" else "Cerrar")}}, dismissButton={IconButton(onClick={dialog=""}){Icon(Icons.Outlined.Close,"Cerrar")}})
 }
@@ -360,10 +374,11 @@ class MainActivity : ComponentActivity() {
 }
 @Composable private fun CenterIcon(icon:ImageVector,tint:Color,label:String) { Box(Modifier.wrapContentSize(),contentAlignment=Alignment.Center){Icon(icon,label,tint=tint,modifier=Modifier.size(28.dp))} }
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
-    var failed by remember(w.cover){mutableStateOf(false)}
-    Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
-        if(w.cover!=null&&!failed){
-            AsyncImage(w.cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
+    val cover = coverModel(w)
+    var failed by remember(cover){mutableStateOf(false)}
+    Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
+        if(cover!=null&&!failed){
+            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }
@@ -372,6 +387,27 @@ class MainActivity : ComponentActivity() {
         }
         if(showSave)IconButton(onClick=onSave,modifier=Modifier.align(Alignment.BottomEnd).padding(4.dp).size(31.dp).background(Paper,CircleShape)){
             Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.Add,if(saved)"Quitar "+w.title else "Guardar "+w.title,tint=if(saved)Coral else Green,modifier=Modifier.size(17.dp))
+        }
+    }
+}
+
+
+@Composable private fun coverModel(work: Work): Any? {
+    val context = LocalContext.current
+    return remember(work) {
+        val local = if (work.source == "WEBTOON") when (EpisodeIndex.workId(work.url)) {
+            "1718" -> R.drawable.cover_1718
+            "7948" -> R.drawable.cover_7948
+            "2154" -> R.drawable.cover_2154
+            "1320" -> R.drawable.cover_1320
+            "679" -> R.drawable.cover_679
+            "2135" -> R.drawable.cover_2135
+            else -> null
+        } else null
+        local ?: work.cover?.let { url ->
+            coil.request.ImageRequest.Builder(context).data(url).apply {
+                Sources.match(work.url)?.let { setHeader("Referer", it.root) }
+            }.build()
         }
     }
 }

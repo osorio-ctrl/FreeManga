@@ -9,7 +9,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-data class ReadableChapter(val pages:List<String>,val credit:String)
+data class ReadableChapter(val pages:List<String>,val credit:String,val referer:String?=null)
 data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null)
 
 /** Use the provider's documented public reading API only. Never infer page URLs or access paid chapters. */
@@ -21,8 +21,18 @@ class ChapterReader {
         JSONObject(r.peekBody(2_000_000L).string())
     }
     suspend fun load(chapter:ChapterLink):ReaderResult=withContext(Dispatchers.IO){
-        if(chapter.source!="MangaDex"||Sources.match(chapter.url)?.name!="MangaDex")
-            return@withContext ReaderResult(reason="Esta fuente todavía no tiene un conector de lectura nativa autorizado.")
+        if(Sources.match(chapter.url)?.name!=chapter.source)
+            return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")
+        if (chapter.source != "MangaDex") {
+            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L)
+            if (response.status != Status.OK) return@withContext ReaderResult(reason =
+                if (response.status == Status.BLOCKED) "La fuente restringe este episodio."
+                else "No se pudo cargar el episodio. Comprueba tu conexión.")
+            val pages = PublishedImages.pages(response.body, chapter)
+            return@withContext if (pages.isEmpty())
+                ReaderResult(reason="La fuente no publicó imágenes de lectura accesibles para este episodio.")
+            else ReaderResult(ReadableChapter(pages, chapter.source, Sources.match(chapter.url)?.root))
+        }
         val id=chapter.id
         if(!id.matches(Regex("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")))
             return@withContext ReaderResult(reason="Identificador de capítulo inválido.")

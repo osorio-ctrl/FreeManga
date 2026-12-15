@@ -29,7 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 
 /** Session-only reader for images explicitly selected through Android's document picker. */
 @Composable
-fun LocalComicReader(pages: List<Uri>, credit:String="", progressKey:String?=null, onClose: () -> Unit) {
+fun LocalComicReader(pages: List<Uri>, credit:String="", progressKey:String?=null, referer:String?=null, onClose: () -> Unit) {
     if(pages.isEmpty())return
     var vertical by remember { mutableStateOf(true) }
     var rtl by remember { mutableStateOf(false) }
@@ -41,7 +41,7 @@ fun LocalComicReader(pages: List<Uri>, credit:String="", progressKey:String?=nul
     LaunchedEffect(vertical,pager.currentPage,scroll.firstVisibleItemIndex){
         progressKey?.let{prefs.edit().putInt(it,if(vertical)scroll.firstVisibleItemIndex else pager.currentPage).apply()}
     }
-    fun imageModel(uri:Uri):Any=if(uri.scheme=="https")ImageRequest.Builder(context).data(uri).diskCachePolicy(CachePolicy.DISABLED).build() else uri
+    fun imageModel(uri:Uri):Any=if(uri.scheme=="https")ImageRequest.Builder(context).data(uri).apply { referer?.let { setHeader("Referer", it) } }.diskCachePolicy(CachePolicy.DISABLED).build() else uri
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Column(Modifier.fillMaxSize().background(Color(0xFF171511)).systemBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(4.dp),verticalAlignment=Alignment.CenterVertically) {
