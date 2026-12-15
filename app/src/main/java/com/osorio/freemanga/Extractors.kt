@@ -52,8 +52,7 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
             client.newCall(Request.Builder().url(source.root).header("User-Agent", "FreeManga/0.1 (personal catalog experiment)").build()).execute().use { r ->
                 if (r.code in listOf(401,403,429,503)) return@withContext CatalogResult(source, emptyList(), Status.BLOCKED)
                 if (!r.isSuccessful) return@withContext CatalogResult(source, emptyList(), Status.ERROR)
-                val body = r.body?.byteStream()?.use { it.readNBytes(2_000_000) } ?: byteArrayOf()
-                val html = body.toString(Charsets.UTF_8)
+                val html = r.peekBody(2_000_000L).string()
                 if (html.contains("cf-chl-", true) || html.contains("<title>Just a moment", true)) return@withContext CatalogResult(source, emptyList(), Status.BLOCKED)
                 val rows = parse(html, source, query)
                 CatalogResult(source, rows, if (rows.isEmpty()) Status.EMPTY else Status.OK)

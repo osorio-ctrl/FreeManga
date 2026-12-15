@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import kotlin.math.*
@@ -82,7 +83,7 @@ class MainActivity : ComponentActivity() {
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     var loading by remember { mutableStateOf(false) }
-    fun fetch() { job?.cancel(); results.clear(); loading=true; job=scope.launch { try { wrapper.search(query) { results.add(it) } } finally { loading=false } } }
+    fun fetch() { job?.cancel(); results.clear(); loading=true; job=scope.launch { try { wrapper.search(query) { results.add(it) } } finally { if(kotlinx.coroutines.currentCoroutineContext().isActive) loading=false } } }
     Scaffold(containerColor=Cream, bottomBar={
         Row(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(topStart=24.dp,topEnd=24.dp)).navigationBarsPadding().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
             tabs.forEachIndexed { i, icon -> Symbol(icon,names[i],tab==i) { tab=i; search=false } }
@@ -128,7 +129,7 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
                             listOf(Icons.Outlined.Spa,Icons.Outlined.AutoAwesome,Icons.Outlined.Public,Icons.Outlined.DarkMode).forEachIndexed { i,icon -> Symbol(icon,listOf("Naturaleza","Fantasía","Aventura","Noche")[i],category==i){category=if(category==i)-1 else i} }
                         }
-                        CenterIcon(Icons.Outlined.EmojiEvents,Honey,"Destacados")
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) { CenterIcon(Icons.Outlined.EmojiEvents,Honey,"Destacados") }
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             val ids=if(category<0) listOf(5,6,7) else listOf(category,(category+3)%8,(category+5)%8)
                             ids.forEach { Cover(it,Modifier.weight(1f).height(121.dp),saved.contains(it)){toggle(it)} }
@@ -155,7 +156,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxWidth().height(156.dp),contentAlignment=Alignment.Center) { Art(9,Modifier.size(126.dp).clip(CircleShape)); CircularProgressIndicator(progress={0.72f},modifier=Modifier.size(143.dp),color=Green,trackColor=Sage,strokeWidth=4.dp) }
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.MenuBook,Icons.Outlined.Star,Icons.Outlined.LocalFireDepartment,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Insignia "+(i+1),true){dialog="Insignia de demostración"}} }
                         Panel { Icon(Icons.Outlined.CalendarMonth,"Calendario de lectura",tint=Ink); repeat(4){r->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){repeat(7){c->Box(Modifier.size(12.dp).background(if((r*7+c)%3==0) Green.copy(alpha=.45f+(c%3)*.2f) else Sage,CircleShape))}}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Outlined.Groups,"Amigos",tint=Ink);Spacer(Modifier.weight(1f));repeat(3){Art(9+it%2,Modifier.size(36.dp).clip(CircleShape))};Symbol(Icons.Outlined.AddCircleOutline,"Añadir amigo"){dialog="Perfil local de demostración"} } }
+                        Panel { Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Outlined.Groups,"Amigos",tint=Ink);Spacer(Modifier.weight(1f));repeat(3){Art(9,Modifier.size(36.dp).clip(CircleShape))};Symbol(Icons.Outlined.AddCircleOutline,"Añadir amigo"){dialog="Perfil local de demostración"} } }
                         Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.Notifications,Icons.Outlined.DarkMode,Icons.Outlined.Download,Icons.Outlined.Tune).forEachIndexed{i,v->Symbol(v,listOf("Alertas","Tema","Descargas","Preferencias")[i]){dialog="Ajustes de demostración"}} } }
                     }
                     3 -> {
@@ -185,7 +186,7 @@ class MainActivity : ComponentActivity() {
     val color by animateColorAsState(if(selected)Sage else Color.Transparent,tween(200),label="selection")
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
-@Composable private fun CenterIcon(icon:ImageVector,tint:Color,label:String) { Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){Icon(icon,label,tint=tint,modifier=Modifier.size(28.dp))} }
+@Composable private fun CenterIcon(icon:ImageVector,tint:Color,label:String) { Box(Modifier.wrapContentSize(),contentAlignment=Alignment.Center){Icon(icon,label,tint=tint,modifier=Modifier.size(28.dp))} }
 @Composable private fun Cover(id:Int,modifier:Modifier,saved:Boolean,onClick:()->Unit) {
     Box(modifier) { Art(id,Modifier.fillMaxSize()); Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Paper,CircleShape)){Symbol(if(saved)Icons.Outlined.Favorite else Icons.Outlined.Add,"Ilustración de muestra "+(id+1),saved,onClick)} }
 }
