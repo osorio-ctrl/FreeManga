@@ -37,6 +37,9 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -60,6 +63,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        CatalogSyncWorker.schedule(applicationContext)
         NewPipeBridge.install(OkHttpClient())
         setContent { MaterialTheme(colorScheme = lightColorScheme(primary=Green, background=Cream, surface=Paper, onSurface=Ink)) { FreeManga() } }
     }
@@ -76,9 +80,9 @@ class MainActivity : ComponentActivity() {
     val prefs = remember { context.getSharedPreferences("library", 0) }
     val saved = remember { mutableStateListOf<Int>().apply { addAll(prefs.getStringSet("demo", setOf("0","1","2"))!!.mapNotNull { it.toIntOrNull() }.sorted()) } }
     val remote = remember { mutableStateListOf<Work>().apply {
-        runCatching { val a = org.json.JSONArray(prefs.getString("remote", "[]")); for (i in 0 until a.length()) { val o=a.getJSONObject(i); add(Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank { null })) } }
+        runCatching { val a = org.json.JSONArray(prefs.getString("remote", "[]")); for (i in 0 until a.length()) { val o=a.getJSONObject(i); add(CatalogStore.decodeWork(o)) } }
     } }
-    fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(org.json.JSONObject().put("title",it.title).put("url",it.url).put("source",it.source).put("cover",it.cover.orEmpty())) }; prefs.edit().putString("remote",a.toString()).apply() }
+    fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(CatalogStore.encodeWork(it)) }; prefs.edit().putString("remote",a.toString()).apply() }
     fun toggle(id: Int) { if (!saved.remove(id)) saved.add(id); prefs.edit().putStringSet("demo", saved.map { it.toString() }.toSet()).apply() }
     fun open(url: String) {
         if(Sources.match(url)==null)return
@@ -92,17 +96,47 @@ class MainActivity : ComponentActivity() {
     }
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val results = remember { mutableStateListOf<CatalogResult>() }
+    val store = remember { CatalogStore(context.applicationContext) }
+    var cachedWorks by remember { mutableStateOf<List<Work>>(emptyList()) }
+    var recentChapters by remember { mutableStateOf<List<Pair<Work,ChapterLink>>>(emptyList()) }
+    LaunchedEffect(query,remote.toList()) {
+        while(true){
+            val snapshot=remote.toList()
+            withContext(Dispatchers.IO){
+                store.search(query) to store.recent(snapshot)
+            }.let { cachedWorks=it.first;recentChapters=it.second }
+            delay(30_000)
+        }
+    }
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     var chapterResult by remember { mutableStateOf<ChapterResult?>(null) }
-    LaunchedEffect(selectedWork) { chapterResult=null; selectedWork?.let { chapterResult=wrapper.chapters(it) } }
+    LaunchedEffect(selectedWork) {
+        chapterResult=null
+        selectedWork?.let { work ->
+            val cached=withContext(Dispatchers.IO){store.chapters(work)}
+            if(cached.isNotEmpty())chapterResult=ChapterResult(cached,Status.OK,false,"Local index")
+            val fresh=wrapper.chapters(work)
+            val combined=withContext(Dispatchers.IO){store.saveChapters(work,fresh);store.chapters(work)}
+            chapterResult=if(combined.isEmpty())fresh else fresh.copy(chapters=combined,complete=false)
+        }
+    }
     val scope = rememberCoroutineScope()
     val updater = remember { AppUpdate(context.applicationContext) }
     var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
-    LaunchedEffect(Unit) { readyUpdate=updater.prepare() }
+    LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
     LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
     var job by remember { mutableStateOf<Job?>(null) }
     var loading by remember { mutableStateOf(false) }
-    fun fetch() { job?.cancel(); results.clear(); loading=true; job=scope.launch { try { wrapper.search(query) { results.add(it) } } finally { if(kotlinx.coroutines.currentCoroutineContext().isActive) loading=false } } }
+    fun fetch() {
+        job?.cancel(); results.clear(); loading=true
+        val requested=query
+        job=scope.launch {
+            try {
+                val fetched=wrapper.search(requested){results.add(it)}
+                cachedWorks=withContext(Dispatchers.IO){fetched.forEach(store::save);store.search(requested)}
+            } finally { if(kotlinx.coroutines.currentCoroutineContext().isActive)loading=false }
+        }
+    }
     Scaffold(containerColor=Cream, bottomBar={
         Row(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(topStart=24.dp,topEnd=24.dp)).navigationBarsPadding().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
             tabs.forEachIndexed { i, icon -> Symbol(icon,names[i],tab==i) { tab=i; search=false } }
@@ -132,7 +166,7 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)) { results.forEach { r ->
                                     Symbol(when(r.status){ Status.OK->Icons.Outlined.CheckCircle; Status.BLOCKED->Icons.Outlined.Lock; Status.EMPTY->Icons.Outlined.SearchOff; Status.ERROR->Icons.Outlined.ErrorOutline },r.source.name+": "+r.status.name,r.status==Status.OK){open(r.source.root)}
                                 } }
-                                CatalogPolicy.unique(results.flatMap { it.works }).take(60).forEach { w ->
+                                CatalogPolicy.unique(results.flatMap { it.works } + cachedWorks).filter { CatalogPolicy.matches(it,query) }.take(100).forEach { w ->
                                     Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{chapterResult=null;selectedWork=w}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                                         if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else Art(0,Modifier.size(52.dp,72.dp))
                                         Column(Modifier.weight(1f).padding(8.dp)) { Text(w.title,maxLines=2); Text(w.source,style=MaterialTheme.typography.labelSmall) }
@@ -187,7 +221,19 @@ class MainActivity : ComponentActivity() {
                     }
                     4 -> {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.WbSunny,Icons.Outlined.MenuBook,Icons.Outlined.Movie,Icons.Outlined.Campaign,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Filtro "+(i+1),category==i){category=i}}}
-                        Art(13,Modifier.fillMaxWidth().height(144.dp).clickable{dialog="Noticia de demostración"})
+                        Art(13,Modifier.fillMaxWidth().height(144.dp).clickable{dialog="Actualizaciones de tu biblioteca"})
+                        if(recentChapters.isNotEmpty()) Panel {
+                            recentChapters.forEach { (work,chapter) ->
+                                Row(Modifier.fillMaxWidth().clickable{open(chapter.url)}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                                    Icon(Icons.Outlined.AutoStories,"Episodio registrado",tint=Green)
+                                    Column(Modifier.weight(1f).padding(horizontal=8.dp)){
+                                        Text(work.title,maxLines=1)
+                                        Text(chapter.title.ifBlank{chapter.number.orEmpty()},style=MaterialTheme.typography.labelSmall,maxLines=1)
+                                    }
+                                    chapter.language?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
+                                }
+                            }
+                        }
                         Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.AutoStories,"Capítulos",tint=Coral); Spacer(Modifier.width(12.dp)); LinearProgressIndicator(progress={.5f},modifier=Modifier.weight(1f),color=Green,trackColor=Sage);Symbol(Icons.Outlined.ChevronRight,"Abrir actualización"){dialog="Actualización de demostración"}} }
                         Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.RocketLaunch,"Novedades",tint=Coral);Spacer(Modifier.width(8.dp));listOf(5,3,1).forEach{Art(it,Modifier.weight(1f).height(72.dp))};Symbol(Icons.Outlined.ChevronRight,"Abrir novedades"){dialog="Noticias de demostración"}} }
                         Panel { Row(verticalAlignment=Alignment.CenterVertically){Art(9,Modifier.size(49.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){Box(Modifier.fillMaxWidth(.8f).height(6.dp).background(Peach,Round));Box(Modifier.fillMaxWidth(.5f).height(6.dp).background(Sage,Round))}; Symbol(Icons.Outlined.ChevronRight,"Comunicado"){dialog="Noticia de demostración"}} }
