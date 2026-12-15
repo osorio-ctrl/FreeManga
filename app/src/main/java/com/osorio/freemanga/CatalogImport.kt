@@ -1,13 +1,13 @@
 package com.osorio.freemanga
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 
 internal class CatalogImport(context: Context, private val store: CatalogStore, private val wrapper: WrapperExtractor) {
-    private val progress = context.getSharedPreferences("catalog-import", Context.MODE_PRIVATE)
+    // Revisit pages skipped by the old reader-validation filter, without deleting saved works.
+    private val progress = context.getSharedPreferences("catalog-import-v2", Context.MODE_PRIVATE)
 
     data class Progress(val hasMore: Boolean, val succeeded: Boolean)
 
