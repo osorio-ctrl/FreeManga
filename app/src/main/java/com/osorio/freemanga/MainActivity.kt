@@ -484,7 +484,27 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
     if (shelves.isNotEmpty()) {
         key(section, query) {
-            ShelfPager(shelves, isSaved, onOpen, onSave)
+            if (section == 1 || section == 2) {
+                // The enclosing Home column scrolls vertically through groups.
+                // Each group's works retain their independent horizontal scroll.
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    shelves.forEach { (label, books) ->
+                        key(label) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("$label · ${books.size}", modifier = Modifier.fillMaxWidth(),
+                                    style = MaterialTheme.typography.titleSmall)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    items(books, key = CatalogStore::workKey) { book ->
+                                        WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                ShelfPager(shelves, isSaved, onOpen, onSave)
+            }
         }
     } else {
         Text(if (refreshing) "Buscando obras disponibles…" else "Sin obras disponibles en esta sección")

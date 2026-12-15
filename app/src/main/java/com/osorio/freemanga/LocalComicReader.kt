@@ -1,6 +1,11 @@
 package com.osorio.freemanga
 
 import android.net.Uri
+import android.os.Build
+import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
+import android.view.ViewTreeObserver
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -68,9 +73,37 @@ internal fun LocalComicReader(
         DisposableEffect(view) {
             val window = (view.parent as? DialogWindowProvider)?.window
             val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsetsCompat.Type.systemBars())
-            onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+            if (window != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+                window.setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
+                window.decorView.setPadding(0, 0, 0, 0)
+                window.attributes = window.attributes.apply {
+                    width = WindowManager.LayoutParams.MATCH_PARENT
+                    height = WindowManager.LayoutParams.MATCH_PARENT
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        setFitInsetsTypes(0)
+                        setFitInsetsSides(0)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+            }
+            fun immerse() {
+                controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller?.hide(WindowInsetsCompat.Type.systemBars())
+            }
+            val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                if (focused) immerse()
+            }
+            view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+            immerse()
+            onDispose {
+                if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
         }
         BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
         ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = drawer.isOpen, scrimColor = Color.Black.copy(alpha = .46f),
