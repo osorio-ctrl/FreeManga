@@ -158,18 +158,28 @@ class MainActivity : ComponentActivity() {
 
     var readerAttempt by remember { mutableIntStateOf(0) }
     val chapterReader=remember{ChapterReader()}
+    val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
     fun readChapter(chapter:ChapterLink){readerResult=null;readingChapter=chapter}
     LaunchedEffect(selectedWork, chapterResult, startReading) {
         if (startReading) {
             val available = chapterResult?.chapters.orEmpty()
-            val first = available.minByOrNull { it.number?.toDoubleOrNull() ?: Double.MAX_VALUE }
+            val previous = selectedWork?.let { lastChapter.getString(CatalogStore.workKey(it), null) }
+            val first = available.firstOrNull { CatalogPolicy.chapterKey(it) == previous } ?: available.minByOrNull { it.number?.toDoubleOrNull() ?: Double.MAX_VALUE }
             if (first != null) {
                 startReading = false
                 readChapter(first)
             }
         }
     }
-    LaunchedEffect(readingChapter,readerAttempt){readingChapter?.let{readerResult=chapterReader.load(it)}}
+    LaunchedEffect(readingChapter,readerAttempt){
+        readingChapter?.let { chapter ->
+            val result = chapterReader.load(chapter)
+            readerResult = result
+            if (result.chapter != null) selectedWork?.let { work ->
+                lastChapter.edit().putString(CatalogStore.workKey(work), CatalogPolicy.chapterKey(chapter)).apply()
+            }
+        }
+    }
     var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
     LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
     LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
@@ -374,11 +384,15 @@ class MainActivity : ComponentActivity() {
 }
 @Composable private fun CenterIcon(icon:ImageVector,tint:Color,label:String) { Box(Modifier.wrapContentSize(),contentAlignment=Alignment.Center){Icon(icon,label,tint=tint,modifier=Modifier.size(28.dp))} }
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
-    val cover = coverModel(w)
+    var lookup by remember(w) { mutableStateOf(w.cover == null) }
+    val published by produceState<String?>(null, w, lookup) {
+        if (lookup && bundledCover(w) == null) value = PublishedImages.publishedCover(w)
+    }
+    val cover = coverModel(w, published ?: w.cover)
     var failed by remember(cover){mutableStateOf(false)}
     Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
         if(cover!=null&&!failed){
-            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
+            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true;lookup=true})
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }
@@ -392,10 +406,7 @@ class MainActivity : ComponentActivity() {
 }
 
 
-@Composable private fun coverModel(work: Work): Any? {
-    val context = LocalContext.current
-    return remember(work) {
-        val local = if (work.source == "WEBTOON") when (EpisodeIndex.workId(work.url)) {
+private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when (EpisodeIndex.workId(work.url)) {
             "1718" -> R.drawable.cover_1718
             "7948" -> R.drawable.cover_7948
             "2154" -> R.drawable.cover_2154
@@ -404,7 +415,12 @@ class MainActivity : ComponentActivity() {
             "2135" -> R.drawable.cover_2135
             else -> null
         } else null
-        local ?: work.cover?.let { url ->
+
+
+@Composable private fun coverModel(work: Work, coverUrl: String? = work.cover): Any? {
+    val context = LocalContext.current
+    return remember(work, coverUrl) {
+        bundledCover(work) ?: coverUrl?.let { url ->
             coil.request.ImageRequest.Builder(context).data(url).apply {
                 Sources.match(work.url)?.let { setHeader("Referer", it.root) }
             }.build()

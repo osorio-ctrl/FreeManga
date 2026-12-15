@@ -44,11 +44,14 @@ object EpisodeIndex {
                     // Generic mode: require an explicit chapter label or a published chapter link
                     // associated with this work. Never infer unpublished episode URLs.
                     val sameSeries=u.encodedPath.startsWith(root.encodedPath.trimEnd('/')+"/")
-                    val context=a.parents().take(3).any{p -> p.classNames().any{it.contains("chapter",true)||it.contains("episode",true)||it.contains("capitulo",true)}}
-                    val marked=label.find(title)?.groupValues?.get(1)
+                    val chapterList = a.closest("#chapterlist, #c_list, .chapter-list, .chp-item") != null
+                    val context=chapterList || a.parents().take(3).any{p -> p.classNames().any{it.contains("chapter",true)||it.contains("episode",true)||it.contains("capitulo",true)}}
+                    val marked=label.find(a.attr("title") + " " + title)?.groupValues?.get(1)
                     val path=pathNumber.find(u.encodedPath)?.groupValues?.get(1)
                     if(!sameSeries && !context)return@mapNotNull null
-                    num(marked?:path?:if(sameSeries)u.pathSegments.lastOrNull() else null)
+                    val numberedRow = a.closest("[data-num], [data-chapterno]")
+                    val rowNumber = numberedRow?.let { row -> row.attr("data-num").ifBlank { row.attr("data-chapterno") } }
+                    num(marked?:path?:rowNumber?:if(sameSeries)u.pathSegments.lastOrNull() else null)
                 }
             }?:return@mapNotNull null
             val lang=a.attr("hreflang").takeIf{it.isNotBlank()}?:pageLang
