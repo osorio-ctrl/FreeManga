@@ -5,57 +5,60 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: freemanga-android-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    env:
-      FREEMANGA_KEYSTORE_BASE64: ${{ secrets.FREEMANGA_KEYSTORE_BASE64 }}
-      FREEMANGA_KEYSTORE_PASSWORD: ${{ secrets.FREEMANGA_KEYSTORE_PASSWORD }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: actions/setup-node@v4
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          node-version: '22'
+      - name: Use installed Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_HOME"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
       - name: Test
-        run: gradle :app:testDebugUnitTest --stacktrace
-      - name: Restore private signing key
-        if: env.FREEMANGA_KEYSTORE_BASE64 != '' && env.FREEMANGA_KEYSTORE_PASSWORD != ''
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+      - name: Build and verify persistent signed APK
+        shell: bash
         run: |
+          set -euo pipefail
           umask 077
-          printf '%s' "$FREEMANGA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/freemanga.p12"
-          echo "FREEMANGA_KEYSTORE_PATH=$RUNNER_TEMP/freemanga.p12" >> "$GITHUB_ENV"
-      - name: Build signed release
-        if: env.FREEMANGA_KEYSTORE_BASE64 != '' && env.FREEMANGA_KEYSTORE_PASSWORD != ''
-        run: |
-          gradle :app:assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk FreeManga.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs FreeManga.apk
-          python -c 'import hashlib,json,re; from pathlib import Path; p=Path("FreeManga.apk"); s=Path("app/build.gradle.kts").read_text(); Path("update.json").write_text(json.dumps({"versionCode":int(re.search(r"versionCode\s*=\s*(\d+)",s).group(1)),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))'
-      - name: Upload signed APK
-        if: env.FREEMANGA_KEYSTORE_BASE64 != '' && env.FREEMANGA_KEYSTORE_PASSWORD != ''
-        uses: actions/upload-artifact@v4
+          trap 'rm -rf "$RUNNER_TEMP/freemanga-signing"' EXIT
+          node scripts/prepare-android-signing.mjs
+          source "$RUNNER_TEMP/freemanga-signing/signing.env"
+          export FREEMANGA_VERSION_CODE="$GITHUB_RUN_NUMBER"
+          gradle :app:assembleRelease --no-daemon --stacktrace
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/FreeManga.apk
+          actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs out/FreeManga.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "$actual" = "$FREEMANGA_CERT_SHA256"
+          python -c 'import hashlib,json,os; from pathlib import Path; p=Path("out/FreeManga.apk"); Path("out/update.json").write_text(json.dumps({"versionCode":int(os.environ["FREEMANGA_VERSION_CODE"]),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))'
+      - uses: actions/upload-artifact@v4
         with:
           name: FreeManga-signed
-          path: |
-            FreeManga.apk
-            update.json
+          path: out/
           if-no-files-found: error
-      - name: Build temporary debug APK if signing not configured
-        if: env.FREEMANGA_KEYSTORE_BASE64 == '' || env.FREEMANGA_KEYSTORE_PASSWORD == ''
-        run: gradle :app:assembleDebug --stacktrace
-      - name: Upload temporary debug APK
-        if: env.FREEMANGA_KEYSTORE_BASE64 == '' || env.FREEMANGA_KEYSTORE_PASSWORD == ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: FreeManga-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Remove signing key
+      - name: Cleanup
         if: always()
-        run: rm -f "$RUNNER_TEMP/freemanga.p12"
+        run: rm -rf "$RUNNER_TEMP/freemanga-signing"
