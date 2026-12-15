@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
     fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(org.json.JSONObject().put("title",it.title).put("url",it.url).put("source",it.source).put("cover",it.cover.orEmpty())) }; prefs.edit().putString("remote",a.toString()).apply() }
     fun toggle(id: Int) { if (!saved.remove(id)) saved.add(id); prefs.edit().putStringSet("demo", saved.map { it.toString() }.toSet()).apply() }
     fun open(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
-    val wrapper = remember { WrapperExtractor() }
+    val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val results = remember { mutableStateListOf<CatalogResult>() }
     val scope = rememberCoroutineScope()
     val updater = remember { AppUpdate(context.applicationContext) }
@@ -117,11 +117,11 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)) { results.forEach { r ->
                                     Symbol(when(r.status){ Status.OK->Icons.Outlined.CheckCircle; Status.BLOCKED->Icons.Outlined.Lock; Status.EMPTY->Icons.Outlined.SearchOff; Status.ERROR->Icons.Outlined.ErrorOutline },r.source.name+": "+r.status.name,r.status==Status.OK){open(r.source.root)}
                                 } }
-                                results.flatMap { it.works }.take(60).forEach { w ->
+                                CatalogPolicy.unique(results.flatMap { it.works }).take(60).forEach { w ->
                                     Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{open(w.url)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                                         if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else Art(0,Modifier.size(52.dp,72.dp))
                                         Column(Modifier.weight(1f).padding(8.dp)) { Text(w.title,maxLines=2); Text(w.source,style=MaterialTheme.typography.labelSmall) }
-                                        Symbol(Icons.Outlined.BookmarkBorder,"Guardar "+w.title,remote.any{it.url==w.url}) { if(remote.none{it.url==w.url}) remote.add(w) else remote.removeAll{it.url==w.url};persistRemote() }
+                                        Symbol(Icons.Outlined.BookmarkBorder,"Guardar "+w.title,remote.any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) { if(remote.none{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) remote.add(w) else remote.removeAll{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)};persistRemote() }
                                     } }
                                 }
                             }
