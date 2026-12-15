@@ -3,7 +3,26 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val releaseStore = System.getenv("FREEMANGA_KEYSTORE_PATH")
+val releasePassword = System.getenv("FREEMANGA_KEYSTORE_PASSWORD")
 android {
+    signingConfigs {
+        if (!releaseStore.isNullOrBlank() && !releasePassword.isNullOrBlank()) {
+            create("permanent") {
+                storeFile = file(releaseStore)
+                storePassword = releasePassword
+                keyAlias = "freemanga"
+                keyPassword = releasePassword
+                storeType = "PKCS12"
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.findByName("permanent")
+            isMinifyEnabled = false
+        }
+    }
     namespace = "com.osorio.freemanga"
     compileSdk = 35
     defaultConfig {
