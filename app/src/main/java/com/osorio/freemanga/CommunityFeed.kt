@@ -1,0 +1,212 @@
+package com.osorio.freemanga
+
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
+import java.text.Normalizer
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
+
+internal data class Article(val title: String, val url: String, val tags: List<String>, val summary: String, val date: Long)
+internal data class Club(val title: String, val url: String, val source: String)
+internal data class Clubs(val items: List<Club>, val next: List<String>, val unavailable: Set<String> = emptySet())
+
+internal object CommunityFeed {
+    private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).followRedirects(false).build()
+    private const val newsFeed = "https://www.animenewsnetwork.com/news/rss.xml?ann-edition=w"
+    val directories = listOf(Club("Grupos de LectorTMO", "https://lectortmo.online/grupos", "LectorTMO"),
+        Club("Grupos de ZonaTMO", "https://zonatmo.org/groups", "ZonaTMO"))
+    val forum = "https://zonatmo.org/comunidad"
+    val initialClubs = listOf(
+        Club("Insomnio Colectivo", "https://lectortmo.online/grupos/insomnio-colectivo", "LectorTMO"),
+        Club("Shadow Scan", "https://lectortmo.online/grupos/shadow-scan", "LectorTMO"),
+        Club("DARK KNIGHTS TEAM", "https://zonatmo.org/groups/43/dark-knights-team", "ZonaTMO"),
+        Club("MiyagiComics", "https://zonatmo.org/groups/73/miyagi-sensei", "ZonaTMO")
+    )
+
+    suspend fun news(context: Context): List<Article> {
+        val response = fetchPublic(client, newsFeed, "application/rss+xml, application/xml")
+        val prefs = context.getSharedPreferences("community-cache", 0)
+        if (response.status == Status.OK) {
+            val articles = parseNews(response.body)
+            if (articles.isNotEmpty()) {
+                prefs.edit().putString("rss", response.body).apply()
+                return articles
+            }
+        }
+        return parseNews(prefs.getString("rss", "").orEmpty())
+    }
+
+    fun parseNews(body: String): List<Article> = Jsoup.parse(body, "", Parser.xmlParser()).select("item").mapNotNull { row ->
+        val url = row.selectFirst("link")?.text().orEmpty()
+        val title = row.selectFirst("title")?.text().orEmpty()
+        if (Sources.host(url) != "animenewsnetwork.com" || title.isBlank()) return@mapNotNull null
+        val date = runCatching {
+            ZonedDateTime.parse(row.selectFirst("pubDate")?.text().orEmpty(), DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond()
+        }.getOrDefault(0)
+        Article(title, url, row.select("category").eachText(), Jsoup.parse(row.selectFirst("description")?.text().orEmpty()).text(), date)
+    }.distinctBy(Article::url).sortedByDescending(Article::date)
+
+    suspend fun clubs(pages: List<String>): Clubs = coroutineScope {
+        val replies = pages.map { page -> async {
+            val directory = directories.firstOrNull { allowedDirectory(page, it) } ?: return@async Clubs(emptyList(), emptyList())
+            val response = fetchPublic(client, page, "text/html", 5_000_000L)
+            if (response.status != Status.OK) return@async Clubs(emptyList(), emptyList(), setOf(directory.source))
+            val doc = Jsoup.parse(response.body, page)
+            val path = if (directory.source == "ZonaTMO") Regex("/groups/\\d+/[^/]+/?") else Regex("/grupos/[^/]+/?")
+            val items = doc.select("main a[href], a[href]").mapNotNull { link ->
+                val url = link.absUrl("href")
+                val target = url.toHttpUrlOrNull() ?: return@mapNotNull null
+                if (target.host != page.toHttpUrlOrNull()?.host || !path.matches(target.encodedPath)) return@mapNotNull null
+                val title = link.selectFirst("h2,h3,h4,h5,[title]")?.let { it.text().ifBlank { it.attr("title") } }
+                    ?.takeIf(String::isNotBlank) ?: link.selectFirst("img[alt]")?.attr("alt")?.takeIf(String::isNotBlank)
+                    ?: link.text().substringBefore(" Grupo ").take(100)
+                title.takeIf(String::isNotBlank)?.let { Club(it, url, directory.source) }
+            }.distinctBy(Club::url)
+            val next = doc.selectFirst("a[rel=next]")?.absUrl("href")?.takeIf { it != page && allowedDirectory(it, directory) }
+            Clubs(items, listOfNotNull(next), if (items.isEmpty()) setOf(directory.source) else emptySet())
+        } }.map { it.await() }
+        Clubs(replies.flatMap(Clubs::items), replies.flatMap(Clubs::next), replies.flatMap(Clubs::unavailable).toSet())
+    }
+
+    private fun allowedDirectory(page: String, directory: Club): Boolean {
+        val url = page.toHttpUrlOrNull() ?: return false
+        val root = directory.url.toHttpUrlOrNull() ?: return false
+        return Sources.host(page) == Sources.host(directory.url) && url.encodedPath.trimEnd('/') == root.encodedPath.trimEnd('/')
+    }
+
+    private fun words(text: String) = " " + Normalizer.normalize(text, Normalizer.Form.NFD).lowercase()
+        .replace(Regex("\\p{M}+"), "").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim() + " "
+
+    fun about(article: Article, works: List<Work>): Boolean {
+        val text = words(article.title + " " + article.summary)
+        return works.any { work ->
+            (listOf(work.title) + work.aliases).map(::words).any { title -> title.trim().length >= 4 && title in text }
+        }
+    }
+}
+
+@Composable internal fun ClubsScreen(open: (String) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("followed-clubs", 0) }
+    var followed by remember {
+        mutableStateOf(runCatching { JSONArray(prefs.getString("groups", "[]")).objects()
+            .map { Club(it.getString("title"), it.getString("url"), it.getString("source")) } }.getOrDefault(emptyList()))
+    }
+    var clubs by remember { mutableStateOf(CommunityFeed.initialClubs) }
+    var loadPages by remember { mutableStateOf(CommunityFeed.directories.map(Club::url)) }
+    var next by remember { mutableStateOf(emptyList<String>()) }
+    var failed by remember { mutableStateOf(emptySet<String>()) }
+    var filter by remember { mutableStateOf("Todos") }
+    var query by remember { mutableStateOf("") }
+    LaunchedEffect(loadPages) {
+        if (loadPages.isEmpty()) return@LaunchedEffect
+        val result = CommunityFeed.clubs(loadPages)
+        clubs = (result.items + clubs).distinctBy(Club::url)
+        next = result.next
+        failed = result.unavailable
+        loadPages = emptyList()
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("Todos", "Seguidos").forEach { name -> FilterChip(filter == name, { filter = name }, label = { Text(name) }) }
+        TextButton(onClick = { open(CommunityFeed.forum) }) { Text("Foro de ZonaTMO") }
+    }
+    OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Buscar grupo") })
+    if (loadPages.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (failed.isNotEmpty()) {
+        Text("Sin conexión al directorio de ${failed.joinToString()}.", style = MaterialTheme.typography.bodySmall)
+        Row { CommunityFeed.directories.filter { it.source in failed }.forEach { directory ->
+            TextButton(onClick = { open(directory.url) }) { Text(directory.source) }
+        } }
+    }
+    val visible = (if (filter == "Seguidos") followed else clubs).filter { it.title.contains(query.trim(), true) }
+    if (visible.isEmpty()) Text(if (filter == "Seguidos") "Aún no sigues grupos." else "Sin grupos para esta búsqueda.")
+    visible.forEach { club ->
+        Panel {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).clickable { open(club.url) }.padding(6.dp)) {
+                    Text(club.title, style = MaterialTheme.typography.titleSmall)
+                    Text(club.source, style = MaterialTheme.typography.labelSmall)
+                }
+                val saved = followed.any { it.url == club.url }
+                IconButton(onClick = {
+                    followed = if (saved) followed.filterNot { it.url == club.url } else followed + club
+                    val array = JSONArray()
+                    followed.forEach { array.put(JSONObject().put("title", it.title).put("url", it.url).put("source", it.source)) }
+                    prefs.edit().putString("groups", array.toString()).apply()
+                }) {
+                    Icon(if (saved) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, if (saved) "Dejar de seguir" else "Seguir grupo")
+                }
+            }
+        }
+    }
+    if (next.isNotEmpty()) TextButton(onClick = { loadPages = next }) { Text("Más grupos") }
+    if (failed.isNotEmpty()) TextButton(onClick = { loadPages = CommunityFeed.directories.map(Club::url) }) { Text("Reintentar") }
+}
+
+@Composable internal fun NewsScreen(
+    works: List<Work>, chapters: List<Pair<Work, ChapterLink>>, open: (String) -> Unit, read: (Work, ChapterLink) -> Unit
+) {
+    val context = LocalContext.current
+    var articles by remember { mutableStateOf(emptyList<Article>()) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
+    var filter by remember { mutableStateOf("Mis obras") }
+    LaunchedEffect(refresh) {
+        loading = true
+        articles = CommunityFeed.news(context)
+        loading = false
+    }
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(listOf("Mis obras", "Anime", "Manga")) { name -> FilterChip(filter == name, { filter = name }, label = { Text(name) }) }
+    }
+    if (filter == "Mis obras" && chapters.isNotEmpty()) {
+        Text("Capítulos de tu biblioteca", style = MaterialTheme.typography.titleMedium)
+        chapters.forEach { (work, chapter) ->
+            Panel {
+                Row(Modifier.fillMaxWidth().clickable { read(work, chapter) }.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(work.title, style = MaterialTheme.typography.titleSmall)
+                        Text(chapter.title.ifBlank { "Capítulo ${chapter.number.orEmpty()}" }, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Outlined.ChevronRight, "Abrir capítulo")
+                }
+            }
+        }
+    }
+    val matches = if (filter == "Mis obras") articles.filter { CommunityFeed.about(it, works) }
+        else articles.filter { it.tags.any { tag -> tag.equals(filter, true) } }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else if (matches.isEmpty() && (filter != "Mis obras" || chapters.isEmpty())) {
+        Text(if (articles.isEmpty()) "Las noticias no están disponibles ahora." else "Sin novedades para esta sección.")
+    }
+    matches.forEach { article ->
+        Panel {
+            Column(Modifier.fillMaxWidth().clickable { open(article.url) }.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(article.title, style = MaterialTheme.typography.titleSmall)
+                if (article.summary.isNotBlank()) Text(article.summary, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                Text("Anime News Network · EN", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+    if (!loading) TextButton(onClick = { refresh++ }) { Text("Actualizar noticias") }
+}

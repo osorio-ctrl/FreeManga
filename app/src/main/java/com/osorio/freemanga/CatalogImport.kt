@@ -74,18 +74,20 @@ internal class CatalogImport(context: Context, private val store: CatalogStore, 
         val inspection = adapter.inspect(candidate)
         val work = inspection.work
         val chapters = inspection.chapters
-        val cover = work.cover ?: return null
         if (work.title.isBlank() || chapters.status != Status.OK || chapters.chapters.isEmpty()) return null
         if (adapter is TmoExtractor && !chapters.complete) return null
         val sample = chapters.chapters.first()
-        val pages = reader.load(sample).chapter ?: return null
-        if (!hasImage(cover, adapter.source.root, 120) || !hasImage(pages.pages.first(), pages.referer, 200))
-            return null
+        val pages = reader.loadCached(sample).chapter ?: return null
+        if (!hasImage(pages.pages.first(), pages.referer, 160)) return null
+        val cover = work.cover?.takeIf { hasImage(it, adapter.source.root, 120) }
+            ?: listOfNotNull(pages.pages.getOrNull(1), pages.pages.getOrNull(pages.pages.size - 3))
+                .distinct().firstOrNull { hasImage(it, pages.referer, 240, coverAspect = true) }
+            ?: return null
         store.saveChapters(work, chapters)
-        return work.copy(verified = true)
+        return work.copy(cover = cover, verified = true)
     }
 
-    private suspend fun hasImage(url: String, referer: String?, minimumWidth: Int) = withContext(Dispatchers.IO) {
+    private suspend fun hasImage(url: String, referer: String?, minimumWidth: Int, coverAspect: Boolean = false) = withContext(Dispatchers.IO) {
         if (!PublishedImages.validUrl(url)) return@withContext false
         try {
             val request = Request.Builder().url(url).apply { referer?.let { header("Referer", it) } }.build()
@@ -94,7 +96,8 @@ internal class CatalogImport(context: Context, private val store: CatalogStore, 
                 if (!response.isSuccessful || body.contentType()?.type != "image") return@use false
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeStream(body.byteStream(), null, bounds)
-                bounds.outWidth >= minimumWidth && bounds.outHeight >= 120
+                bounds.outWidth >= minimumWidth && bounds.outHeight >= 120 &&
+                    (!coverAspect || bounds.outHeight.toDouble() / bounds.outWidth in 0.9..2.2)
             }
         } catch (_: IOException) {
             false

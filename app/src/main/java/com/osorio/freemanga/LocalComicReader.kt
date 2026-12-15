@@ -1,101 +1,259 @@
 package com.osorio.freemanga
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.ViewStream
-import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import coil.request.CachePolicy
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
+import coil.request.ImageRequest
 import coil.size.Dimension
 import coil.size.Size
-import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
-/** Session-only reader for images explicitly selected through Android's document picker. */
+internal data class ReaderEdition(val work: Work, val label: String)
+
 @Composable
-fun LocalComicReader(pages: List<Uri>, credit:String="", progressKey:String?=null, referer:String?=null, onClose: () -> Unit) {
-    if(pages.isEmpty())return
-    var vertical by remember { mutableStateOf(true) }
-    var rtl by remember { mutableStateOf(false) }
-    val context=LocalContext.current
-    val prefs=remember{context.getSharedPreferences("reading-progress",0)}
-    val initial=remember(progressKey,pages){(progressKey?.let{prefs.getInt(it,0)}?:0).coerceIn(0,pages.lastIndex)}
-    val pager=rememberPagerState(initialPage=initial,pageCount={pages.size})
-    val scroll=rememberLazyListState(initialFirstVisibleItemIndex=initial)
-    LaunchedEffect(vertical,pager.currentPage,scroll.firstVisibleItemIndex){
-        progressKey?.let{prefs.edit().putInt(it,if(vertical)scroll.firstVisibleItemIndex else pager.currentPage).apply()}
-    }
-    val displayWidth = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
-    fun imageModel(uri: Uri, attempt: Int = 0) = ImageRequest.Builder(context).data(uri).apply {
-        if (uri.scheme == "https") {
-            referer?.let { setHeader("Referer", it) }
-            diskCachePolicy(CachePolicy.DISABLED)
+internal fun LocalComicReader(
+    pages: List<Uri>, credit: String = "", progressKey: String? = null, referer: String? = null,
+    title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
+    editions: List<ReaderEdition> = emptyList(), loading: Boolean = false, error: String? = null,
+    onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {},
+    onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
+    var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val openMenu = { scope.launch { drawer.open() }; Unit }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
         }
-        size(Size(Dimension.Pixels(displayWidth.coerceAtLeast(1)), Dimension.Undefined))
-        if (attempt > 0) memoryCachePolicy(CachePolicy.WRITE_ONLY)
-    }.build()
-    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Column(Modifier.fillMaxSize().background(Color(0xFF171511)).systemBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(4.dp),verticalAlignment=Alignment.CenterVertically) {
-                IconButton(onClick=onClose){Icon(Icons.Outlined.Close,"Cerrar",tint=Color.White)}
-                if(credit.isNotBlank())Text(credit,color=Color.White,style=MaterialTheme.typography.labelSmall,modifier=Modifier.weight(1f),maxLines=2) else Spacer(Modifier.weight(1f))
-                IconButton(onClick={vertical=!vertical}){
-                    Icon(if(vertical)Icons.Outlined.MenuBook else Icons.Outlined.ViewStream,
-                        if(vertical)"Lectura por páginas" else "Lectura vertical",tint=Color.White)
+        BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
+        ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = drawer.isOpen, scrimColor = Color.Black.copy(alpha = .46f),
+            drawerContent = {
+                ModalDrawerSheet(
+                    modifier = Modifier.fillMaxHeight().widthIn(max = 340.dp).fillMaxWidth(.87f),
+                    drawerContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = .95f)
+                ) {
+                    ReaderMenu(title, credit, mode, chapter, chapters, editions, {
+                        mode = it
+                        prefs.edit().putString("view-mode", it).apply()
+                        scope.launch { drawer.close() }
+                    }, {
+                        onChapter(it)
+                        scope.launch { drawer.close() }
+                    }, {
+                        onEdition(it)
+                        scope.launch { drawer.close() }
+                    }, onClose)
                 }
-                if(!vertical){
-                    Text("${pager.currentPage+1}/${pages.size}",color=Color.White)
-                    IconButton(onClick={rtl=!rtl}){Icon(Icons.Outlined.SwapHoriz,if(rtl)"Cambiar a izquierda-derecha" else "Cambiar a derecha-izquierda",tint=Color.White)}
-                }
-            }
-            if(vertical){
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=scroll){
-                    itemsIndexed(pages){i,uri->
-                        var ratio by remember(uri){mutableFloatStateOf(.7f)}
-                        var failed by remember(uri) { mutableStateOf(false) }
-                        var attempt by remember(uri) { mutableIntStateOf(0) }
-                        val model = remember(uri, attempt, displayWidth) { imageModel(uri, attempt) }
-                        Box(Modifier.fillMaxWidth().aspectRatio(ratio), contentAlignment = Alignment.Center) {
-                            AsyncImage(model = model, contentDescription = "Página ${i + 1}",
-                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-                                onError = { failed = true },
-                                onSuccess = { result ->
-                                    failed = false
-                                    val image = result.result.drawable
-                                    if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
-                                        ratio = (image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f)
-                                })
-                            if (failed) TextButton(onClick = { failed = false; attempt++ }) {
-                                Text("Reintentar página ${i + 1}", color = Color.White)
-                            }
-                        }
+            }) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF171511)).semantics {
+                customActions = listOf(CustomAccessibilityAction("Abrir menú de lectura") { openMenu(); true })
+            }, contentAlignment = Alignment.Center) {
+                when {
+                    loading -> CircularProgressIndicator()
+                    error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
+                        Text(error, color = Color.White)
+                        TextButton(onClick = onRetry) { Text("Reintentar", color = Color.White) }
+                        TextButton(onClick = onClose) { Text("Salir", color = Color.White) }
+                    }
+                    pages.isNotEmpty() -> key(progressKey, pages) {
+                        ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onPageRead)
                     }
                 }
-            }else{
-                HorizontalPager(state=pager,reverseLayout=rtl,modifier=Modifier.weight(1f).fillMaxWidth()){i->
-                    AsyncImage(model=imageModel(pages[i]),contentDescription="Página ${i+1}",modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                Box(Modifier.align(Alignment.CenterStart).width(25.dp).height(192.dp)
+                    .systemGestureExclusion { coordinates ->
+                        Rect(0f, 0f, coordinates.size.width.toFloat(), coordinates.size.height.toFloat())
+                    }
+                    .pointerInput(drawer) {
+                        var distance = 0f
+                        detectHorizontalDragGestures(onDragStart = { distance = 0f },
+                            onHorizontalDrag = { change, amount ->
+                                change.consume()
+                                distance += amount
+                                if (distance >= 44.dp.toPx() && drawer.isClosed) openMenu()
+                            })
+                    })
+            }
+        }
+    }
+}
+
+@Composable private fun ReaderPages(
+    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean, onPageRead: (Int, Int) -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
+    val initial = remember { (progressKey?.let { prefs.getInt(it, 0) } ?: 0).coerceIn(0, pages.lastIndex) }
+    val pager = rememberPagerState(initialPage = initial) { pages.size }
+    val scroll = rememberLazyListState(initialFirstVisibleItemIndex = initial)
+    val loaded = remember { mutableStateMapOf<Int, Float>() }
+    val callback by rememberUpdatedState(onPageRead)
+    val vertical = mode == "vertical"
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    val displayWidth = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }.coerceAtLeast(1)
+    LaunchedEffect(vertical) {
+        val saved = progressKey?.let { prefs.getInt(it, initial) }?.coerceIn(0, pages.lastIndex) ?: initial
+        if (vertical) scroll.scrollToItem(saved) else pager.scrollToPage(saved)
+        snapshotFlow { if (vertical) scroll.firstVisibleItemIndex else pager.settledPage }.collect { page ->
+            progressKey?.let { prefs.edit().putInt(it, page).apply() }
+        }
+    }
+    LaunchedEffect(vertical, lifecycleState, qualify) {
+        if (!qualify || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        snapshotFlow {
+            if (!vertical) listOf(pager.settledPage).filter { !pager.isScrollInProgress && it in loaded }
+            else with(scroll.layoutInfo) {
+                visibleItemsInfo.filter { item ->
+                    val bottom = item.offset + item.size
+                    item.index in loaded && bottom in (viewportStartOffset + minOf(40, item.size / 2))..viewportEndOffset &&
+                        item.offset < viewportEndOffset - minOf(40, item.size / 2)
+                }.map { it.index }
+            }
+        }.collectLatest { visible ->
+            if (visible.isNotEmpty()) {
+                delay(1200)
+                visible.forEach { callback(it, pages.size) }
+            }
+        }
+    }
+    if (vertical) {
+        LazyColumn(Modifier.fillMaxSize(), state = scroll) {
+            itemsIndexed(pages) { index, uri ->
+                ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
+                    onLoaded = { loaded[index] = it })
+            }
+        }
+    } else {
+        HorizontalPager(state = pager, reverseLayout = mode == "rtl", beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxSize()) { index ->
+            ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(), onLoaded = { loaded[index] = it })
+        }
+    }
+}
+
+@Composable private fun ComicPanel(uri: Uri, index: Int, referer: String?, width: Int, modifier: Modifier, onLoaded: (Float) -> Unit) {
+    val context = LocalContext.current
+    var attempt by remember(uri) { mutableIntStateOf(0) }
+    var failed by remember(uri) { mutableStateOf(false) }
+    val model = remember(uri, referer, width, attempt) {
+        ImageRequest.Builder(context).data(uri).apply {
+            referer?.let { setHeader("Referer", it) }
+            if (uri.scheme == "https") diskCachePolicy(CachePolicy.DISABLED)
+            size(Size(Dimension.Pixels(width), Dimension.Undefined))
+            if (attempt > 0) memoryCachePolicy(CachePolicy.WRITE_ONLY)
+        }.build()
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        AsyncImage(model, "Página ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+            onError = { failed = true }, onSuccess = {
+                failed = false
+                val image = it.result.drawable
+                if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
+                    onLoaded((image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f))
+            })
+        if (failed) TextButton(onClick = { failed = false; attempt++ }) { Text("Reintentar página ${index + 1}", color = Color.White) }
+    }
+}
+
+@Composable private fun ReaderMenu(
+    title: String, credit: String, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
+    editions: List<ReaderEdition>, onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
+    onEdition: (Work) -> Unit, onClose: () -> Unit
+) {
+    var language by remember(chapter?.language) { mutableStateOf(chapter?.language.orEmpty()) }
+    val languages = chapters.mapNotNull(ChapterLink::language).filter(String::isNotBlank).distinct()
+    val choices = chapters.filter { language.isBlank() || it.language == language }
+    val list = rememberLazyListState()
+    LaunchedEffect(chapter, language, choices.size) {
+        val index = choices.indexOf(chapter)
+        if (index > 0) list.scrollToItem(index)
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(title.ifBlank { "Lectura local" }, style = MaterialTheme.typography.titleLarge)
+        if (credit.isNotBlank()) Text(credit, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf("vertical" to "Vertical", "ltr" to "Por página", "rtl" to "Manga").forEach { (id, label) ->
+                FilterChip(mode == id, onClick = { onMode(id) }, label = { Text(label) })
+            }
+        }
+        if (editions.size > 1) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { expanded = true }) { Text("Fuente · ${chapter?.source ?: editions.first().work.source}") }
+                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                    editions.forEach { edition ->
+                        DropdownMenuItem(text = { Text(edition.label) }, onClick = { expanded = false; onEdition(edition.work) })
+                    }
                 }
             }
         }
+        if (languages.size > 1) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { expanded = true }) { Text("Idioma · ${language.ifBlank { "Todos" }}") }
+                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                    (listOf("") + languages).forEach { value ->
+                        DropdownMenuItem(text = { Text(value.ifBlank { "Todos" }) }, onClick = { expanded = false; language = value })
+                    }
+                }
+            }
+        }
+        if (choices.isNotEmpty()) {
+            Text("Capítulos", style = MaterialTheme.typography.titleMedium)
+            LazyColumn(Modifier.weight(1f), state = list) {
+                items(choices, key = CatalogPolicy::chapterKey) { item ->
+                    TextButton(onClick = { onChapter(item) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(item.title.ifBlank { "Capítulo ${item.number.orEmpty()}" } +
+                            if (item == chapter) " · actual" else "", modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        } else Spacer(Modifier.weight(1f))
+        TextButton(onClick = onClose) { Text("Salir del lector") }
     }
 }

@@ -123,14 +123,14 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 val match = zonaSeries.matchEntire(url.toHttpUrlOrNull()?.encodedPath.orEmpty()) ?: return@mapNotNull null
                 val title = link.selectFirst("h4")?.text().orEmpty()
                 val cover = link.selectFirst("img.cover-bg-img, img")?.let(PublishedImages::imageUrl)
-                if (Sources.match(url) != source || title.isBlank() || cover == null) return@mapNotNull null
+                if (Sources.match(url) != source || title.isBlank()) return@mapNotNull null
                 Work(title, url, source.name, cover, "es", category = match.groupValues[1])
             })
 
         internal fun lectorWork(row: JSONObject, source: Source): Work? {
             val slug = row.string("slug").takeIf(slugPattern::matches) ?: return null
             val title = row.string("title").takeIf(String::isNotBlank) ?: return null
-            val cover = row.string("cover").takeIf(PublishedImages::validUrl) ?: return null
+            val cover = row.string("cover").takeIf(PublishedImages::validUrl)
             if (row.optInt("total_chapters") <= 0) return null
             return Work(title, "${source.root}manga/$slug", source.name, cover, row.string("lang"), category = row.string("type"))
         }

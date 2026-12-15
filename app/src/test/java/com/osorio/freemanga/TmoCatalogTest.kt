@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TmoCatalogTest {
-    @Test fun zonaRequiresActualTitleAndCover() {
+    @Test fun zonaKeepsTitledCandidatesForCoverRecovery() {
         val source = Sources.all.first { it.name == "ZonaTMO" }
         val html = """
             <main>
@@ -15,8 +15,8 @@ class TmoCatalogTest {
             </main>
         """.trimIndent()
         val rows = TmoExtractor.zonaWorks(Jsoup.parse(html, source.root), source)
-        assertEquals(listOf("Uno"), rows.map(Work::title))
-        assertEquals("manga", rows.single().category)
+        assertEquals(listOf("Uno", "Dos"), rows.map(Work::title))
+        assertEquals("manga", rows.first().category)
     }
 
     @Test fun zonaAndLectorUseChapterImagesInOrder() {

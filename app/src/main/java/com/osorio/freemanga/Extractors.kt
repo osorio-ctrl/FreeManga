@@ -319,5 +319,12 @@ class WrapperExtractor(cacheDirectory: File? = null) {
             ?: return ChapterResult(emptyList(),Status.ERROR,false,"Invalid source")
         return limit.withPermit { adapter.chapters(work) }
     }
+    internal suspend fun firstChapters(work: Work): List<ChapterLink> {
+        val source = Sources.match(work.url)?.takeIf { it.name == "WEBTOON" && it.name == work.source } ?: return emptyList()
+        val series = fetchPublic(client, work.url, "text/html")
+        if (series.status != Status.OK) return emptyList()
+        return EpisodeIndex.parse(series.body, work, source)
+    }
+
     fun homepage(url: String): String? = Sources.match(url)?.root
 }

@@ -20,6 +20,23 @@ class ChapterReader {
         if(!r.isSuccessful)throw IllegalStateException("HTTP "+r.code)
         JSONObject(r.peekBody(2_000_000L).string())
     }
+    internal suspend fun loadCached(chapter: ChapterLink): ReaderResult {
+        val key = chapter.url
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(manifests) {
+            manifests[key]?.takeIf { now - it.first < 180_000L }?.let { return it.second }
+        }
+        val result = load(chapter)
+        if (result.chapter != null) synchronized(manifests) { manifests[key] = now to result }
+        return result
+    }
+
+    companion object {
+        private val manifests = object : LinkedHashMap<String, Pair<Long, ReaderResult>>(64, .75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ReaderResult>>?) = size > 64
+        }
+    }
+
     suspend fun load(chapter:ChapterLink):ReaderResult=withContext(Dispatchers.IO){
         if(Sources.match(chapter.url)?.name!=chapter.source)
             return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")

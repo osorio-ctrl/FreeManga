@@ -14,7 +14,6 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -31,10 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -42,46 +38,70 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import coil.compose.AsyncImage
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
-import kotlin.math.*
 
-private val Cream = Color(0xFFFBF3E7)
-private val Paper = Color(0xFFFFFAF1)
-private val Ink = Color(0xFF716B59)
-private val Green = Color(0xFF39754F)
-private val Sage = Color(0xFFDFE8CD)
-private val Peach = Color(0xFFF6D5B4)
-private val Honey = Color(0xFFF3B956)
-private val Coral = Color(0xFFE88360)
-private val Sky = Color(0xFFA7D6D4)
-private val Lilac = Color(0xFFD7C9E3)
+private val Cream: Color @Composable get() = LocalReaderTheme.current.background
+private val Paper: Color @Composable get() = LocalReaderTheme.current.paper
+private val Ink: Color @Composable get() = LocalReaderTheme.current.ink
+private val Green: Color @Composable get() = LocalReaderTheme.current.accent
+private val Sage: Color @Composable get() = LocalReaderTheme.current.accent.copy(alpha = .18f)
+private val Coral: Color @Composable get() = LocalReaderTheme.current.colors[3]
 private val Round = RoundedCornerShape(20.dp)
 private val tabs = listOf(Icons.Outlined.Home, Icons.Outlined.MenuBook, Icons.Outlined.Person, Icons.Outlined.Groups, Icons.Outlined.Newspaper)
 private val names = listOf("Inicio", "Biblioteca", "Cuenta", "Clubs", "Noticias")
 
 class MainActivity : ComponentActivity() {
+    private var newsIntent by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0xFFFBF3E7.toInt(),0xFFFBF3E7.toInt()),navigationBarStyle=SystemBarStyle.light(0xFFFFFAF1.toInt(),0xFFFFFAF1.toInt()))
+        if (intent.getBooleanExtra("open_news", false)) newsIntent++
         CatalogSyncWorker.schedule(applicationContext)
         NewPipeBridge.install(OkHttpClient())
-        setContent { MaterialTheme(colorScheme = lightColorScheme(primary=Green, background=Cream, surface=Paper, onSurface=Ink)) { FreeManga() } }
+        val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
+        setContent {
+            var theme by remember { mutableStateOf(readerThemes.firstOrNull { it.id == preferences.getString("theme", null) } ?: readerThemes.first()) }
+            var gradient by remember { mutableStateOf(preferences.getBoolean("gradient", false)) }
+            var showThemes by rememberSaveable { mutableStateOf(false) }
+            SideEffect {
+                val background = theme.background.toArgb()
+                val bars = if (theme.dark) SystemBarStyle.dark(background) else SystemBarStyle.light(background, background)
+                enableEdgeToEdge(bars, bars)
+            }
+            CompositionLocalProvider(LocalReaderTheme provides theme) {
+                MaterialTheme(colorScheme = theme.colorScheme()) {
+                    FreeManga(newsIntent, onThemes = { showThemes = true })
+                    if (showThemes) ThemesDialog(theme, gradient, onGradient = {
+                        gradient = it
+                        preferences.edit().putBoolean("gradient", it).apply()
+                    }, onTheme = {
+                        theme = it
+                        preferences.edit().putString("theme", it.id).apply()
+                    }, onClose = { showThemes = false })
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("open_news", false)) newsIntent++
     }
 }
 
-@Composable private fun FreeManga() {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+@Composable private fun FreeManga(newsIntent: Int, onThemes: () -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(if (newsIntent > 0) 4 else 0) }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var newsFilter by rememberSaveable { mutableIntStateOf(0) }
     var shelf by rememberSaveable { mutableIntStateOf(0) }
     var dialog by rememberSaveable { mutableStateOf("") }
+    var insights by rememberSaveable { mutableIntStateOf(-1) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(newsIntent) { if (newsIntent > 0) tab = 4 }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("library", 0) }
     val remote = remember { mutableStateListOf<Work>().apply {
@@ -94,7 +114,8 @@ class MainActivity : ComponentActivity() {
         persistRemote()
     }
     fun open(url: String) {
-        if(Sources.match(url)==null)return
+        val host = Sources.host(url)
+        if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null)) return
         val uri=Uri.parse(url)
         runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context,uri) }
             .recoverCatching { context.startActivity(Intent(Intent.ACTION_VIEW,uri)) }
@@ -109,7 +130,9 @@ class MainActivity : ComponentActivity() {
     var homeWorks by remember { mutableStateOf(StarterCatalog.works) }
     var refreshingHome by remember { mutableStateOf(true) }
     var refresh by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(refresh) {
+    var selectedWork by remember { mutableStateOf<Work?>(null) }
+    LaunchedEffect(refresh, selectedWork == null) {
+        if (selectedWork != null) return@LaunchedEffect
         suspend fun reloadCatalog() {
             homeWorks = withContext(Dispatchers.IO) { StarterCatalog.combine(store.search("")) }
         }
@@ -136,65 +159,83 @@ class MainActivity : ComponentActivity() {
         }
         if (found.isNotEmpty()) homeWorks = StarterCatalog.combine(homeWorks + found)
     }
-    var recentChapters by remember { mutableStateOf<List<Pair<Work,ChapterLink>>>(emptyList()) }
-    LaunchedEffect(remote.toList()) {
+    val scope = rememberCoroutineScope()
+    val readingLog = remember { ReadingLog(context.applicationContext) }
+    var readingStats by remember { mutableStateOf(ReadingStats()) }
+    var readingRevision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() } }
+    val tracked = remember(remote.toList(), readingStats.works) { CatalogPolicy.unique(remote.toList() + readingStats.works) }
+    var recentChapters by remember { mutableStateOf<List<Pair<Work, ChapterLink>>>(emptyList()) }
+    LaunchedEffect(tracked, tab) {
+        if (tab != 4) return@LaunchedEffect
         while (true) {
-            val snapshot = remote.toList()
-            recentChapters = withContext(Dispatchers.IO) { store.recent(snapshot) }
+            recentChapters = withContext(Dispatchers.IO) { store.recent(tracked) }
             delay(30_000)
         }
     }
-    var selectedWork by remember { mutableStateOf<Work?>(null) }
     var chapterResult by remember { mutableStateOf<ChapterResult?>(null) }
     var readingChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var readerResult by remember { mutableStateOf<ReaderResult?>(null) }
-    var startReading by remember { mutableStateOf(false) }
-    fun selectBook(work: Work) {
-        chapterResult = null
-        selectedWork = work
-        startReading = true
-    }
-    LaunchedEffect(selectedWork) {
-        chapterResult=null
-        selectedWork?.let { work ->
-            val cached=withContext(Dispatchers.IO){store.chapters(work)}
-            if(cached.isNotEmpty())chapterResult=ChapterResult(cached,Status.OK,false,"Local index")
-            val fresh=wrapper.chapters(work)
-            val combined=withContext(Dispatchers.IO){store.saveChapters(work,fresh);store.chapters(work)}
-            chapterResult = if (fresh.complete || combined.isEmpty()) fresh else fresh.copy(chapters = combined)
-        }
-    }
-    val scope = rememberCoroutineScope()
-    val updater = remember { AppUpdate(context.applicationContext) }
-    val updateCredential=remember{UpdateCredential(context.applicationContext)}
-    var updateSettings by remember{mutableStateOf(false)}
-    var updateToken by remember{mutableStateOf("")}
-    var tokenError by remember{mutableStateOf(false)}
-
+    var targetNumber by remember { mutableStateOf<String?>(null) }
+    var indexAttempt by remember { mutableIntStateOf(0) }
     var readerAttempt by remember { mutableIntStateOf(0) }
-    val chapterReader=remember{ChapterReader()}
+    val chapterReader = remember { ChapterReader() }
     val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
-    fun readChapter(chapter:ChapterLink){readerResult=null;readingChapter=chapter}
-    LaunchedEffect(selectedWork, chapterResult, startReading) {
-        if (startReading) {
-            val available = chapterResult?.chapters.orEmpty()
-            val previous = selectedWork?.let { lastChapter.getString(CatalogStore.workKey(it), null) }
-            val first = available.firstOrNull { CatalogPolicy.chapterKey(it) == previous } ?: available.minByOrNull { it.number?.toDoubleOrNull() ?: Double.MAX_VALUE }
-            if (first != null) {
-                startReading = false
-                readChapter(first)
-            }
+    fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
+        if (selectedWork == work && chapter == null) return
+        targetNumber = number
+        chapterResult = null
+        readerResult = null
+        readingChapter = chapter
+        selectedWork = work
+    }
+    fun readChapter(chapter: ChapterLink) {
+        if (chapter == readingChapter) return
+        readerResult = null
+        readingChapter = chapter
+    }
+    LaunchedEffect(selectedWork, indexAttempt) {
+        val work = selectedWork ?: return@LaunchedEffect
+        fun start(chapters: List<ChapterLink>) {
+            if (readingChapter != null || chapters.isEmpty()) return
+            val previous = lastChapter.getString(CatalogStore.workKey(work), null)
+            val first = chapters.firstOrNull { targetNumber != null && it.number == targetNumber }
+                ?: chapters.firstOrNull { CatalogPolicy.chapterKey(it) == previous }
+                ?: chapters.minByOrNull { it.number?.toBigDecimalOrNull() ?: java.math.BigDecimal("999999") }
+            if (first != null) readChapter(first)
+        }
+        val cached = withContext(Dispatchers.IO) { store.chapters(work) }
+        if (cached.isNotEmpty()) {
+            chapterResult = ChapterResult(cached, Status.OK, false)
+            start(cached)
+            delay(650)
+        } else if (readingChapter == null) {
+            start(wrapper.firstChapters(work))
+        }
+        val fresh = wrapper.chapters(work)
+        val combined = withContext(Dispatchers.IO) {
+            store.saveChapters(work, fresh)
+            store.chapters(work)
+        }
+        chapterResult = if (fresh.complete || combined.isEmpty()) fresh else fresh.copy(chapters = combined)
+        start(chapterResult?.chapters.orEmpty())
+    }
+    LaunchedEffect(readingChapter, readerAttempt) {
+        val chapter = readingChapter ?: return@LaunchedEffect
+        val work = selectedWork ?: return@LaunchedEffect
+        val result = chapterReader.loadCached(chapter)
+        readerResult = result
+        if (result.chapter != null) {
+            lastChapter.edit().putString(CatalogStore.workKey(work), CatalogPolicy.chapterKey(chapter)).apply()
         }
     }
-    LaunchedEffect(readingChapter,readerAttempt){
-        readingChapter?.let { chapter ->
-            val result = chapterReader.load(chapter)
-            readerResult = result
-            if (result.chapter != null) selectedWork?.let { work ->
-                lastChapter.edit().putString(CatalogStore.workKey(work), CatalogPolicy.chapterKey(chapter)).apply()
-            }
-        }
-    }
+
+    val updater = remember { AppUpdate(context.applicationContext) }
+    val updateCredential = remember { UpdateCredential(context.applicationContext) }
+    var updateSettings by remember { mutableStateOf(false) }
+    var updateToken by remember { mutableStateOf("") }
+    var tokenError by remember { mutableStateOf(false) }
+
     var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
     LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
     LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
@@ -210,12 +251,9 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Icon(tabs[page],names[page],tint=Ink,modifier=Modifier.size(27.dp))
                     Spacer(Modifier.weight(1f))
-                    when(page) {
-                        0 -> { Symbol(Icons.Outlined.Notifications,"Noticias") { tab=4 }; Symbol(Icons.Outlined.Search,"Buscar",search) { search=!search } }
-                        1 -> { Symbol(Icons.Outlined.AddCircleOutline,"Añadir") { tab=0; search=true }; Symbol(Icons.Outlined.MoreHoriz,"Vista",shelf==1) { shelf=1-shelf } }
-                        2 -> Symbol(Icons.Outlined.Settings,"Ajustes") { if(readyUpdate!=null)dialog="Actualización disponible" else updateSettings=true }
-                        3 -> { Symbol(Icons.Outlined.Search,"Buscar clubs") { dialog="Clubs de demostración" }; Symbol(Icons.Outlined.Add,"Crear club") { dialog="Clubs de demostración" } }
-                        4 -> { Symbol(Icons.Outlined.Notifications,"Alertas") { dialog="Noticias de demostración" }; Symbol(Icons.Outlined.Search,"Buscar obras") { tab=0;search=true } }
+                    when (page) {
+                        0 -> Symbol(Icons.Outlined.Search, "Buscar", search) { search = !search }
+                        2 -> Symbol(Icons.Outlined.Settings, "Ajustes") { settings = true }
                     }
                 }
                 when(page) {
@@ -236,71 +274,93 @@ class MainActivity : ComponentActivity() {
                             onRefresh = { refresh++ }, isSaved = ::isSaved, onOpen = ::selectBook, onSave = ::toggleWork)
                     }
                     1 -> {
-                        val ordered=if(shelf==0)remote.toList() else remote.reversed()
-                        if (ordered.isEmpty()) Text("Guarda tus favoritas con +", style=MaterialTheme.typography.labelMedium)
-                        val books = ordered.ifEmpty { homeWorks.take(6) }
-                        for(group in books.chunked(3)){
-                            Column{
-                                Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.Bottom){
-                                    group.forEach{w->WorkCover(w,Modifier.weight(1f).height(155.dp),isSaved(w),{selectBook(w)},{toggleWork(w)})}
-                                    repeat(3-group.size){Spacer(Modifier.weight(1f))}
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(shelf == 0, { shelf = 0 }, label = { Text("Favoritos") })
+                            FilterChip(shelf == 1, { shelf = 1 }, label = { Text("Historial") })
+                        }
+                        val books = if (shelf == 0) remote.toList() else readingStats.works
+                        if (books.isEmpty()) Text(if (shelf == 0) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo.")
+                        books.chunked(3).forEach { group ->
+                            Column {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    group.forEach { book ->
+                                        WorkCover(book, Modifier.weight(1f).height(155.dp), isSaved(book), { selectBook(book) }, { toggleWork(book) })
+                                    }
+                                    repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
                                 }
-                                Box(Modifier.fillMaxWidth().height(11.dp).shadow(3.dp,RoundedCornerShape(4.dp)).background(Peach,RoundedCornerShape(4.dp)))
+                                Box(Modifier.fillMaxWidth().height(8.dp).background(Sage, RoundedCornerShape(4.dp)))
                             }
                         }
-                        CozyArt(10,Modifier.fillMaxWidth().height(120.dp).clickable{tab=0;search=true})
-                        Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){ CenterIcon(Icons.Outlined.PieChart,Green,"Progreso");CenterIcon(Icons.Outlined.BarChart,Honey,"Estadísticas");CenterIcon(Icons.Outlined.TrendingUp,Green,"Actividad") } }
+                        Panel {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                Symbol(Icons.Outlined.PieChart, "Géneros favoritos") { insights = 0 }
+                                Symbol(Icons.Outlined.BarChart, "Progreso de lectura") { insights = 1 }
+                                Symbol(Icons.Outlined.TrendingUp, "Actividad de lectura") { insights = 2 }
+                            }
+                        }
                     }
                     2 -> {
-                        Box(Modifier.fillMaxWidth().height(173.dp),contentAlignment=Alignment.Center) { CozyArt(9,Modifier.width(210.dp).height(170.dp)) }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.MenuBook,Icons.Outlined.Star,Icons.Outlined.LocalFireDepartment,Icons.Outlined.Spa).forEachIndexed{i,v->val tone=listOf(Honey,Color(0xFF75ADA0),Coral,Color(0xFF8DA966))[i];IconButton(onClick={dialog="Insignias · próximamente"},modifier=Modifier.size(46.dp).background(tone.copy(alpha=.28f),CircleShape)){Icon(v,"Insignia "+(i+1),tint=tone)}} }
-                        Panel { Icon(Icons.Outlined.CalendarMonth,"Calendario de lectura",tint=Ink); repeat(4){r->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){repeat(7){c->Box(Modifier.size(12.dp).background(if((r*7+c)%3==0) Green.copy(alpha=.45f+(c%3)*.2f) else Sage,CircleShape))}}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Outlined.Groups,"Amigos",tint=Ink);Spacer(Modifier.weight(1f));Symbol(Icons.Outlined.AddCircleOutline,"Añadir amigo"){dialog="Perfil local de demostración"} } }
-                        Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.Notifications,Icons.Outlined.DarkMode,Icons.Outlined.Download,Icons.Outlined.Tune).forEachIndexed{i,v->Symbol(v,listOf("Alertas","Tema","Abrir imágenes locales","Preferencias")[i]){if(i==2)pickLocalPages.launch(arrayOf("image/*")) else dialog="Ajustes de demostración"}} } }
-                    }
-                    3 -> {
-                        CozyArt(11,Modifier.fillMaxWidth().height(161.dp).clickable{dialog="Club de lectura · demostración"})
-                        CozyArt(12,Modifier.fillMaxWidth().height(138.dp).clickable{dialog="Club nocturno · demostración"})
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.EmojiEvents,Icons.Outlined.GpsFixed,Icons.Outlined.MenuBook,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Club "+(i+1)){dialog="Club de demostración"}}}
-                        Panel { Icon(Icons.Outlined.CalendarMonth,"Eventos",tint=Ink);Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){CozyArt(10,Modifier.weight(1f).height(80.dp));CozyArt(11,Modifier.weight(1f).height(80.dp))} }
-                        Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.ChatBubbleOutline,Icons.Outlined.BarChart,Icons.Outlined.PieChart).forEachIndexed{i,v->Symbol(v,"Actividad del club "+(i+1)){dialog="Club de demostración"}}} }
-                    }
-                    4 -> {
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.WbSunny,Icons.Outlined.MenuBook,Icons.Outlined.Movie,Icons.Outlined.Campaign,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Filtro "+(i+1),newsFilter==i){newsFilter=i}}}
-                        CozyArt(13,Modifier.fillMaxWidth().height(150.dp).clickable{dialog="Actualizaciones de tu biblioteca"})
-                        if(recentChapters.isNotEmpty()) Panel {
-                            recentChapters.forEach { (work,chapter) ->
-                                Row(Modifier.fillMaxWidth().clickable{readChapter(chapter)}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-                                    Icon(Icons.Outlined.AutoStories,"Episodio registrado",tint=Green)
-                                    Column(Modifier.weight(1f).padding(horizontal=8.dp)){
-                                        Text(work.title,maxLines=1)
-                                        Text(chapter.title.ifBlank{chapter.number.orEmpty()},style=MaterialTheme.typography.labelSmall,maxLines=1)
-                                    }
-                                    chapter.language?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
-                                }
+                        Box(Modifier.fillMaxWidth().height(168.dp), contentAlignment = Alignment.Center) {
+                            CozyArt(9, Modifier.width(210.dp).height(166.dp))
+                        }
+                        ReadingCalendar(readingStats)
+                        ReadingBadges(readingStats)
+                        Panel {
+                            TextButton(onClick = onThemes) {
+                                Icon(Icons.Outlined.Palette, null)
+                                Spacer(Modifier.width(9.dp))
+                                Text("Temas")
                             }
                         }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.AutoStories,"Capítulos",tint=Coral); Spacer(Modifier.width(12.dp)); LinearProgressIndicator(progress={.5f},modifier=Modifier.weight(1f),color=Green,trackColor=Sage);Symbol(Icons.Outlined.ChevronRight,"Abrir actualización"){dialog="Actualización de demostración"}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.RocketLaunch,"Novedades",tint=Coral);Spacer(Modifier.width(8.dp));homeWorks.take(3).forEach{w->WorkCover(w,Modifier.weight(1f).height(85.dp),isSaved(w),{selectBook(w)},{toggleWork(w)},false)};Symbol(Icons.Outlined.ChevronRight,"Abrir catálogo"){tab=0;search=true}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically){CozyArt(9,Modifier.size(49.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){Box(Modifier.fillMaxWidth(.8f).height(6.dp).background(Peach,Round));Box(Modifier.fillMaxWidth(.5f).height(6.dp).background(Sage,Round))}; Symbol(Icons.Outlined.ChevronRight,"Comunicado"){dialog="Noticia de demostración"}} }
                     }
+                    3 -> ClubsScreen(::open)
+                    4 -> NewsScreen(tracked, recentChapters, ::open) { work, chapter -> selectBook(work, chapter) }
                 }
                 Spacer(Modifier.height(8.dp))
             }
         }
     }
-    if(localPages.isNotEmpty()) LocalComicReader(localPages){localPages=emptyList()}
-    readingChapter?.let{chapter->
-        val result=readerResult
-        val book=result?.chapter
-        if(book!=null)LocalComicReader(book.pages.map{Uri.parse(it)},book.credit,CatalogPolicy.chapterKey(chapter),book.referer){readingChapter=null}
-        else AlertDialog(onDismissRequest={readingChapter=null},title={Text(chapter.title.ifBlank{chapter.number.orEmpty()})},text={
-            if(result==null)LinearProgressIndicator(Modifier.fillMaxWidth())
-            else Text(result.reason.orEmpty())
-        },confirmButton={TextButton(onClick={readingChapter=null}){Text("Volver")}},dismissButton={
-            if(result!=null)TextButton(onClick={readerResult=null;readerAttempt++}){Text("Reintentar")}
-        })
+    if (localPages.isNotEmpty()) LocalComicReader(localPages,
+        onPageRead = { page, total ->
+            val localKey = "local:" + localPages.joinToString("|").hashCode()
+            scope.launch {
+                if (withContext(Dispatchers.IO) { readingLog.record(null, localKey, page, total) }) readingRevision++
+            }
+        }, onClose = { localPages = emptyList() })
+    selectedWork?.let { work ->
+        val chapter = readingChapter
+        val book = readerResult?.chapter
+        val candidates = remember(homeWorks, work) {
+            fun titles(item: Work) = (listOf(item.title) + item.aliases).map(CatalogPolicy::normalize).filter { it.length >= 4 }.toSet()
+            val keys = titles(work)
+            CatalogPolicy.unique(listOf(work) + homeWorks.filter { candidate ->
+                candidate.source != work.source && titles(candidate).any(keys::contains)
+            }).map { ReaderEdition(it, it.source + (it.language?.let { language -> " · $language" } ?: "")) }
+        }
+        val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
+        LocalComicReader(imageUris, book?.credit.orEmpty(), chapter?.let(CatalogPolicy::chapterKey), book?.referer,
+            title = work.title, chapter = chapter, chapters = chapterResult?.chapters.orEmpty(), editions = candidates,
+            loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
+            error = when {
+                readerResult?.reason != null -> readerResult?.reason
+                chapter == null && chapterResult != null -> "No se encontraron capítulos accesibles."
+                else -> null
+            },
+            onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
+            onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
+            onPageRead = { page, total ->
+                if (chapter != null) scope.launch {
+                    val changed = withContext(Dispatchers.IO) { readingLog.record(work, CatalogPolicy.chapterKey(chapter), page, total) }
+                    if (changed) readingRevision++
+                }
+            }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
     }
+    if (insights >= 0) InsightsDialog(insights, readingStats) { insights = -1 }
+    if (settings) ReadingSettingsDialog(
+        onClose = { settings = false },
+        onLocal = { settings = false; pickLocalPages.launch(arrayOf("image/*")) },
+        onUpdates = { settings = false; updateSettings = true }
+    )
     if(updateSettings)AlertDialog(onDismissRequest={updateSettings=false;updateToken=""},title={Text("Actualizaciones privadas")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("Configura una vez un token GitHub de acceso limitado a FreeManga, con Actions: lectura. La clave se guarda cifrada en este teléfono.")
@@ -313,43 +373,14 @@ class MainActivity : ComponentActivity() {
         if(updateToken.isNotBlank()&&!updateCredential.set(updateToken)){tokenError=true}
         else{updateToken="";updateSettings=false;scope.launch{readyUpdate=updater.prepare();dialog=if(readyUpdate!=null)"Actualización disponible" else "Sin actualización disponible o no se pudo consultar"}}
     }){Text("Guardar y comprobar")}},dismissButton={TextButton(onClick={updateSettings=false;updateToken=""}){Text("Cerrar")}})
-    if(readingChapter==null)selectedWork?.let { work ->
-        AlertDialog(onDismissRequest={selectedWork=null},title={Text(work.title,maxLines=2)},text={
-            LazyColumn(Modifier.heightIn(max=380.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                val result=chapterResult
-                if(result==null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                else {
-                    if(result.chapters.isEmpty()) item { Text(if(result.status==Status.BLOCKED) "Acceso restringido" else "Sin episodios encontrados") }
-                    if(!result.complete && result.chapters.isNotEmpty()) item { Text("Índice parcial",style=MaterialTheme.typography.labelSmall) }
-                    items(CatalogPolicy.chapterGroups(result.chapters)) { variants ->
-                        val chapter=variants.first()
-                        var expanded by remember(chapter.id){mutableStateOf(false)}
-                        Row(Modifier.fillMaxWidth().clickable{if(variants.size==1)readChapter(chapter) else expanded=!expanded}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.MenuBook,"Episodio",tint=Green)
-                            Spacer(Modifier.width(8.dp))
-                            Text(chapter.title.ifBlank{chapter.number.orEmpty()},modifier=Modifier.weight(1f))
-                            chapter.language?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
-                            if(variants.size>1)Text(" · "+variants.size,style=MaterialTheme.typography.labelSmall)
-                        }
-                        AnimatedVisibility(expanded) {
-                            Column{variants.forEachIndexed { i,v ->
-                                TextButton(onClick={readChapter(v)}){Text("Edición "+(i+1)+" · "+v.source)}
-                            }}
-                        }
-                    }
-                }
-            }
-        },confirmButton={chapterResult?.chapters?.minByOrNull { it.number?.toDoubleOrNull() ?: Double.MAX_VALUE }?.let { first -> TextButton(onClick={readChapter(first)}){Text("Leer capítulo "+first.number.orEmpty())} }},dismissButton={IconButton(onClick={selectedWork=null}){Icon(Icons.Outlined.Close,"Cerrar")}})
-    }
     if(dialog.isNotEmpty()) AlertDialog(onDismissRequest={dialog=""},text={Text(dialog)},confirmButton={IconButton(onClick={ if(dialog=="Actualización disponible") { readyUpdate?.let { if(updater.install(it)) dialog="" } } else if(dialog=="Ajustes") { dialog="";scope.launch { readyUpdate=updater.prepare(); if(readyUpdate==null) dialog="Sin actualización disponible" } } else dialog="" }){Icon(if(dialog=="Actualización disponible"||dialog=="Ajustes") Icons.Outlined.SystemUpdate else Icons.Outlined.Check,if(dialog=="Actualización disponible") "Instalar actualización" else if(dialog=="Ajustes") "Buscar actualización" else "Cerrar")}}, dismissButton={IconButton(onClick={dialog=""}){Icon(Icons.Outlined.Close,"Cerrar")}})
 }
-@Composable private fun Panel(content: @Composable ColumnScope.()->Unit) { Surface(shape=Round,color=Paper,shadowElevation=2.dp,modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)} }
+@Composable internal fun Panel(content: @Composable ColumnScope.()->Unit) { Surface(shape=Round,color=Paper,shadowElevation=2.dp,modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)} }
 @Composable private fun Symbol(icon:ImageVector,label:String,selected:Boolean=false,onClick:()->Unit) {
     val scale by animateFloatAsState(if(selected)1.06f else 1f,spring(stiffness=Spring.StiffnessLow),label="scale")
     val color by animateColorAsState(if(selected)Sage else Color.Transparent,tween(200),label="selection")
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
-@Composable private fun CenterIcon(icon:ImageVector,tint:Color,label:String) { Box(Modifier.wrapContentSize(),contentAlignment=Alignment.Center){Icon(icon,label,tint=tint,modifier=Modifier.size(28.dp))} }
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
     var lookup by remember(w) { mutableStateOf(w.cover == null) }
     val published by produceState<String?>(null, w, lookup) {
@@ -367,7 +398,7 @@ class MainActivity : ComponentActivity() {
             Text(w.title,color=Color.White,style=MaterialTheme.typography.labelSmall,maxLines=2)
         }
         if(showSave)IconButton(onClick=onSave,modifier=Modifier.align(Alignment.BottomEnd).padding(4.dp).size(31.dp).background(Paper,CircleShape)){
-            Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.Add,if(saved)"Quitar "+w.title else "Guardar "+w.title,tint=if(saved)Coral else Green,modifier=Modifier.size(17.dp))
+            Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,if(saved)"Quitar de favoritos: "+w.title else "Añadir a favoritos: "+w.title,tint=if(saved)Coral else Green,modifier=Modifier.size(17.dp))
         }
     }
 }
