@@ -137,6 +137,7 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
                 val url = a.absUrl("href")
                 if (Sources.host(url) != Sources.host(source.root)) return@mapNotNull null
                 val path = runCatching { URI(url).path }.getOrNull() ?: return@mapNotNull null
+                if (source.name in listOf("Naver Webtoon", "WEBTOON") && !EpisodeIndex.isSeriesLink(url, source)) return@mapNotNull null
                 if ((!paths.containsMatchIn(path) && !EpisodeIndex.isSeriesLink(url, source)) || path.contains("/chapter", true) ||
                     path.contains("/reader", true) || path.contains("/lector", true) || path.contains("/leer/", true)) return@mapNotNull null
                 val img = a.selectFirst("img")
