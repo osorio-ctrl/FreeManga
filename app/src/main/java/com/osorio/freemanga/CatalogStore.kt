@@ -1,0 +1,95 @@
+package com.osorio.freemanga
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Public catalog metadata and published episode links only. No remote chapter media. */
+class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,"catalog-v1.db",null,1){
+    override fun onCreate(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE works (id TEXT PRIMARY KEY, source TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE episodes (work_id TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY(work_id,id))")
+        db.execSQL("CREATE TABLE source_state (source TEXT PRIMARY KEY, status TEXT NOT NULL, checked INTEGER NOT NULL, reason TEXT)")
+        db.execSQL("CREATE INDEX episode_recent ON episodes(first_seen)")
+    }
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=Unit
+    companion object{
+        fun workKey(w:Work)=CatalogPolicy.canonical(w.url)
+        fun encodeWork(w:Work)=JSONObject().put("title",w.title).put("url",w.url).put("source",w.source)
+            .put("cover",w.cover.orEmpty()).put("language",w.language.orEmpty()).put("aliases",JSONArray(w.aliases))
+        fun decodeWork(o:JSONObject):Work{
+            val a=o.optJSONArray("aliases")
+            return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
+                o.optString("language").ifBlank{null},if(a==null)emptyList() else (0 until a.length()).map{a.getString(it)})
+        }
+        fun valid(w:Work)=Sources.match(w.url)?.name==w.source
+        private fun encodeChapter(c:ChapterLink)=JSONObject().put("id",c.id).put("title",c.title).put("number",c.number.orEmpty())
+            .put("volume",c.volume.orEmpty()).put("language",c.language.orEmpty()).put("url",c.url).put("source",c.source)
+        private fun decodeChapter(o:JSONObject)=ChapterLink(o.getString("id"),o.getString("title"),o.optString("number").ifBlank{null},
+            o.optString("volume").ifBlank{null},o.optString("language").ifBlank{null},o.getString("url"),o.getString("source"))
+    }
+    fun save(result:CatalogResult){
+        val now=System.currentTimeMillis()
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            db.insertWithOnConflict("source_state",null,ContentValues().apply{
+                put("source",result.source.name);put("status",result.status.name);put("checked",now);put("reason",result.reason)
+            },SQLiteDatabase.CONFLICT_REPLACE)
+            if(result.status==Status.OK&&!result.cached)result.works.filter{valid(it)&&it.source==result.source.name}.forEach{w->
+                db.insertWithOnConflict("works",null,ContentValues().apply{
+                    put("id",workKey(w));put("source",w.source);put("payload",encodeWork(w).toString());put("seen",now)
+                },SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            // Do not erase old metadata when a source fails, or when a page is incomplete.
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun saveChapters(work:Work,result:ChapterResult){
+        if(!valid(work)||result.status!=Status.OK)return
+        val db=writableDatabase;val now=System.currentTimeMillis()
+        db.beginTransaction()
+        try{
+            result.chapters.filter{it.source==work.source&&Sources.match(it.url)?.name==work.source}.forEach{c->
+                val id=CatalogPolicy.chapterKey(c)
+                val value=ContentValues().apply{put("payload",encodeChapter(c).toString())}
+                if(db.update("episodes",value,"work_id=? AND id=?",arrayOf(workKey(work),id))==0){
+                    value.put("work_id",workKey(work));value.put("id",id);value.put("first_seen",now)
+                    db.insertWithOnConflict("episodes",null,value,SQLiteDatabase.CONFLICT_IGNORE)
+                }
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun search(query:String,limit:Int=200):List<Work>{
+        val out=mutableListOf<Work>()
+        readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC",null).use{c->
+            while(c.moveToNext()&&out.size<limit){
+                runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it)&&CatalogPolicy.matches(it,query)}?.let{out.add(it)}
+            }
+        }
+        return out
+    }
+    fun chapters(work:Work):List<ChapterLink>{
+        val out=mutableListOf<ChapterLink>()
+        readableDatabase.rawQuery("SELECT payload FROM episodes WHERE work_id=?",arrayOf(workKey(work))).use{c->
+            while(c.moveToNext())runCatching{decodeChapter(JSONObject(c.getString(0)))}.getOrNull()?.let{out.add(it)}
+        }
+        return out.sortedWith(compareBy<ChapterLink>{it.number?.toBigDecimalOrNull()}.thenBy{it.language.orEmpty()})
+    }
+    fun recent(saved:List<Work>,limit:Int=25):List<Pair<Work,ChapterLink>>{
+        val byId=saved.associateBy(::workKey)
+        if(byId.isEmpty())return emptyList()
+        val out=mutableListOf<Pair<Work,ChapterLink>>()
+        readableDatabase.rawQuery("SELECT work_id,payload FROM episodes ORDER BY first_seen DESC",null).use{c->
+            while(c.moveToNext()&&out.size<limit){
+                val w=byId[c.getString(0)]?:continue
+                runCatching{decodeChapter(JSONObject(c.getString(1)))}.getOrNull()?.let{out.add(w to it)}
+            }
+        }
+        return out
+    }
+}
