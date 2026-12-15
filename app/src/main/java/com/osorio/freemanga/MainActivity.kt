@@ -403,11 +403,16 @@ class MainActivity : ComponentActivity() {
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
-    val cover = coverModel(w, w.cover)
+    val context=LocalContext.current
+    var lookup by remember(w){mutableStateOf(w.cover==null)}
+    val published by produceState<String?>(null,w,lookup){
+        if(lookup&&bundledCover(w)==null)value=CoverCache.resolve(context,w)
+    }
+    val cover=coverModel(w,published?:w.cover)
     var failed by remember(cover){mutableStateOf(false)}
     Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
         if(cover!=null&&!failed){
-            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
+            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true;lookup=true})
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }

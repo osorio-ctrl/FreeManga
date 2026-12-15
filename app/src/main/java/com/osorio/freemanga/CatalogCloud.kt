@@ -29,13 +29,17 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         return true
     }
     fun seedBundled() {
-        if(prefs.getBoolean("seeded-v1",false))return
+        @Suppress("DEPRECATION")
+        val info=context.packageManager.getPackageInfo(context.packageName,0)
+        @Suppress("DEPRECATION")
+        val build=if(android.os.Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong()
+        if(prefs.getLong("seeded-build",0)==build)return
         Sources.all.forEachIndexed{i,source->
             runCatching{
                 context.assets.open("catalog-seed/$i.json").bufferedReader().use{import(source,it.readText())}
             }
         }
-        prefs.edit().putBoolean("seeded-v1",true).apply()
+        prefs.edit().putLong("seeded-build",build).apply()
     }
     suspend fun sync():Set<String> = withContext(Dispatchers.IO){
         val synced=mutableSetOf<String>()

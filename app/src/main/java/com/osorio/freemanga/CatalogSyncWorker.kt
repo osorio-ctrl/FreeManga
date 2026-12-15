@@ -20,6 +20,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
         if(!inputData.getBoolean("force",false) && System.currentTimeMillis()-syncPrefs.getLong("lastAttempt",0)<TimeUnit.MINUTES.toMillis(30))
             return@withContext Result.success()
         syncPrefs.edit().putLong("lastAttempt",System.currentTimeMillis()).apply()
+        CoverCache.install(applicationContext)
         val wrapper=WrapperExtractor()
         val store=CatalogStore(applicationContext)
         try{
