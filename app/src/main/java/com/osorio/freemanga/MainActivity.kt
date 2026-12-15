@@ -117,8 +117,7 @@ class MainActivity : ComponentActivity() {
         refreshingHome = true
         try {
             do {
-                val more = withContext(Dispatchers.IO) { importer.advance() }
-                reloadCatalog()
+                val more = withContext(Dispatchers.IO) { importer.advance { reloadCatalog() }.hasMore }
                 if (more) delay(20_000)
             } while (more)
         } finally {
@@ -404,11 +403,9 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val matches = remember(works, query) { works.filter { CatalogPolicy.matches(it, query) } }
     val shelves = remember(matches, section) {
         when (section) {
-            1 -> matches.groupBy { it.category.ifBlank { "Sin categoría" } }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
-            2 -> matches.flatMap { work -> work.genres.map { it to work } }.groupBy({ it.first }, { it.second })
-                .toSortedMap(String.CASE_INSENSITIVE_ORDER)
-            3 -> matches.flatMap { work -> work.artists.map { it to work } }.groupBy({ it.first }, { it.second })
-                .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+            1 -> groupedShelves(matches.map { it.category.ifBlank { "Sin categoría" } to it })
+            2 -> groupedShelves(matches.flatMap { work -> work.genres.map { it to work } })
+            3 -> groupedShelves(matches.flatMap { work -> work.artists.map { it to work } })
             4 -> matches.flatMap { work -> work.ranks.map { (period, rank) -> Triple("${work.source} · $period", rank, work) } }
                 .groupBy { it.first }.mapValues { (_, ranked) -> ranked.sortedBy { it.second }.map { it.third } }
             else -> mapOf("Todas las obras" to matches.sortedBy { CatalogPolicy.normalize(it.title) })
@@ -451,13 +448,24 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     HorizontalPager(state = state, key = { names[it] }, pageSpacing = 12.dp, modifier = Modifier.fillMaxWidth()) { index ->
         val label = names[index]
         val books = shelves.getValue(label)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("$label · ${books.size}", style = MaterialTheme.typography.titleSmall)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                items(books, key = CatalogStore::workKey) { book ->
-                    WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
-                }
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("$label · ${books.size}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            if (index > 0) Symbol(Icons.Outlined.ChevronLeft, "Anterior") { scope.launch { state.animateScrollToPage(index - 1) } }
+            if (index + 1 < names.size) Symbol(Icons.Outlined.ChevronRight, "Siguiente") { scope.launch { state.animateScrollToPage(index + 1) } }
+        }
+    }
+    val label = names.getOrNull(state.currentPage) ?: return
+    key(label) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            items(shelves.getValue(label), key = CatalogStore::workKey) { book ->
+                WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
             }
         }
     }
 }
+
+private fun groupedShelves(rows: List<Pair<String, Work>>): Map<String, List<Work>> =
+    rows.groupBy { CatalogPolicy.normalize(it.first) }.toSortedMap().values.associate { group ->
+        val label = group.first().first.replaceFirstChar { it.titlecase() }
+        label to CatalogPolicy.unique(group.map { it.second })
+    }

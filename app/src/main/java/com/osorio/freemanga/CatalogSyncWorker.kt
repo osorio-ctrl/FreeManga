@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -13,7 +15,15 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
         val wrapper=WrapperExtractor()
         val store=CatalogStore(applicationContext)
         try{
-            var ok = CatalogImport(applicationContext, store, wrapper).advance()
+            val importer = CatalogImport(applicationContext, store, wrapper)
+            var ok = false
+            withTimeoutOrNull(TimeUnit.MINUTES.toMillis(6)) {
+                do {
+                    val progress = importer.advance()
+                    ok = ok || progress.succeeded
+                    if (progress.hasMore) delay(15_000)
+                } while (progress.hasMore)
+            }
             val prefs=applicationContext.getSharedPreferences("library",0)
             val saved=runCatching{
                 val a=JSONArray(prefs.getString("remote","[]"));(0 until a.length()).mapNotNull{i->

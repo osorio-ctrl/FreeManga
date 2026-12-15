@@ -20,8 +20,11 @@ internal class CatalogImport(context: Context, private val store: CatalogStore, 
     private val reader = ChapterReader()
     private val images = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).followRedirects(false).build()
 
-    suspend fun advance(): Boolean = importLock.withLock {
+    data class Progress(val hasMore: Boolean, val succeeded: Boolean)
+
+    suspend fun advance(onBatch: suspend () -> Unit = {}): Progress = importLock.withLock {
         var advanced = false
+        var succeeded = false
         // Read the two primary sources first, then make progress on every configured source.
         val sources = wrapper.adapters.sortedBy { if (it is TmoExtractor) 0 else 1 }
         for (adapter in sources) {
@@ -31,22 +34,29 @@ internal class CatalogImport(context: Context, private val store: CatalogStore, 
                 val ranking = adapter.popular()
                 if (ranking.status == Status.OK) {
                     val validated = accept(adapter, ranking, refresh = true)
-                    store.replaceRanking(adapter.source, validated.works)
+                    if (validated.works.isNotEmpty()) {
+                        store.replaceRanking(adapter.source, validated.works)
+                        onBatch()
+                    }
                 }
                 progress.edit().putLong("ranking:$name", now + TimeUnit.HOURS.toMillis(6)).apply()
             }
             if (now < progress.getLong("retry:$name", 0)) continue
             val page = adapter.catalog(progress.getString("next:$name", null))
             if (page.status == Status.OK || page.status == Status.EMPTY) {
-                store.save(accept(adapter, page))
+                val validated = accept(adapter, page)
+                store.save(validated)
+                succeeded = true
                 progress.edit().putString("next:$name", page.next)
                     .putLong("retry:$name", if (page.next == null) now + TimeUnit.HOURS.toMillis(6) else 0).apply()
                 advanced = advanced || page.next != null
+                if (validated.works.isNotEmpty()) onBatch()
             } else {
+                store.save(page)
                 progress.edit().putLong("retry:$name", now + TimeUnit.MINUTES.toMillis(15)).apply()
             }
         }
-        advanced
+        Progress(advanced, succeeded)
     }
 
     suspend fun accept(adapter: CatalogExtractor, batch: CatalogResult, refresh: Boolean = false): CatalogResult {

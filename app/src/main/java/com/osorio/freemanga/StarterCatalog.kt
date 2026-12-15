@@ -5,7 +5,9 @@ internal object StarterCatalog {
     private const val ROOT="https://www.webtoons.com"
     private const val CDN="https://webtoon-phinf.pstatic.net"
     private fun item(title:String,path:String,art:String,language:String="en",aliases:List<String> = emptyList())=
-        Work(title,ROOT+path,"WEBTOON",CDN+art,language,aliases)
+        Work(title, ROOT + path, "WEBTOON", CDN + art, language, aliases, "Webtoon",
+            genres = listOfNotNull(mapOf("fantasy" to "Fantasía", "action" to "Acción", "romance" to "Romance",
+                "super-hero" to "Superhéroes")[path.split('/').getOrNull(2)]))
     val works=listOf(
         item("Tower of God","/es/fantasy/tower-of-god/list?title_no=1718","/20230324_64/1679612177711Smf0u_PNG/6TowerOfGod_landingpage_desktop_fg.png","es"),
         item("El mejor desarrollador inmobiliario","/es/fantasy/the-greatest-estate-developer/list?title_no=7948","/20211116_29/1637004533211yvA4R_PNG/4The%2BGreatest%2BEstate%2BDeveloper_Launch_desktop_landingpage_FG.png","es",listOf("The Greatest Estate Developer")),

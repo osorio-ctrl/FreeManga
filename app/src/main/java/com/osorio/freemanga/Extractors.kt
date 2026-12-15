@@ -7,6 +7,7 @@ import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.File
@@ -148,15 +149,29 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         if (Sources.match(work.url) != source) return WorkInspection(work, ChapterResult(emptyList(), Status.ERROR, false, "Invalid source"))
         val response = fetchPublic(client, work.url, "text/html")
         if(response.status != Status.OK) return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
-        val listed = EpisodeIndex.parse(response.body, work, source)
-        // WEBTOON publishes the full episode menu on the first viewer page.
-        val first = if (source.name == "WEBTOON") listed.firstOrNull { it.number == "1" } else null
-        val menu = first?.let { episode ->
-            val viewer = fetchPublic(client, episode.url, "text/html", 8_000_000L)
-            if (viewer.status == Status.OK) EpisodeIndex.parse(viewer.body, work, source) else emptyList()
-        }.orEmpty()
-        val rows = (listed + menu).distinctBy(CatalogPolicy::chapterKey)
         val doc = Jsoup.parse(response.body, work.url)
+        val rows = EpisodeIndex.parse(response.body, work, source).toMutableList()
+        val visited = mutableSetOf(work.url)
+        val workPath = work.url.toHttpUrlOrNull()?.encodedPath
+        var next = doc.selectFirst("a[rel=next]")?.absUrl("href")
+        var lastPageRead = false
+        while (next != null && workPath == next.toHttpUrlOrNull()?.encodedPath &&
+            Sources.match(next) == source && visited.add(next)) {
+            val page = fetchPublic(client, next, "text/html")
+            if (page.status != Status.OK) break
+            rows += EpisodeIndex.parse(page.body, work, source)
+            next = Jsoup.parse(page.body, next).selectFirst("a[rel=next]")?.absUrl("href")
+            lastPageRead = next == null
+            if (next != null) delay(400)
+        }
+        // The WEBTOON reader often publishes its full index in the episode menu.
+        if (source.name == "WEBTOON") {
+            val first = rows.firstOrNull { it.number == "1" }
+            if (first != null) {
+                val viewer = fetchPublic(client, first.url, "text/html", 8_000_000L)
+                if (viewer.status == Status.OK) rows += EpisodeIndex.parse(viewer.body, work, source)
+            }
+        }
         val title = doc.selectFirst("main h1, h1, .subj")?.text()?.ifBlank { null } ?: work.title
         val cover = doc.selectFirst("meta[property=og:image]")?.absUrl("content")
             ?.takeIf(PublishedImages::validUrl) ?: work.cover
@@ -164,7 +179,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val artists = doc.select("[itemprop=author], [itemprop=illustrator], .author-content a, .artist-content a").eachText().distinct()
         val type = doc.selectFirst("[itemprop=bookFormat], .book-type, .series-type")?.text().orEmpty()
         val result = work.copy(title = title, cover = cover, genres = tags, artists = artists, category = type)
-        return WorkInspection(result, ChapterResult(rows, if (rows.isEmpty()) Status.EMPTY else Status.OK, false))
+        return WorkInspection(result, ChapterResult(rows.distinctBy(CatalogPolicy::chapterKey).sortedBy { it.number?.toBigDecimalOrNull() },
+            if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead))
     }
     companion object {
         fun parse(html: String, source: Source, query: String, url: String = source.root): List<Work> {
