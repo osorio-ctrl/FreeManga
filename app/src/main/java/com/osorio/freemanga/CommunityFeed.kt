@@ -26,7 +26,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
-internal data class Article(val title: String, val url: String, val tags: List<String>, val summary: String, val date: Long)
+internal data class Article(val title: String, val url: String, val tags: List<String>, val summary: String, val date: Long, val image:String?=null)
 internal data class Club(val title: String, val url: String, val source: String)
 internal data class ClubBoard(val description: String, val links: List<Pair<String, String>>)
 internal data class Clubs(val items: List<Club>, val next: List<String>, val unavailable: Set<String> = emptySet())
@@ -44,6 +44,7 @@ internal object CommunityFeed {
         Club("MiyagiComics", "https://zonatmo.org/groups/73/miyagi-sensei", "ZonaTMO")
     )
 
+    fun cachedNews(context:Context)=parseNews(context.getSharedPreferences("community-cache",0).getString("rss","").orEmpty())
     suspend fun news(context: Context): List<Article> {
         val response = fetchPublic(client, newsFeed, "application/rss+xml, application/xml")
         val prefs = context.getSharedPreferences("community-cache", 0)
@@ -64,7 +65,14 @@ internal object CommunityFeed {
         val date = runCatching {
             ZonedDateTime.parse(row.selectFirst("pubDate")?.text().orEmpty(), DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond()
         }.getOrDefault(0)
-        Article(title, url, row.select("category").eachText(), Jsoup.parse(row.selectFirst("description")?.text().orEmpty()).text(), date)
+        val description=Jsoup.parse(row.selectFirst("description")?.text().orEmpty(),url)
+        val image=sequenceOf(
+            row.selectFirst("media|thumbnail")?.attr("url"),
+            row.selectFirst("media|content")?.attr("url"),
+            row.selectFirst("enclosure[type^=image/]")?.attr("url"),
+            description.selectFirst("img")?.absUrl("src")
+        ).filterNotNull().firstOrNull(PublishedImages::validUrl)
+        Article(title,url,row.select("category").eachText(),description.text(),date,image)
     }.distinctBy(Article::url).sortedByDescending(Article::date)
 
     suspend fun clubs(pages: List<String>): Clubs = coroutineScope {
@@ -222,49 +230,45 @@ internal object CommunityFeed {
 }
 
 @Composable internal fun NewsScreen(
-    works: List<Work>, chapters: List<Pair<Work, ChapterLink>>, open: (String) -> Unit, read: (Work, ChapterLink) -> Unit
-) {
-    val context = LocalContext.current
-    var articles by remember { mutableStateOf(emptyList<Article>()) }
-    var refresh by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var filter by remember { mutableStateOf("Mis obras") }
-    LaunchedEffect(refresh) {
-        loading = true
-        articles = CommunityFeed.news(context)
-        loading = false
-    }
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(listOf("Mis obras", "Anime", "Manga")) { name -> FilterChip(filter == name, { filter = name }, label = { Text(tr(name)) }) }
-    }
-    if (filter == "Mis obras" && chapters.isNotEmpty()) {
-        Text(tr("Capítulos de tu biblioteca"), style = MaterialTheme.typography.titleMedium)
-        chapters.forEach { (work, chapter) ->
-            Panel {
-                Row(Modifier.fillMaxWidth().clickable { read(work, chapter) }.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(work.title, style = MaterialTheme.typography.titleSmall)
-                        Text(chapter.title.ifBlank { tr("Capítulo")+" "+chapter.number.orEmpty() }, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Icon(Icons.Outlined.ChevronRight, "Abrir capítulo")
+    works:List<Work>,chapters:List<Pair<Work,ChapterLink>>,articles:List<Article>,
+    loading:Boolean,onRefresh:()->Unit,onArticle:(Article)->Unit,read:(Work,ChapterLink)->Unit
+){
+    var filter by remember { mutableStateOf("Todos") }
+    val matches=remember(articles,filter,works){when(filter){
+        "Todos"->articles
+        "Mis obras"->articles.filter{CommunityFeed.about(it,works)}
+        else->articles.filter{it.tags.any{tag->tag.equals(filter,true)}}
+    }}
+    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(top=8.dp,bottom=16.dp)){
+        item("filters"){
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items(listOf("Todos","Mis obras","Anime","Manga")){name->
+                    FilterChip(filter==name,{filter=name},label={Text(tr(name))})
                 }
             }
         }
-    }
-    val matches = if (filter == "Mis obras") articles.filter { CommunityFeed.about(it, works) }
-        else articles.filter { it.tags.any { tag -> tag.equals(filter, true) } }
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-    else if (matches.isEmpty() && (filter != "Mis obras" || chapters.isEmpty())) {
-        Text(tr(if (articles.isEmpty()) "Las noticias no están disponibles ahora." else "Sin novedades para esta sección."))
-    }
-    matches.forEach { article ->
-        Panel {
-            Column(Modifier.fillMaxWidth().clickable { open(article.url) }.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(article.title, style = MaterialTheme.typography.titleSmall)
-                if (article.summary.isNotBlank()) Text(article.summary, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                Text("Anime News Network · EN", style = MaterialTheme.typography.labelSmall)
+        if(filter in listOf("Todos","Mis obras")&&chapters.isNotEmpty()){
+            item("chapter-title"){Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleMedium)}
+            items(chapters,key={(_,chapter)->CatalogPolicy.chapterKey(chapter)}){(work,chapter)->
+                ChapterNewsCard(work,chapter){read(work,chapter)}
             }
         }
+        if(loading&&articles.isEmpty())item("loading"){LinearProgressIndicator(Modifier.fillMaxWidth())}
+        else if(matches.isEmpty())item("empty"){Text(tr(if(articles.isEmpty())"Las noticias no están disponibles ahora." else "Sin novedades para esta sección."))}
+        items(matches,key=Article::url){article->NewsArticleCard(article){onArticle(article)}}
+        item("refresh"){TextButton(onClick=onRefresh,enabled=!loading){Text(tr("Actualizar noticias"))}}
     }
-    if (!loading) TextButton(onClick = { refresh++ }) { Text(tr("Actualizar noticias")) }
+}
+
+@Composable internal fun ChapterNewsCard(work:Work,chapter:ChapterLink,onRead:()->Unit){
+    Panel{
+        Row(Modifier.fillMaxWidth().clickable(onClick=onRead).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text(work.title,style=MaterialTheme.typography.titleSmall)
+                Text(chapter.title.ifBlank{tr("Capítulo")+" "+chapter.number.orEmpty()},style=MaterialTheme.typography.bodySmall)
+            }
+            Icon(Icons.Outlined.ChevronRight,tr("Abrir capítulo"))
+        }
+    }
 }

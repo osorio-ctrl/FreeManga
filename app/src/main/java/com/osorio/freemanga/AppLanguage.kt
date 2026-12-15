@@ -11,6 +11,11 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Feed" to ("Feed" to "Feed"),
+    "Mangas" to ("Mangás" to "Manga"),
+    "Perfil" to ("Perfil" to "Profile"),
+    "Grupos" to ("Grupos" to "Groups"),
+    "La publicación completa no está disponible en el visor." to ("A publicação completa não está disponível no visualizador." to "The complete publication is unavailable in the viewer."),
     "Inicio" to ("Início" to "Home"),
     "Biblioteca" to ("Biblioteca" to "Library"),
     "Cuenta" to ("Conta" to "Account"),
