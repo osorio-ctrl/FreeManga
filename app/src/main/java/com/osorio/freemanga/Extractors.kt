@@ -126,11 +126,13 @@ internal suspend fun fetchPublic(client: OkHttpClient, url: String, accept: Stri
                 val result = client.newCall(Request.Builder().url(url)
                     .header("User-Agent", "FreeManga/0.2 (public catalog client)")
                     .header("Accept", accept).build()).execute().use { r ->
-                    val body = r.peekBody(maxBytes).string()
+                    val bytes=r.peekBody(maxBytes+1).bytes()
+                    val body=bytes.toString(Charsets.UTF_8)
                     val status = CatalogPolicy.status(r.code, body,
                         r.header("cf-mitigated").equals("challenge", true))
-                    if (status == Status.OK) Fetch(status, body)
-                    else Fetch(status, reason = "HTTP " + r.code)
+                    if(status==Status.OK&&bytes.size.toLong()>maxBytes) Fetch(Status.ERROR,reason="Response too large")
+                    else if (status == Status.OK) Fetch(status, body)
+                    else Fetch(status, reason = if(status==Status.BLOCKED&&r.code==200)"Access challenge" else "HTTP "+r.code)
                 }
                 if (result.status != Status.ERROR || result.reason !in listOf("HTTP 500","HTTP 502","HTTP 504") || attempt == 1)
                     return@withContext result
@@ -146,6 +148,7 @@ internal interface CatalogExtractor {
     val source: Source
     suspend fun search(query: String): CatalogResult
     suspend fun catalog(cursor: String?): CatalogResult = search("")
+    suspend fun metadata(work:Work):CatalogResult=CatalogResult(source,emptyList(),Status.EMPTY,"No metadata adapter")
     suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
     suspend fun inspect(work: Work): WorkInspection = WorkInspection(work, chapters(work))
     suspend fun chapters(work: Work): ChapterResult =
@@ -174,16 +177,88 @@ internal suspend fun CatalogExtractor.searchPublishedCatalog(query: String, page
     return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) Status.EMPTY else Status.OK, reason)
 }
 
+
+internal data class CatalogProfile(val title:String,val tags:String,val labels:Set<String>,val entries:List<String> = emptyList())
+internal object CatalogProfiles{
+    private fun p(title:String,tags:String,vararg labels:String)=CatalogProfile(title,tags,labels.toSet())
+    private val profiles=mapOf(
+        "KuManga" to p(".manga-title, .title, h3, h4",".genres a, .genre","biblioteca","catalogo","mangas"),
+        "Manga Oni" to p(".post-title, .manga-title, h3, h4","[rel=tag], .genre","mangas","catalogo","biblioteca"),
+        "MangaVault" to p(".series-title, .manga-title, h3, h4",".genres a, .genre","catalogo","biblioteca","mangas"),
+        "ManhwaWeb" to p(".title, .manga-title, h3, h4",".genres a, .genre","biblioteca","catalogo","manhwas"),
+        "Uchuujin Mangas" to p(".post-title, .manga-title, h3, h4",".genres a, [rel=tag]","mangas","biblioteca","catalogo"),
+        "MangaFire" to p(".name, .title, h3, h4",".genres a, [rel=tag]","manga","mangas","browse","directory"),
+        "MANGA Plus" to p("[itemprop=name], h2, h3, .title","[itemprop=genre]","manga list","all titles","lista de mangas"),
+        "Vortex Scans" to p(".post-title, .series-title, h3, h4",".genres a, .genre","series","manga","mangas"),
+        "Comix" to p(".title, .manga-title, h3, h4",".genres a, [rel=tag]","manga","browse","library"),
+        "MGeko" to p(".novel-title, .manga-title, h3, h4",".genres a, .genre","manga list","novels","manga","browse"),
+        "NovelCool" to p(".novel-title, .novel-item-title, h3, h4",".genres a, .genre","novels","novel list","browse"),
+        "WEBTOON" to CatalogProfile(".subj, .title_name, .title, h3, h4",".genre, .genre_name, [itemprop=genre]",emptySet(),
+            listOf("en","es","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
+        "Naver Webtoon" to CatalogProfile("[class*=ContentTitle__title], .title, h3, h4","[itemprop=genre], [class*=genre]",emptySet(),listOf("https://comic.naver.com/webtoon"))
+    )
+    fun get(source:Source)=profiles[source.name]?:p("h2, h3, h4, .title, .manga-title, .subj","[rel=tag], .genres a, .genre","biblioteca","catalogo")
+}
+internal object CatalogNavigation{
+    fun next(doc:org.jsoup.nodes.Document,source:Source,current:String):String?{
+        val base=current.toHttpUrlOrNull()?:return null
+        fun path(s:String)=s.trimEnd('/').replace(Regex("/page/\\d+$"),"")
+        return doc.select("a[rel=next], a.next.page-numbers, .pagination a[href], .paging a[href], .pager a[href]").firstOrNull{a->
+            val label=CatalogPolicy.searchKey(a.text()).ifBlank{CatalogPolicy.searchKey(a.attr("aria-label"))}
+            val url=a.absUrl("href");val target=url.toHttpUrlOrNull()
+            val next=a.attr("rel").split(" ").contains("next")||a.hasClass("next")||label in setOf("next","siguiente","proximo","next page","pagina siguiente","›","»","→","다음")
+            next&&target!=null&&Sources.match(url)==source&&CatalogPolicy.canonical(url)!=CatalogPolicy.canonical(current)&&path(target.encodedPath)==path(base.encodedPath)
+        }?.absUrl("href")
+    }
+}
+internal suspend fun publicWorkMetadata(client:OkHttpClient,source:Source,work:Work):CatalogResult{
+    if(Sources.match(work.url)!=source)return CatalogResult(source,emptyList(),Status.ERROR,"Invalid source")
+    val response=fetchPublic(client,work.url,"text/html",8_000_000L)
+    if(response.status!=Status.OK)return CatalogResult(source,emptyList(),response.status,response.reason)
+    val doc=Jsoup.parse(response.body,work.url)
+    val genres=doc.select(CatalogProfiles.get(source).tags+", .zt-hd__genre, .genre-chip, .manga-genres a, [itemprop=genre], meta[property=book:genre]")
+        .map{it.attr("content").ifBlank{it.text()}.trim()}.filter{it.isNotBlank()&&it.length<=120}.distinct()
+    val artists=doc.select("[itemprop=author], [itemprop=illustrator], .author-content a, .artist-content a").eachText().distinct()
+    return CatalogResult(source,listOf(work.copy(genres=(work.genres+genres).distinct(),artists=(work.artists+artists).distinct())),Status.OK,
+        if(genres.isEmpty())"No explicit genre tags" else null)
+}
+
 internal class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
     override suspend fun search(query: String) = searchPublishedCatalog(query)
-    override suspend fun catalog(cursor: String?): CatalogResult {
-        val url = cursor?.takeIf { Sources.match(it) == source } ?: source.root
-        val fetched = fetchPublic(client, url, "text/html")
-        if (fetched.status != Status.OK) return CatalogResult(source, emptyList(), fetched.status, fetched.reason)
-        val doc = Jsoup.parse(fetched.body, url)
-        val next = doc.selectFirst("a[rel=next], a.next.page-numbers")?.absUrl("href")
-            ?.takeIf { Sources.match(it) == source && it != url }
-        return CatalogResult(source, parse(fetched.body, source, "", url), Status.OK, next = next)
+    override suspend fun metadata(work:Work)=publicWorkMetadata(client,source,work)
+    override suspend fun catalog(cursor:String?):CatalogResult{
+        val profile=CatalogProfiles.get(source)
+        val entries=profile.entries.ifEmpty{listOf(source.root)}
+        val pending=if(cursor==null)entries else cursor.split("|").filter{Sources.match(it)==source}.distinct()
+        val url=pending.firstOrNull()?:return CatalogResult(source,emptyList(),Status.EMPTY,"Invalid cursor")
+        val fetched=fetchPublic(client,url,"text/html",12_000_000L)
+        if(fetched.status!=Status.OK)return CatalogResult(source,emptyList(),fetched.status,fetched.reason)
+        val doc=Jsoup.parse(fetched.body,url)
+        val works=parse(fetched.body,source,"",url)
+        val queue=mutableListOf<String>()
+        CatalogNavigation.next(doc,source,url)?.let{queue.add(it)}
+        if(source.name=="WEBTOON"&&url in entries){
+            val lang=url.toHttpUrlOrNull()?.pathSegments?.firstOrNull()
+            doc.select("a[href]").map{it.absUrl("href")}.filter{
+                val u=it.toHttpUrlOrNull()
+                Sources.match(it)==source&&u?.pathSegments?.getOrNull(0)==lang&&u?.pathSegments?.getOrNull(1)=="originals"&&
+                    u?.pathSegments?.getOrNull(2)=="complete"
+            }.distinctBy{it.toHttpUrlOrNull()?.encodedPath}.forEach{queue.add(it)}
+            doc.select("a[href]").map{it.absUrl("href")}.filter{
+                val u=it.toHttpUrlOrNull()
+                Sources.match(it)==source&&u?.pathSegments?.getOrNull(0)==lang&&u?.pathSegments?.getOrNull(1)=="originals"&&
+                    u?.pathSegments?.getOrNull(2) in setOf("monday","tuesday","wednesday","thursday","friday","saturday","sunday")
+            }.distinctBy{it.toHttpUrlOrNull()?.encodedPath}.forEach{queue.add(it)}
+        }else if(url==source.root){
+            doc.select("a[href]").firstOrNull{a->
+                val link=a.absUrl("href")
+                CatalogPolicy.searchKey(a.text()) in profile.labels&&Sources.match(link)==source&&
+                    link.toHttpUrlOrNull()?.encodedPath?.trimEnd('/')?.isNotBlank()==true&&link!=url
+            }?.absUrl("href")?.let{queue.add(it)}
+        }
+        queue.addAll(pending.drop(1))
+        val next=queue.filter{it!=url&&Sources.match(it)==source}.distinct().joinToString("|").takeIf{it.isNotBlank()&&it.length<=2000}
+        return CatalogResult(source,works,if(works.isEmpty())Status.EMPTY else Status.OK,if(works.isEmpty())"No recognizable series" else null,next=next)
     }
     override suspend fun chapters(work: Work) = inspect(work).chapters
 
@@ -241,11 +316,12 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                 if ((!paths.containsMatchIn(path) && !EpisodeIndex.isSeriesLink(url, source)) || path.contains("/chapter", true) ||
                     path.contains("/reader", true) || path.contains("/lector", true) || path.contains("/leer/", true)) return@mapNotNull null
                 val img = a.selectFirst("img")
-                val name = a.selectFirst("h2, h3, h4, .title, .manga-title, .subj")?.text().orEmpty()
+                val profile=CatalogProfiles.get(source)
+                val name = a.selectFirst(profile.title+", h2, .subj")?.text().orEmpty()
                     .ifBlank { a.attr("title") }.ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
                 if (name.length !in 1..180) return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
-                Work(name, url.substringBefore('#'), source.name, cover, lang)
+                Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct())
                     .takeIf { CatalogPolicy.matches(it, query) }
             })
         }
@@ -257,10 +333,10 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
     override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
     private suspend fun page(query: String, offset: Int): CatalogResult {
         val url = "https://api.mangadex.org/manga".toHttpUrl().newBuilder()
-            .addQueryParameter("limit", "20").addQueryParameter("offset", offset.toString()).addQueryParameter("contentRating[]", "safe")
+            .addQueryParameter("limit", "100").addQueryParameter("offset", offset.toString()).addQueryParameter("contentRating[]", "safe")
             .addQueryParameter("contentRating[]", "suggestive").addQueryParameter("includes[]", "cover_art").addQueryParameter("includes[]", "artist").addQueryParameter("includes[]", "author")
             .apply { if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[createdAt]", "asc") }.build()
-        val fetched = fetchPublic(client, url.toString(), "application/json")
+        val fetched = fetchPublic(client, url.toString(), "application/json",8_000_000L)
         if (fetched.status != Status.OK) return CatalogResult(source, emptyList(), fetched.status, fetched.reason)
         return try {
             val payload = JSONObject(fetched.body)
@@ -284,7 +360,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
                     .filter { it.optString("type") in listOf("author", "artist") }
                     .mapNotNull { it.optJSONObject("attributes")?.optString("name")?.takeIf(String::isNotBlank) }.distinct()
                 val genres = attrs.optJSONArray("tags")?.objects().orEmpty().filter {
-                    it.optJSONObject("attributes")?.optString("group") == "genre"
+                    it.optJSONObject("attributes")?.optString("group") in listOf("genre","theme")
                 }.mapNotNull { it.optJSONObject("attributes")?.optJSONObject("name")?.optString("en") }
                 if (name.isBlank()) null else Work(name, "https://mangadex.org/title/$id", source.name,
                     cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists)
