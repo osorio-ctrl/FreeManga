@@ -6,7 +6,7 @@
 
 **Versión 0.1.0 · compilación 45 · APK firmada y verificada.**
 
-Inicia sesión en GitHub, descarga el ZIP `FreeManga-signed`, extráelo e instala `FreeManga.apk`. El artefacto está disponible hasta el 16 de marzo de 2027 según GitHub.
+Inicia sesión en GitHub, descarga el ZIP `FreeManga-signed`, extráelo e instala `FreeManga.apk`. El artefacto está disponible hasta el 15 de marzo de 2027 según GitHub.
 
 [Ver compilación verificada](https://github.com/osorio-ctrl/FreeManga/actions/runs/49659502687) · [Ver compilaciones recientes](https://github.com/osorio-ctrl/FreeManga/actions)
 
