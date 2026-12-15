@@ -1,5 +1,15 @@
 # FreeManga
 
+## 📲 Descargar FreeManga para Android
+
+[![Descargar APK firmada](https://img.shields.io/badge/DESCARGAR_APK-FreeManga_Android-39754F?style=for-the-badge&logo=android&logoColor=white)](https://github.com/osorio-ctrl/FreeManga/actions/runs/49639495004/artifacts/16927843659)
+
+**Versión 0.1.0 · compilación 37 · APK firmada y verificada.**
+
+Inicia sesión en GitHub, descarga el ZIP `FreeManga-signed`, extráelo e instala `FreeManga.apk`. El artefacto está disponible hasta el 15 de marzo de 2027 según GitHub.
+
+[Ver compilación verificada](https://github.com/osorio-ctrl/FreeManga/actions/runs/49639495004) · [Ver compilaciones recientes](https://github.com/osorio-ctrl/FreeManga/actions)
+
 Experimento personal de biblioteca universal Android para manga, manhua, manhwa y libros.
 
 ## UI
@@ -11,7 +21,7 @@ El wrapper prueba las 15 raíces configuradas, sin almacenar los enlaces de cap�
 ## Sincronización y lectura
 SQLite conserva metadatos de catálogo y enlaces publicados de episodios. WorkManager consulta catálogos y lotes rotativos de obras guardadas aproximadamente cada seis horas, sujeto al sistema Android y la conectividad. Noticias muestra episodios registrados localmente; no garantiza fecha de publicación. Los idiomas y variantes se conservan, con agrupación de capítulos de una misma obra por volumen, número e idioma. Las obras de diferentes sitios no se fusionan automáticamente sin identidad verificada. Los lectores oficiales se abren mediante Custom Tabs; el lector nativo permite imágenes locales autorizadas.
 
-El actualizador comprueba las versiones de GitHub Releases al abrir la app y periódicamente mientras está activa. Verifica paquete, versión, hash y certificado antes de ofrecer instalación. No hay todavía un canal de publicación privado conectado, ni una compilación estable firmada verificada. No se publican APKs en Releases automáticamente.
+El actualizador comprueba las versiones de GitHub Releases al abrir la app y periódicamente mientras está activa. Verifica paquete, versión, hash y certificado antes de ofrecer instalación. La compilación 37 generó una APK firmada y verificada con la clave permanente. Todavía no hay un canal de publicación privado conectado al actualizador: los artefactos de Actions se descargan manualmente y caducan. No se publican APKs en Releases automáticamente.
 
 ## Build
-JDK 17, Android SDK 35, Gradle 8.9: `gradle :app:assembleDebug :app:testDebugUnitTest`. El workflow CI compila y conserva el APK debug como artefacto. Estado: prototipo, todavía sin validación en teléfono ni pruebas en vivo de todos los sitios.
+JDK 17, Android SDK 35, Gradle 8.9: `gradle :app:assembleDebug :app:testDebugUnitTest`. El workflow CI ejecuta pruebas, compila la versión release, verifica su firma permanente y conserva el APK y update.json como artefacto. Estado: prototipo, todavía sin validación en teléfono ni pruebas en vivo de todos los sitios.
