@@ -2,13 +2,13 @@
 
 ## 📲 Descargar FreeManga para Android
 
-[![Descargar APK firmada](https://img.shields.io/badge/DESCARGAR_APK-FreeManga_Android-39754F?style=for-the-badge&logo=android&logoColor=white)](https://github.com/osorio-ctrl/FreeManga/actions/runs/49639495004/artifacts/16927843659)
+[![Descargar APK firmada](https://img.shields.io/badge/DESCARGAR_APK-FreeManga_Android-39754F?style=for-the-badge&logo=android&logoColor=white)](https://github.com/osorio-ctrl/FreeManga/actions/runs/49646234241/artifacts/16930901995)
 
-**Versión 0.1.0 · compilación 37 · APK firmada y verificada.**
+**Versión 0.1.0 · compilación 40 · APK firmada y verificada.**
 
 Inicia sesión en GitHub, descarga el ZIP `FreeManga-signed`, extráelo e instala `FreeManga.apk`. El artefacto está disponible hasta el 15 de marzo de 2027 según GitHub.
 
-[Ver compilación verificada](https://github.com/osorio-ctrl/FreeManga/actions/runs/49639495004) · [Ver compilaciones recientes](https://github.com/osorio-ctrl/FreeManga/actions)
+[Ver compilación verificada](https://github.com/osorio-ctrl/FreeManga/actions/runs/49646234241) · [Ver compilaciones recientes](https://github.com/osorio-ctrl/FreeManga/actions)
 
 Experimento personal de biblioteca universal Android para manga, manhua, manhwa y libros.
 
@@ -18,12 +18,12 @@ La revisión visual incorpora recortes de las ilustraciones del concepto aprobad
 Cinco pantallas, en este orden: Inicio, Biblioteca, Cuenta, Clubs y Noticias. Crema, verde natural, melocotón, ilustraciones propias vectoriales, estantes y navegación por iconos accesibles. Transiciones suaves. Los datos de ilustración, clubs, perfil y noticias son de demostración; no representan actividad real.
 
 ## Extracción
-El wrapper prueba las 15 raíces configuradas, sin almacenar los enlaces de capítulos facilitados. MangaDex usa su API de catálogo; los demás usan una extracción experimental de enlaces de catálogo en HTML público. No se resuelven CAPTCHA, paywalls ni desafíos de acceso. Los resultados abren la publicación en el sitio original. No se descarga contenido protegido. NewPipeExtractor tiene un puente HTTP separado para servicios multimedia que admite; no es un parser de manga. Inspirado en la arquitectura de FreeSong, no una copia de su extractor de YouTube.
+El wrapper prueba las 15 raíces configuradas, sin almacenar los enlaces de capítulos facilitados. MangaDex usa su API de catálogo; los demás usan una extracción experimental de enlaces de catálogo en HTML público. No se resuelven CAPTCHA, paywalls ni desafíos de acceso. Los capítulos usan el lector nativo cuando existe un conector compatible; abrir el sitio original es opcional. No se descarga contenido protegido. NewPipeExtractor tiene un puente HTTP separado para servicios multimedia que admite; no es un parser de manga. Inspirado en la arquitectura de FreeSong, no una copia de su extractor de YouTube.
 
 ## Sincronización y lectura
-SQLite conserva metadatos de catálogo y enlaces publicados de episodios. WorkManager consulta catálogos y lotes rotativos de obras guardadas aproximadamente cada seis horas, sujeto al sistema Android y la conectividad. Noticias muestra episodios registrados localmente; no garantiza fecha de publicación. Los idiomas y variantes se conservan, con agrupación de capítulos de una misma obra por volumen, número e idioma. Las obras de diferentes sitios no se fusionan automáticamente sin identidad verificada. Los lectores oficiales se abren mediante Custom Tabs; el lector nativo permite imágenes locales autorizadas.
+SQLite conserva metadatos de catálogo y enlaces publicados de episodios. WorkManager consulta catálogos y lotes rotativos de obras guardadas aproximadamente cada seis horas, sujeto al sistema Android y la conectividad. Noticias muestra episodios registrados localmente; no garantiza fecha de publicación. Los idiomas y variantes se conservan, con agrupación de capítulos de una misma obra por volumen, número e idioma. Las obras de diferentes sitios no se fusionan automáticamente sin identidad verificada. El lector nativo permite capítulos compatibles de MangaDex e imágenes locales autorizadas; la apertura del sitio original sigue disponible como opción.
 
-El actualizador comprueba las versiones de GitHub Releases al abrir la app y periódicamente mientras está activa. Verifica paquete, versión, hash y certificado antes de ofrecer instalación. La compilación 37 generó una APK firmada y verificada con la clave permanente. Todavía no hay un canal de publicación privado conectado al actualizador: los artefactos de Actions se descargan manualmente y caducan. No se publican APKs en Releases automáticamente.
+El actualizador comprueba las compilaciones exitosas de GitHub Actions al abrir la app y cada 15 minutos mientras está activa, cuando se configura una credencial de lectura según las instrucciones de abajo. Verifica paquete, versión, hash y certificado antes de ofrecer instalación. La compilación 40 generó una APK firmada y verificada con la clave permanente. La primera instalación de esta versión es manual; la actualización automática aún requiere configuración y validación en el teléfono. No se publican APKs en Releases automáticamente.
 
 ## Build
 JDK 17, Android SDK 35, Gradle 8.9: `gradle :app:assembleDebug :app:testDebugUnitTest`. El workflow CI ejecuta pruebas, compila la versión release, verifica su firma permanente y conserva el APK y update.json como artefacto. Estado: prototipo, todavía sin validación en teléfono ni pruebas en vivo de todos los sitios.
