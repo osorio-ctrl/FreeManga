@@ -80,6 +80,13 @@ object CatalogPolicy {
     }.getOrDefault(url)
     fun unique(works: List<Work>): List<Work> = works.distinctBy { canonical(it.url) }
     fun chapterKey(c: ChapterLink): String = c.source + "|" + c.id
+    // Group only editions of a single selected work; preserve language and volume.
+    fun chapterGroups(chapters: List<ChapterLink>): List<List<ChapterLink>> =
+        chapters.distinctBy(::chapterKey).groupBy { c ->
+            val number = c.number?.replace(',','.')?.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString()
+            if(number == null || c.language.isNullOrBlank()) "id|" + chapterKey(c)
+            else listOf("number",c.volume.orEmpty(),number,c.language.lowercase(Locale.ROOT)).joinToString("|")
+        }.values.toList()
 }
 private data class Fetch(val status: Status, val body: String = "", val reason: String? = null)
 private suspend fun fetchPublic(client: OkHttpClient, url: String, accept: String): Fetch =
