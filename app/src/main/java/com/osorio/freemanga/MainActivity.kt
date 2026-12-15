@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.*
@@ -77,7 +80,16 @@ class MainActivity : ComponentActivity() {
     } }
     fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(org.json.JSONObject().put("title",it.title).put("url",it.url).put("source",it.source).put("cover",it.cover.orEmpty())) }; prefs.edit().putString("remote",a.toString()).apply() }
     fun toggle(id: Int) { if (!saved.remove(id)) saved.add(id); prefs.edit().putStringSet("demo", saved.map { it.toString() }.toSet()).apply() }
-    fun open(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+    fun open(url: String) {
+        if(Sources.match(url)==null)return
+        val uri=Uri.parse(url)
+        runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context,uri) }
+            .recoverCatching { context.startActivity(Intent(Intent.ACTION_VIEW,uri)) }
+    }
+    var localPages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val pickLocalPages=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+        localPages=uris.filter{it.scheme=="content"}.distinct().take(1000)
+    }
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val results = remember { mutableStateListOf<CatalogResult>() }
     var selectedWork by remember { mutableStateOf<Work?>(null) }
@@ -164,7 +176,7 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.MenuBook,Icons.Outlined.Star,Icons.Outlined.LocalFireDepartment,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Insignia "+(i+1),true){dialog="Insignia de demostración"}} }
                         Panel { Icon(Icons.Outlined.CalendarMonth,"Calendario de lectura",tint=Ink); repeat(4){r->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){repeat(7){c->Box(Modifier.size(12.dp).background(if((r*7+c)%3==0) Green.copy(alpha=.45f+(c%3)*.2f) else Sage,CircleShape))}}} }
                         Panel { Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Outlined.Groups,"Amigos",tint=Ink);Spacer(Modifier.weight(1f));repeat(3){Art(9,Modifier.size(36.dp).clip(CircleShape))};Symbol(Icons.Outlined.AddCircleOutline,"Añadir amigo"){dialog="Perfil local de demostración"} } }
-                        Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.Notifications,Icons.Outlined.DarkMode,Icons.Outlined.Download,Icons.Outlined.Tune).forEachIndexed{i,v->Symbol(v,listOf("Alertas","Tema","Descargas","Preferencias")[i]){dialog="Ajustes de demostración"}} } }
+                        Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.Notifications,Icons.Outlined.DarkMode,Icons.Outlined.Download,Icons.Outlined.Tune).forEachIndexed{i,v->Symbol(v,listOf("Alertas","Tema","Abrir imágenes locales","Preferencias")[i]){if(i==2)pickLocalPages.launch(arrayOf("image/*")) else dialog="Ajustes de demostración"}} } }
                     }
                     3 -> {
                         Art(11,Modifier.fillMaxWidth().height(143.dp).clickable{dialog="Club de lectura · demostración"})
@@ -185,6 +197,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    if(localPages.isNotEmpty()) LocalComicReader(localPages){localPages=emptyList()}
     selectedWork?.let { work ->
         AlertDialog(onDismissRequest={selectedWork=null},title={Text(work.title,maxLines=2)},text={
             Column(Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
