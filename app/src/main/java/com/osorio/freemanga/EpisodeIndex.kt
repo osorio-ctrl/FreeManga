@@ -9,7 +9,7 @@ object EpisodeIndex {
     private val label = Regex("(?:chapter|chap(?:ter)?\\.?|cap[ií]tulo|cap\\.?|episodio|episode|episódio|ép(?:isode)?|第|화|話|章节)\\s*[-:#]?\\s*(\\d+(?:[.,]\\d+)?)", RegexOption.IGNORE_CASE)
     private val pathNumber = Regex("(?:chapter|capitulo|episode|episodio)[-_ /](\\d+(?:[.,]\\d+)?)", RegexOption.IGNORE_CASE)
     private fun num(s:String?)=s?.replace(',','.')?.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString()
-    fun workId(url:String):String? = url.toHttpUrlOrNull()?.queryParameter("titleId")?.takeIf { it.matches(Regex("[0-9]+")) }
+    fun workId(url:String):String? = url.toHttpUrlOrNull()?.let{it.queryParameter("title_no")?:it.queryParameter("titleId")}?.takeIf { it.matches(Regex("[0-9]+")) }
     fun isSeriesLink(url:String, source:Source):Boolean {
         val u=url.toHttpUrlOrNull()?:return false
         if(Sources.match(url)!=source)return false

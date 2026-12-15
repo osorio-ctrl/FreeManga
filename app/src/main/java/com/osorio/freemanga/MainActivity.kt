@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -26,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
@@ -45,11 +47,11 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import kotlin.math.*
 
-private val Cream = Color(0xFFFFF8EE)
-private val Paper = Color(0xFFFFFCF6)
+private val Cream = Color(0xFFFBF3E7)
+private val Paper = Color(0xFFFFFAF1)
 private val Ink = Color(0xFF716B59)
 private val Green = Color(0xFF39754F)
-private val Sage = Color(0xFFDDE8C8)
+private val Sage = Color(0xFFDFE8CD)
 private val Peach = Color(0xFFF6D5B4)
 private val Honey = Color(0xFFF3B956)
 private val Coral = Color(0xFFE88360)
@@ -62,7 +64,7 @@ private val names = listOf("Inicio", "Biblioteca", "Cuenta", "Clubs", "Noticias"
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0xFFFBF3E7.toInt(),0xFFFBF3E7.toInt()),navigationBarStyle=SystemBarStyle.light(0xFFFFFAF1.toInt(),0xFFFFFAF1.toInt()))
         CatalogSyncWorker.schedule(applicationContext)
         NewPipeBridge.install(OkHttpClient())
         setContent { MaterialTheme(colorScheme = lightColorScheme(primary=Green, background=Cream, surface=Paper, onSurface=Ink)) { FreeManga() } }
@@ -78,12 +80,15 @@ class MainActivity : ComponentActivity() {
     var dialog by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("library", 0) }
-    val saved = remember { mutableStateListOf<Int>().apply { addAll(prefs.getStringSet("demo", setOf("0","1","2"))!!.mapNotNull { it.toIntOrNull() }.sorted()) } }
     val remote = remember { mutableStateListOf<Work>().apply {
         runCatching { val a = org.json.JSONArray(prefs.getString("remote", "[]")); for (i in 0 until a.length()) { val o=a.getJSONObject(i); add(CatalogStore.decodeWork(o)) } }
     } }
     fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(CatalogStore.encodeWork(it)) }; prefs.edit().putString("remote",a.toString()).apply() }
-    fun toggle(id: Int) { if (!saved.remove(id)) saved.add(id); prefs.edit().putStringSet("demo", saved.map { it.toString() }.toSet()).apply() }
+    fun isSaved(w:Work)=remote.any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}
+    fun toggleWork(w:Work){
+        if(isSaved(w))remote.removeAll{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)} else remote.add(w)
+        persistRemote()
+    }
     fun open(url: String) {
         if(Sources.match(url)==null)return
         val uri=Uri.parse(url)
@@ -98,6 +103,19 @@ class MainActivity : ComponentActivity() {
     val results = remember { mutableStateListOf<CatalogResult>() }
     val store = remember { CatalogStore(context.applicationContext) }
     var cachedWorks by remember { mutableStateOf<List<Work>>(emptyList()) }
+    var homeWorks by remember { mutableStateOf(StarterCatalog.works) }
+    var refreshingHome by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        val previous=withContext(Dispatchers.IO){store.search("")}
+        homeWorks=StarterCatalog.combine(previous)
+        try {
+            val found=wrapper.search(""){result->
+                if(result.status==Status.OK)homeWorks=StarterCatalog.combine(homeWorks+result.works)
+            }
+            val fresh=withContext(Dispatchers.IO){found.forEach(store::save);store.search("")}
+            homeWorks=StarterCatalog.combine(fresh)
+        } finally { refreshingHome=false }
+    }
     var recentChapters by remember { mutableStateOf<List<Pair<Work,ChapterLink>>>(emptyList()) }
     LaunchedEffect(query,remote.toList()) {
         while(true){
@@ -166,62 +184,89 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)) { results.forEach { r ->
                                     Symbol(when(r.status){ Status.OK->Icons.Outlined.CheckCircle; Status.BLOCKED->Icons.Outlined.Lock; Status.EMPTY->Icons.Outlined.SearchOff; Status.ERROR->Icons.Outlined.ErrorOutline },r.source.name+": "+r.status.name,r.status==Status.OK){open(r.source.root)}
                                 } }
-                                CatalogPolicy.unique(results.flatMap { it.works } + cachedWorks).filter { CatalogPolicy.matches(it,query) }.take(100).forEach { w ->
+                                CatalogPolicy.unique(results.flatMap { it.works } + cachedWorks + StarterCatalog.works).filter { CatalogPolicy.matches(it,query) }.take(100).forEach { w ->
                                     Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{chapterResult=null;selectedWork=w}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else Art(0,Modifier.size(52.dp,72.dp))
+                                        if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else CozyArt(0,Modifier.size(52.dp,72.dp))
                                         Column(Modifier.weight(1f).padding(8.dp)) { Text(w.title,maxLines=2); Text(w.source,style=MaterialTheme.typography.labelSmall) }
                                         Symbol(Icons.Outlined.BookmarkBorder,"Guardar "+w.title,remote.any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) { if(remote.none{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) remote.add(w) else remote.removeAll{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)};persistRemote() }
                                     } }
                                 }
                             }
                         }
-                        Art(8,Modifier.fillMaxWidth().height(174.dp))
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                            listOf(3,0,4).forEachIndexed { i,id -> Cover(id,Modifier.weight(1f).height(if(i==1) 151.dp else 128.dp),saved.contains(id)){toggle(id)} }
+                        val visible=if(category in 0..3){
+                            val genres=listOf("romance","fantasy","action","drama")
+                            homeWorks.filter{it.url.contains("/"+genres[category]+"/",true)}
+                        }else homeWorks
+                        Box(Modifier.fillMaxWidth().height(300.dp)){
+                            CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
+                            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=10.dp),horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.Bottom){
+                                homeWorks.take(3).forEachIndexed{i,w->
+                                    WorkCover(w,Modifier.weight(1f).height(if(i==1)166.dp else 142.dp),isSaved(w),{selectedWork=w},{toggleWork(w)})
+                                }
+                            }
                         }
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
-                            listOf(Icons.Outlined.Spa,Icons.Outlined.AutoAwesome,Icons.Outlined.Public,Icons.Outlined.DarkMode).forEachIndexed { i,icon -> Symbol(icon,listOf("Naturaleza","Fantasía","Aventura","Noche")[i],category==i){category=if(category==i)-1 else i} }
+                            val hues=listOf(Color(0xFFE4EBC8),Color(0xFFFFE7AE),Color(0xFFD9E8DE),Color(0xFFE9DCEF))
+                            listOf(Icons.Outlined.Spa,Icons.Outlined.AutoAwesome,Icons.Outlined.Public,Icons.Outlined.DarkMode).forEachIndexed { i,icon ->
+                                IconButton(onClick={category=if(category==i)-1 else i},modifier=Modifier.size(46.dp).background(hues[i],CircleShape)){
+                                    Icon(icon,listOf("Romance","Fantasía","Acción","Drama")[i],tint=if(category==i)Green else Ink)
+                                }
+                            }
                         }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) { CenterIcon(Icons.Outlined.EmojiEvents,Honey,"Destacados") }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            val ids=if(category<0) listOf(5,6,7) else listOf(category,(category+3)%8,(category+5)%8)
-                            ids.forEach { Cover(it,Modifier.weight(1f).height(121.dp),saved.contains(it)){toggle(it)} }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Spa,null,tint=Honey,modifier=Modifier.size(21.dp));Spacer(Modifier.width(10.dp))
+                            CenterIcon(Icons.Outlined.EmojiEvents,Honey,"Destacados");Spacer(Modifier.width(10.dp));Icon(Icons.Outlined.Spa,null,tint=Honey,modifier=Modifier.size(21.dp))
                         }
+                        val features=if(category<0)visible.drop(3).take(9) else visible.take(9)
+                        if(features.isEmpty() && category>=0)Text("Sin obras en esta categoría",style=MaterialTheme.typography.labelMedium,modifier=Modifier.align(Alignment.CenterHorizontally))
+                        features.chunked(3).forEach{group->
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                group.forEach{w->WorkCover(w,Modifier.weight(1f).height(148.dp),isSaved(w),{selectedWork=w},{toggleWork(w)})}
+                                repeat(3-group.size){Spacer(Modifier.weight(1f))}
+                            }
+                        }
+                        if(refreshingHome)LinearProgressIndicator(Modifier.fillMaxWidth(),color=Green)
                     }
                     1 -> {
-                        val ids=if(shelf==0) saved.toList() else saved.reversed()
-                        for(group in ids.chunked(3)) {
-                            Column {
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.Bottom) { group.forEach { Cover(it,Modifier.weight(1f).height(137.dp),true){toggle(it)} }; repeat(3-group.size){Spacer(Modifier.weight(1f))} }
-                                Box(Modifier.fillMaxWidth().height(10.dp).background(Peach,RoundedCornerShape(3.dp)))
+                        val ordered=if(shelf==0)remote.toList() else remote.reversed()
+                        if(ordered.isEmpty()){
+                            Panel{
+                                Text("Tu biblioteca",style=MaterialTheme.typography.titleMedium)
+                                Text("Pulsa + en una obra para guardarla.",style=MaterialTheme.typography.bodySmall)
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
+                                    homeWorks.take(3).forEach{w->WorkCover(w,Modifier.weight(1f).padding(3.dp).height(126.dp),false,{selectedWork=w},{toggleWork(w)})}
+                                }
                             }
                         }
-                        for(group in remote.chunked(3)) {
-                            Column {
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) { group.forEach { w -> Box(Modifier.weight(1f).height(126.dp).clip(Round).background(Sage).clickable{chapterResult=null;selectedWork=w}.semantics{contentDescription=w.title}) { if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Icon(Icons.Outlined.MenuBook,w.title,Modifier.align(Alignment.Center),tint=Green); Box(Modifier.align(Alignment.BottomEnd)){Symbol(Icons.Outlined.RemoveCircleOutline,"Quitar "+w.title){remote.remove(w);persistRemote()}} } };repeat(3-group.size){Spacer(Modifier.weight(1f))} }
-                                Box(Modifier.fillMaxWidth().height(10.dp).background(Peach,RoundedCornerShape(3.dp)))
+                        for(group in ordered.chunked(3)){
+                            Column{
+                                Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.Bottom){
+                                    group.forEach{w->WorkCover(w,Modifier.weight(1f).height(155.dp),true,{selectedWork=w},{toggleWork(w)})}
+                                    repeat(3-group.size){Spacer(Modifier.weight(1f))}
+                                }
+                                Box(Modifier.fillMaxWidth().height(11.dp).shadow(3.dp,RoundedCornerShape(4.dp)).background(Peach,RoundedCornerShape(4.dp)))
                             }
                         }
-                        Art(10,Modifier.fillMaxWidth().height(114.dp))
+                        CozyArt(10,Modifier.fillMaxWidth().height(120.dp).clickable{tab=0;search=true})
                         Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){ CenterIcon(Icons.Outlined.PieChart,Green,"Progreso");CenterIcon(Icons.Outlined.BarChart,Honey,"Estadísticas");CenterIcon(Icons.Outlined.TrendingUp,Green,"Actividad") } }
                     }
                     2 -> {
-                        Box(Modifier.fillMaxWidth().height(156.dp),contentAlignment=Alignment.Center) { Art(9,Modifier.size(126.dp).clip(CircleShape)); CircularProgressIndicator(progress={0.72f},modifier=Modifier.size(143.dp),color=Green,trackColor=Sage,strokeWidth=4.dp) }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.MenuBook,Icons.Outlined.Star,Icons.Outlined.LocalFireDepartment,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Insignia "+(i+1),true){dialog="Insignia de demostración"}} }
+                        Box(Modifier.fillMaxWidth().height(173.dp),contentAlignment=Alignment.Center) { CozyArt(9,Modifier.width(210.dp).height(170.dp)) }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.MenuBook,Icons.Outlined.Star,Icons.Outlined.LocalFireDepartment,Icons.Outlined.Spa).forEachIndexed{i,v->val tone=listOf(Honey,Color(0xFF75ADA0),Coral,Color(0xFF8DA966))[i];IconButton(onClick={dialog="Insignias · próximamente"},modifier=Modifier.size(46.dp).background(tone.copy(alpha=.28f),CircleShape)){Icon(v,"Insignia "+(i+1),tint=tone)}} }
                         Panel { Icon(Icons.Outlined.CalendarMonth,"Calendario de lectura",tint=Ink); repeat(4){r->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){repeat(7){c->Box(Modifier.size(12.dp).background(if((r*7+c)%3==0) Green.copy(alpha=.45f+(c%3)*.2f) else Sage,CircleShape))}}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Outlined.Groups,"Amigos",tint=Ink);Spacer(Modifier.weight(1f));repeat(3){Art(9,Modifier.size(36.dp).clip(CircleShape))};Symbol(Icons.Outlined.AddCircleOutline,"Añadir amigo"){dialog="Perfil local de demostración"} } }
+                        Panel { Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Outlined.Groups,"Amigos",tint=Ink);Spacer(Modifier.weight(1f));Symbol(Icons.Outlined.AddCircleOutline,"Añadir amigo"){dialog="Perfil local de demostración"} } }
                         Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) { listOf(Icons.Outlined.Notifications,Icons.Outlined.DarkMode,Icons.Outlined.Download,Icons.Outlined.Tune).forEachIndexed{i,v->Symbol(v,listOf("Alertas","Tema","Abrir imágenes locales","Preferencias")[i]){if(i==2)pickLocalPages.launch(arrayOf("image/*")) else dialog="Ajustes de demostración"}} } }
                     }
                     3 -> {
-                        Art(11,Modifier.fillMaxWidth().height(143.dp).clickable{dialog="Club de lectura · demostración"})
-                        Art(12,Modifier.fillMaxWidth().height(143.dp).clickable{dialog="Club nocturno · demostración"})
+                        CozyArt(11,Modifier.fillMaxWidth().height(161.dp).clickable{dialog="Club de lectura · demostración"})
+                        CozyArt(12,Modifier.fillMaxWidth().height(138.dp).clickable{dialog="Club nocturno · demostración"})
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.EmojiEvents,Icons.Outlined.GpsFixed,Icons.Outlined.MenuBook,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Club "+(i+1)){dialog="Club de demostración"}}}
-                        Panel { Icon(Icons.Outlined.CalendarMonth,"Eventos",tint=Ink);Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){Art(10,Modifier.weight(1f).height(80.dp));Art(11,Modifier.weight(1f).height(80.dp))} }
+                        Panel { Icon(Icons.Outlined.CalendarMonth,"Eventos",tint=Ink);Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){CozyArt(10,Modifier.weight(1f).height(80.dp));CozyArt(11,Modifier.weight(1f).height(80.dp))} }
                         Panel { Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.ChatBubbleOutline,Icons.Outlined.BarChart,Icons.Outlined.PieChart).forEachIndexed{i,v->Symbol(v,"Actividad del club "+(i+1)){dialog="Club de demostración"}}} }
                     }
                     4 -> {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Icons.Outlined.WbSunny,Icons.Outlined.MenuBook,Icons.Outlined.Movie,Icons.Outlined.Campaign,Icons.Outlined.Spa).forEachIndexed{i,v->Symbol(v,"Filtro "+(i+1),category==i){category=i}}}
-                        Art(13,Modifier.fillMaxWidth().height(144.dp).clickable{dialog="Actualizaciones de tu biblioteca"})
+                        CozyArt(13,Modifier.fillMaxWidth().height(150.dp).clickable{dialog="Actualizaciones de tu biblioteca"})
                         if(recentChapters.isNotEmpty()) Panel {
                             recentChapters.forEach { (work,chapter) ->
                                 Row(Modifier.fillMaxWidth().clickable{open(chapter.url)}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
@@ -235,8 +280,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.AutoStories,"Capítulos",tint=Coral); Spacer(Modifier.width(12.dp)); LinearProgressIndicator(progress={.5f},modifier=Modifier.weight(1f),color=Green,trackColor=Sage);Symbol(Icons.Outlined.ChevronRight,"Abrir actualización"){dialog="Actualización de demostración"}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.RocketLaunch,"Novedades",tint=Coral);Spacer(Modifier.width(8.dp));listOf(5,3,1).forEach{Art(it,Modifier.weight(1f).height(72.dp))};Symbol(Icons.Outlined.ChevronRight,"Abrir novedades"){dialog="Noticias de demostración"}} }
-                        Panel { Row(verticalAlignment=Alignment.CenterVertically){Art(9,Modifier.size(49.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){Box(Modifier.fillMaxWidth(.8f).height(6.dp).background(Peach,Round));Box(Modifier.fillMaxWidth(.5f).height(6.dp).background(Sage,Round))}; Symbol(Icons.Outlined.ChevronRight,"Comunicado"){dialog="Noticia de demostración"}} }
+                        Panel { Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Outlined.RocketLaunch,"Novedades",tint=Coral);Spacer(Modifier.width(8.dp));homeWorks.take(3).forEach{w->WorkCover(w,Modifier.weight(1f).height(85.dp),isSaved(w),{selectedWork=w},{toggleWork(w)},false)};Symbol(Icons.Outlined.ChevronRight,"Abrir catálogo"){tab=0;search=true}} }
+                        Panel { Row(verticalAlignment=Alignment.CenterVertically){CozyArt(9,Modifier.size(49.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){Box(Modifier.fillMaxWidth(.8f).height(6.dp).background(Peach,Round));Box(Modifier.fillMaxWidth(.5f).height(6.dp).background(Sage,Round))}; Symbol(Icons.Outlined.ChevronRight,"Comunicado"){dialog="Noticia de demostración"}} }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -281,44 +326,19 @@ class MainActivity : ComponentActivity() {
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
 @Composable private fun CenterIcon(icon:ImageVector,tint:Color,label:String) { Box(Modifier.wrapContentSize(),contentAlignment=Alignment.Center){Icon(icon,label,tint=tint,modifier=Modifier.size(28.dp))} }
-@Composable private fun Cover(id:Int,modifier:Modifier,saved:Boolean,onClick:()->Unit) {
-    Box(modifier) { Art(id,Modifier.fillMaxSize()); Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Paper,CircleShape)){Symbol(if(saved)Icons.Outlined.Favorite else Icons.Outlined.Add,"Ilustración de muestra "+(id+1),saved,onClick)} }
-}
-@Composable private fun Art(id:Int,modifier:Modifier) {
-    Canvas(modifier.clip(RoundedCornerShape(14.dp))) {
-        val w=size.width; val h=size.height
-        val colors=listOf(Sky,Color(0xFFF3C1B8),Color(0xFF9B9CC8),Lilac,Peach,Sky,Color(0xFFB4A2C6),Sage)
-        val base=colors[id%colors.size]
-        drawRect(brush=Brush.verticalGradient(listOf(base,Paper)),size=size)
-        if(id==8||id==9||id==11||id==12) {
-            drawOval(Sage,Offset(-w*.1f,h*.48f),Size(w*1.2f,h*.68f))
-            if(id==12) { drawRect(Color(0xFF43546A),size=size);drawCircle(Honey,w*.07f,Offset(w*.76f,h*.19f)) }
-            val people=if(id==11)3 else 1
-            repeat(people){i->val cx=w*(if(people==1) .53f else .24f+i*.26f);val cy=h*.37f;val r=min(w,h)*.13f
-                drawOval(Color(0xFF514337),Offset(cx-r*1.25f,cy-r*1.2f),Size(r*2.5f,r*3f))
-                drawCircle(Peach,r,Offset(cx,cy))
-                drawOval(if(i%2==0)Coral else Green,Offset(cx-r*1.6f,cy+r*.72f),Size(r*3.2f,r*3.5f))
-                drawBook(cx,cy+r*2.0f,r*1.3f,Green,Paper)
-            }
-            if(id!=9){ repeat(7){i->val x=w*(.06f+i*.145f);drawOval(Green.copy(alpha=.4f),Offset(x,h*.69f),Size(w*.075f,h*.25f))} }
-        } else if(id==10) {
-            drawRect(Peach,Offset(0f,h*.81f),Size(w,h*.08f))
-            repeat(7){i->val x=w*(.13f+i*.095f);val bh=h*(.42f+(i%3)*.1f);drawRoundRect(listOf(Green,Honey,Coral,Sky)[i%4],Offset(x,h*.81f-bh),Size(w*.078f,bh),androidx.compose.ui.geometry.CornerRadius(4f))}
-            drawOval(Green,Offset(w*.83f,h*.28f),Size(w*.13f,h*.26f))
-        } else if(id==13) {
-            drawCircle(Honey,h*.18f,Offset(w*.5f,h*.29f));drawBook(w*.5f,h*.62f,w*.24f,Honey,Paper)
-        } else {
-            drawCircle(if(id%2==0)Paper else Honey,w*.15f,Offset(w*.72f,h*.22f))
-            val p=Path().apply{moveTo(0f,h*.65f);lineTo(w*.3f,h*.27f);lineTo(w*.58f,h*.64f);lineTo(w*.83f,h*.41f);lineTo(w,h*.63f);lineTo(w,h);lineTo(0f,h);close()}
-            drawPath(p,Green.copy(alpha=.55f))
-            val q=Path().apply{moveTo(0f,h*.8f);quadraticTo(w*.42f,h*.44f,w,h*.75f);lineTo(w,h);lineTo(0f,h);close()}
-            drawPath(q,if(id%2==0)Green else Coral.copy(alpha=.8f))
-            repeat(4){i->drawCircle(Paper.copy(alpha=.65f),w*.017f,Offset(w*(.12f+i*.13f),h*(.68f+(i%2)*.12f)))}
-            if(id==0||id==7){drawCircle(Peach,w*.09f,Offset(w*.48f,h*.47f));drawOval(Honey,Offset(w*.32f,h*.39f),Size(w*.32f,h*.07f));drawOval(Paper,Offset(w*.35f,h*.54f),Size(w*.27f,h*.26f))}
+@Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
+    var failed by remember(w.cover){mutableStateOf(false)}
+    Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
+        if(w.cover!=null&&!failed){
+            AsyncImage(w.cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
+        }else{
+            Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
+        }
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC263D2F)))).padding(start=6.dp,end=if(showSave)35.dp else 6.dp,top=18.dp,bottom=7.dp)){
+            Text(w.title,color=Color.White,style=MaterialTheme.typography.labelSmall,maxLines=2)
+        }
+        if(showSave)IconButton(onClick=onSave,modifier=Modifier.align(Alignment.BottomEnd).padding(4.dp).size(31.dp).background(Paper,CircleShape)){
+            Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.Add,if(saved)"Quitar "+w.title else "Guardar "+w.title,tint=if(saved)Coral else Green,modifier=Modifier.size(17.dp))
         }
     }
-}
-private fun DrawScope.drawBook(x:Float,y:Float,r:Float,cover:Color,page:Color) {
-    val p=Path().apply{moveTo(x-r,y-r*.55f);quadraticTo(x-r*.4f,y-r*.7f,x,y-r*.32f);quadraticTo(x+r*.4f,y-r*.7f,x+r,y-r*.55f);lineTo(x+r,y+r*.5f);quadraticTo(x+r*.45f,y+r*.32f,x,y+r*.65f);quadraticTo(x-r*.45f,y+r*.32f,x-r,y+r*.5f);close()}
-    drawPath(p,cover);drawPath(p,page.copy(alpha=.88f),style=androidx.compose.ui.graphics.drawscope.Stroke(width=r*.09f));drawLine(cover,Offset(x,y-r*.3f),Offset(x,y+r*.6f),r*.05f)
 }

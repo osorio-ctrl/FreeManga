@@ -13,6 +13,8 @@ Inicia sesión en GitHub, descarga el ZIP `FreeManga-signed`, extráelo e instal
 Experimento personal de biblioteca universal Android para manga, manhua, manhwa y libros.
 
 ## UI
+La revisión visual incorpora recortes de las ilustraciones del concepto aprobado, fondos cálidos y tarjetas de obras reales. Inicio carga una selección inicial de seis enlaces a páginas oficiales de WEBTOON y consulta el catálogo público al abrirse; los títulos guardados sustituyen las portadas de demostración de Biblioteca. Las portadas/arte remoto requieren conexión; si no están disponibles se muestra el título. La APK del enlace superior corresponde a la compilación verificada indicada, no necesariamente a la última revisión del código.
+
 Cinco pantallas, en este orden: Inicio, Biblioteca, Cuenta, Clubs y Noticias. Crema, verde natural, melocotón, ilustraciones propias vectoriales, estantes y navegación por iconos accesibles. Transiciones suaves. Los datos de ilustración, clubs, perfil y noticias son de demostración; no representan actividad real.
 
 ## Extracción

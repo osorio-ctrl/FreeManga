@@ -151,7 +151,7 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
                 val name = a.attr("title").ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
                 if (name.length !in 1..180) return@mapNotNull null
                 // Restrict remote cover links to the same source; never follow ad domains.
-                val cover = img?.absUrl("src")?.takeIf { Sources.host(it) == Sources.host(source.root) }
+                val cover = img?.absUrl("src")?.takeIf { Sources.host(it) == Sources.host(source.root) || (source.name=="WEBTOON" && Sources.host(it) in setOf("webtoon-phinf.pstatic.net","swebtoon-phinf.pstatic.net")) }
                 Work(name, url.substringBefore('#'), source.name, cover, lang)
                     .takeIf { CatalogPolicy.matches(it, query) }
             }).take(40)

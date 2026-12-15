@@ -19,7 +19,7 @@ class EpisodeIndexTest {
     @Test fun internationalOnlySameSeries(){
         val s=Sources.all.first{it.name=="WEBTOON"}
         val w=Work("Test",s.root+"en/fantasy/test/list?titleId=42",s.name)
-        val html="""<a href="/en/fantasy/test/episode-1/viewer?titleId=42&episode_no=1">Episode 1</a><a href="/en/fantasy/other/episode-1/viewer?titleId=2&episode_no=1">other</a>"""
+        val html="""<a href="/en/fantasy/test/episode-1/viewer?titleId=42&episode_no=1">Episode 1</a><a href="/en/fantasy/other/episode-1/viewer?title_no=2&episode_no=1">other</a>"""
         assertEquals(1,EpisodeIndex.parse(html,w,s).size)
     }
 }
