@@ -1,22 +1,12 @@
 # FreeManga
 
-Biblioteca digital para descubrir, organizar y leer manga, manhua, manhwa y libros desde fuentes autorizadas.
+Experimento personal de biblioteca universal Android para manga, manhua, manhwa y libros.
 
-## Dirección visual
+## UI
+Cinco pantallas, en este orden: Inicio, Biblioteca, Cuenta, Clubs y Noticias. Crema, verde natural, melocotón, ilustraciones propias vectoriales, estantes y navegación por iconos accesibles. Transiciones suaves. Los datos de ilustración, clubs, perfil y noticias son de demostración; no representan actividad real.
 
-- Estética acogedora e ilustrada: crema, melocotón, verde natural y miel.
-- Navegación principalmente mediante iconos (objetivo: 90 % de los controles sin texto visible), con etiquetas accesibles para lectores de pantalla.
-- Cinco pantallas: Inicio, Biblioteca, Cuenta, Clubs y Noticias.
-- Estantes virtuales, portadas ilustradas, indicadores de progreso y animaciones suaves.
+## Extracción
+El wrapper prueba las 14 raíces configuradas, sin almacenar los enlaces de capítulos facilitados. MangaDex usa su API de catálogo; los demás usan una extracción experimental de enlaces de catálogo en HTML público. No se resuelven CAPTCHA, paywalls ni desafíos de acceso. Los resultados abren la publicación en el sitio original. No se descarga contenido protegido. NewPipeExtractor tiene un puente HTTP separado para servicios multimedia que admite; no es un parser de manga. Inspirado en la arquitectura de FreeSong, no una copia de su extractor de YouTube.
 
-## Arquitectura prevista
-
-- Android: Kotlin y Jetpack Compose.
-- Biblioteca y progreso local: Room.
-- Búsqueda federada mediante un wrapper de extractores especializados, inspirado en FreeSong; NewPipeExtractor se evaluará únicamente para servicios multimedia compatibles.
-- Funciones sociales y sincronización opcional: backend por definir.
-- Compilación y distribución: GitHub Actions y Releases.
-
-## Estado
-
-Proyecto inicial. Este README documenta la dirección acordada; la aplicación y los extractores aún no están implementados en este repositorio.
+## Build
+JDK 17, Android SDK 35, Gradle 8.9: `gradle :app:assembleDebug :app:testDebugUnitTest`. El workflow CI compila y conserva el APK debug como artefacto. Estado: prototipo, todavía sin validación en teléfono ni pruebas en vivo de todos los sitios.
