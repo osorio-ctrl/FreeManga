@@ -252,9 +252,22 @@ class MainActivity : ComponentActivity() {
                 else {
                     if(result.chapters.isEmpty()) Text(if(result.status==Status.BLOCKED) "Acceso restringido" else "Sin episodios encontrados")
                     if(!result.complete && result.chapters.isNotEmpty()) Text("Índice parcial",style=MaterialTheme.typography.labelSmall)
-                    result.chapters.forEach { chapter -> Row(Modifier.fillMaxWidth().clickable{open(chapter.url)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.MenuBook,"Episodio",tint=Green);Spacer(Modifier.width(8.dp));Text(chapter.title.ifBlank{chapter.number.orEmpty()},modifier=Modifier.weight(1f));chapter.language?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
-                    } }
+                    CatalogPolicy.chapterGroups(result.chapters).forEach { variants ->
+                        val chapter=variants.first()
+                        var expanded by remember(chapter.id){mutableStateOf(false)}
+                        Row(Modifier.fillMaxWidth().clickable{if(variants.size==1)open(chapter.url) else expanded=!expanded}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.MenuBook,"Episodio",tint=Green)
+                            Spacer(Modifier.width(8.dp))
+                            Text(chapter.title.ifBlank{chapter.number.orEmpty()},modifier=Modifier.weight(1f))
+                            chapter.language?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
+                            if(variants.size>1)Text(" · "+variants.size,style=MaterialTheme.typography.labelSmall)
+                        }
+                        AnimatedVisibility(expanded) {
+                            Column{variants.forEachIndexed { i,v ->
+                                TextButton(onClick={open(v.url)}){Text("Edición "+(i+1)+" · "+v.source)}
+                            }}
+                        }
+                    }
                 }
             }
         },confirmButton={IconButton(onClick={open(work.url)}){Icon(Icons.Outlined.Public,"Abrir publicación original")}},dismissButton={IconButton(onClick={selectedWork=null}){Icon(Icons.Outlined.Close,"Cerrar")}})
