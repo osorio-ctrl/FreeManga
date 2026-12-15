@@ -6,8 +6,11 @@ on:
 permissions:
   contents: read
 jobs:
-  debug:
+  build:
     runs-on: ubuntu-latest
+    env:
+      FREEMANGA_KEYSTORE_BASE64: ${{ secrets.FREEMANGA_KEYSTORE_BASE64 }}
+      FREEMANGA_KEYSTORE_PASSWORD: ${{ secrets.FREEMANGA_KEYSTORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -15,17 +18,44 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - run: gradle :app:assembleDebug :app:testDebugUnitTest --stacktrace
-      - name: Verify APK signature
+      - name: Test
+        run: gradle :app:testDebugUnitTest --stacktrace
+      - name: Restore private signing key
+        if: env.FREEMANGA_KEYSTORE_BASE64 != '' && env.FREEMANGA_KEYSTORE_PASSWORD != ''
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk FreeManga-0.1.0-debug.apk
-      - uses: actions/upload-artifact@v4
+          umask 077
+          printf '%s' "$FREEMANGA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/freemanga.p12"
+          echo "FREEMANGA_KEYSTORE_PATH=$RUNNER_TEMP/freemanga.p12" >> "$GITHUB_ENV"
+      - name: Build signed release
+        if: env.FREEMANGA_KEYSTORE_BASE64 != '' && env.FREEMANGA_KEYSTORE_PASSWORD != ''
+        run: |
+          gradle :app:assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk FreeManga.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs FreeManga.apk
+          python -c 'import hashlib,json,re; from pathlib import Path; p=Path("FreeManga.apk"); s=Path("app/build.gradle.kts").read_text(); Path("update.json").write_text(json.dumps({"versionCode":int(re.search(r"versionCode\s*=\s*(\d+)",s).group(1)),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))'
+      - name: Upload signed APK
+        if: env.FREEMANGA_KEYSTORE_BASE64 != '' && env.FREEMANGA_KEYSTORE_PASSWORD != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeManga-signed
+          path: |
+            FreeManga.apk
+            update.json
+          if-no-files-found: error
+      - name: Build temporary debug APK if signing not configured
+        if: env.FREEMANGA_KEYSTORE_BASE64 == '' || env.FREEMANGA_KEYSTORE_PASSWORD == ''
+        run: gradle :app:assembleDebug --stacktrace
+      - name: Upload temporary debug APK
+        if: env.FREEMANGA_KEYSTORE_BASE64 == '' || env.FREEMANGA_KEYSTORE_PASSWORD == ''
+        uses: actions/upload-artifact@v4
         with:
           name: FreeManga-debug
-          path: FreeManga-0.1.0-debug.apk
-          if-no-files-found: error
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/freemanga.p12"
