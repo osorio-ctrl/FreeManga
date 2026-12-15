@@ -142,7 +142,7 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
                     path.contains("/reader", true) || path.contains("/lector", true) || path.contains("/leer/", true)) return@mapNotNull null
                 val img = a.selectFirst("img")
                 val name = a.attr("title").ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
-                if (name.length !in 2..180) return@mapNotNull null
+                if (name.length !in 1..180) return@mapNotNull null
                 // Restrict remote cover links to the same source; never follow ad domains.
                 val cover = img?.absUrl("src")?.takeIf { Sources.host(it) == Sources.host(source.root) }
                 Work(name, url.substringBefore('#'), source.name, cover, lang)
