@@ -1,0 +1,112 @@
+package com.osorio.freemanga
+
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+private const val ENDPOINT="https://vclpxaaxlmaienligjsb.supabase.co/functions/v1/freemanga-catalog"
+private const val LIMIT=8*1024*1024
+private val jsonType="application/json".toMediaType()
+
+// The same catalog adapters as Android; no reader, image download or user-specific information.
+private fun encode(w:Work):JSONObject {
+    fun clean(values:List<String>)=JSONArray(values.filter{it.isNotBlank()}.distinct().take(100).map{it.take(500)})
+    val safeCover=w.cover?.takeIf {
+        val u=it.toHttpUrlOrNull()
+        u!=null&&PublishedImages.validUrl(it)&&it.length<=2000&&
+            u.queryParameterNames.none { key -> key.lowercase() in setOf("token","auth","authorization","signature","sig","key","access_token","x-amz-signature") }
+    }.orEmpty()
+    return JSONObject().put("title",w.title.take(500)).put("url",w.url).put("source",w.source)
+        .put("cover",safeCover).put("language",w.language.orEmpty().take(64))
+        .put("aliases",clean(w.aliases)).put("category",w.category.take(500))
+        .put("genres",clean(w.genres)).put("artists",clean(w.artists))
+        .put("ranks",JSONObject(w.ranks.filterValues{it>0}.entries.take(50).associate{it.toPair()})).put("verified",false)
+}
+private fun decode(o:JSONObject):Work{
+    fun strings(k:String)=o.optJSONArray(k)?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty()
+    val ranks=o.optJSONObject("ranks")?.let{r->r.keys().asSequence().associateWith{r.optInt(it)}}.orEmpty()
+    return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
+        o.optString("language").ifBlank{null},strings("aliases"),o.optString("category"),strings("genres"),strings("artists"),ranks)
+}
+private fun read(client:OkHttpClient,url:String):JSONObject?=
+    client.newCall(Request.Builder().url(url).header("Accept","application/json").build()).execute().use{r->
+        if(r.code==404)return@use null
+        check(r.isSuccessful){"Snapshot read failed: "+r.code}
+        val raw=r.peekBody(LIMIT.toLong()+1).bytes()
+        check(raw.size<=LIMIT)
+        JSONObject(raw.toString(Charsets.UTF_8))
+    }
+private fun write(client:OkHttpClient,url:String,token:String,body:ByteArray){
+    client.newCall(Request.Builder().url(url).header("Authorization","Bearer "+token)
+        .post(body.toRequestBody(jsonType)).build()).execute().use{r->
+        check(r.isSuccessful){"Snapshot write failed: "+r.code}
+    }
+}
+private fun snapshot(source:Source,cursor:String?,rows:Collection<Work>):ByteArray=
+    JSONObject().put("schema",1).put("source",source.name).put("next",cursor?:JSONObject.NULL)
+        .put("works",JSONArray(rows.map(::encode))).toString().toByteArray(Charsets.UTF_8)
+
+fun main()=runBlocking{
+    val token=System.getenv("FREEMANGA_CATALOG_TOKEN")?.takeIf{it.isNotBlank()}?:error("OIDC credential missing")
+    val http=OkHttpClient.Builder().callTimeout(25,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+    val wrapper=WrapperExtractor()
+    var total=0
+    // Sequential batches of sources cap parallelism. Normal public endpoints only.
+    for(group in wrapper.adapters.withIndex().toList().chunked(3)){
+        val results=supervisorScope{group.map{(index,adapter)->async(Dispatchers.IO){
+            try{
+                val url="$ENDPOINT?source=$index"
+                val prior=read(http,url)
+                if(prior!=null)check(prior.optInt("schema")==1&&prior.optString("source")==adapter.source.name)
+                val all=linkedMapOf<String,Work>()
+                prior?.optJSONArray("works")?.let{a->for(i in 0 until a.length()){
+                    val w=decode(a.getJSONObject(i))
+                    if(Sources.match(w.url)==adapter.source&&w.source==adapter.source.name)all[CatalogPolicy.canonical(w.url)]=w
+                }}
+                var cursor=prior?.takeUnless{it.isNull("next")}?.optString("next")?.ifBlank{null}
+                val visited=mutableSetOf<String?>()
+                var fetched=false
+                for(pageNumber in 0 until 5){
+                    if(!visited.add(cursor))break
+                    val page=adapter.catalog(cursor)
+                    if(page.status!=Status.OK&&page.status!=Status.EMPTY)break
+                    val candidate=LinkedHashMap(all)
+                    for(w in page.works){
+                        if(w.source!=adapter.source.name||Sources.match(w.url)!=adapter.source||
+                            w.title.isBlank()||w.url.length>2000)continue
+                        val key=CatalogPolicy.canonical(w.url)
+                        candidate[key]=candidate[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w
+                    }
+                    val next=page.next
+                    if(candidate.size>30000||snapshot(adapter.source,next,candidate.values).size>LIMIT){
+                        println("${adapter.source.name}: snapshot size limit reached; cursor retained")
+                        break
+                    }
+                    all.clear();all.putAll(candidate);cursor=next;fetched=true
+                    if(cursor==null)break
+                    delay(900)
+                }
+                if(fetched&&all.isNotEmpty()){
+                    val bytes=snapshot(adapter.source,cursor,all.values)
+                    write(http,url,token,bytes)
+                    println("${adapter.source.name}: ${all.size} metadata records")
+                    all.size
+                }else{
+                    println("${adapter.source.name}: no new accessible catalog batch")
+                    0
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){println("${adapter.source.name}: snapshot sync failed (${e.javaClass.simpleName})");0}
+        }}.awaitAll()}
+        total+=results.sum()
+    }
+    println("Metadata records in successfully published snapshots: $total")
+    check(total>0){"No snapshot was published; previous snapshots were not erased"}
+    Unit
+}

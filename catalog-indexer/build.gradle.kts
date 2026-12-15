@@ -1,0 +1,21 @@
+plugins {
+    kotlin("jvm") version "2.0.21"
+    application
+}
+repositories { mavenCentral() }
+dependencies {
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jsoup:jsoup:1.18.3")
+    implementation("org.json:json:20240303")
+}
+kotlin {
+    jvmToolchain(17)
+    sourceSets.named("main") {
+        kotlin.srcDir("../app/src/main/java")
+        kotlin.include("com/osorio/freemanga/Extractors.kt", "com/osorio/freemanga/TmoExtractor.kt",
+            "com/osorio/freemanga/PublishedImages.kt", "com/osorio/freemanga/EpisodeIndex.kt",
+            "com/osorio/freemanga/CatalogSnapshotMain.kt")
+    }
+}
+application { mainClass.set("com.osorio.freemanga.CatalogSnapshotMainKt") }

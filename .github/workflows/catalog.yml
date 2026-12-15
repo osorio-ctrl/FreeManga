@@ -1,0 +1,46 @@
+name: Catalog snapshots
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'catalog-indexer/**'
+      - '.github/workflows/catalog.yml'
+      - 'app/src/main/java/com/osorio/freemanga/Extractors.kt'
+      - 'app/src/main/java/com/osorio/freemanga/TmoExtractor.kt'
+      - 'app/src/main/java/com/osorio/freemanga/EpisodeIndex.kt'
+      - 'app/src/main/java/com/osorio/freemanga/PublishedImages.kt'
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: freemanga-catalog-main
+  cancel-in-progress: false
+jobs:
+  index:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Compile public metadata indexer
+        run: gradle -p catalog-indexer classes --no-daemon
+      - name: Publish metadata snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$(curl --fail --silent --show-error --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=freemanga-catalog-v1" | python -c 'import json,sys;print(json.load(sys.stdin)["value"])')"
+          echo "::add-mask::$token"
+          export FREEMANGA_CATALOG_TOKEN="$token"
+          gradle -p catalog-indexer run --no-daemon
