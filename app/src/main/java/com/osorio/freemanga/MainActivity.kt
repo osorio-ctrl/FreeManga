@@ -80,6 +80,9 @@ class MainActivity : ComponentActivity() {
     fun open(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val results = remember { mutableStateListOf<CatalogResult>() }
+    var selectedWork by remember { mutableStateOf<Work?>(null) }
+    var chapterResult by remember { mutableStateOf<ChapterResult?>(null) }
+    LaunchedEffect(selectedWork) { chapterResult=null; selectedWork?.let { chapterResult=wrapper.chapters(it) } }
     val scope = rememberCoroutineScope()
     val updater = remember { AppUpdate(context.applicationContext) }
     var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
@@ -112,13 +115,13 @@ class MainActivity : ComponentActivity() {
                     0 -> {
                         AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()) {
                             Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,placeholder={Text("Buscar obra")},trailingIcon={Symbol(Icons.Outlined.Search,"Buscar en las 14 fuentes"){fetch()}})
+                                OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,placeholder={Text("Buscar obra")},trailingIcon={Symbol(Icons.Outlined.Search,"Buscar en las fuentes"){fetch()}})
                                 if(loading) LinearProgressIndicator(Modifier.fillMaxWidth(),color=Green)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)) { results.forEach { r ->
                                     Symbol(when(r.status){ Status.OK->Icons.Outlined.CheckCircle; Status.BLOCKED->Icons.Outlined.Lock; Status.EMPTY->Icons.Outlined.SearchOff; Status.ERROR->Icons.Outlined.ErrorOutline },r.source.name+": "+r.status.name,r.status==Status.OK){open(r.source.root)}
                                 } }
                                 CatalogPolicy.unique(results.flatMap { it.works }).take(60).forEach { w ->
-                                    Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{open(w.url)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                                    Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{chapterResult=null;selectedWork=w}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                                         if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else Art(0,Modifier.size(52.dp,72.dp))
                                         Column(Modifier.weight(1f).padding(8.dp)) { Text(w.title,maxLines=2); Text(w.source,style=MaterialTheme.typography.labelSmall) }
                                         Symbol(Icons.Outlined.BookmarkBorder,"Guardar "+w.title,remote.any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) { if(remote.none{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) remote.add(w) else remote.removeAll{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)};persistRemote() }
@@ -149,7 +152,7 @@ class MainActivity : ComponentActivity() {
                         }
                         for(group in remote.chunked(3)) {
                             Column {
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) { group.forEach { w -> Box(Modifier.weight(1f).height(126.dp).clip(Round).background(Sage).clickable{open(w.url)}.semantics{contentDescription=w.title}) { if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Icon(Icons.Outlined.MenuBook,w.title,Modifier.align(Alignment.Center),tint=Green); Box(Modifier.align(Alignment.BottomEnd)){Symbol(Icons.Outlined.RemoveCircleOutline,"Quitar "+w.title){remote.remove(w);persistRemote()}} } };repeat(3-group.size){Spacer(Modifier.weight(1f))} }
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) { group.forEach { w -> Box(Modifier.weight(1f).height(126.dp).clip(Round).background(Sage).clickable{chapterResult=null;selectedWork=w}.semantics{contentDescription=w.title}) { if(w.cover!=null) AsyncImage(w.cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) else Icon(Icons.Outlined.MenuBook,w.title,Modifier.align(Alignment.Center),tint=Green); Box(Modifier.align(Alignment.BottomEnd)){Symbol(Icons.Outlined.RemoveCircleOutline,"Quitar "+w.title){remote.remove(w);persistRemote()}} } };repeat(3-group.size){Spacer(Modifier.weight(1f))} }
                                 Box(Modifier.fillMaxWidth().height(10.dp).background(Peach,RoundedCornerShape(3.dp)))
                             }
                         }
@@ -181,6 +184,21 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(8.dp))
             }
         }
+    }
+    selectedWork?.let { work ->
+        AlertDialog(onDismissRequest={selectedWork=null},title={Text(work.title,maxLines=2)},text={
+            Column(Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                val result=chapterResult
+                if(result==null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else {
+                    if(result.chapters.isEmpty()) Text(if(result.status==Status.BLOCKED) "Acceso restringido" else "Sin episodios encontrados")
+                    if(!result.complete && result.chapters.isNotEmpty()) Text("Índice parcial",style=MaterialTheme.typography.labelSmall)
+                    result.chapters.forEach { chapter -> Row(Modifier.fillMaxWidth().clickable{open(chapter.url)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.MenuBook,"Episodio",tint=Green);Spacer(Modifier.width(8.dp));Text(chapter.title.ifBlank{chapter.number.orEmpty()},modifier=Modifier.weight(1f));chapter.language?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
+                    } }
+                }
+            }
+        },confirmButton={IconButton(onClick={open(work.url)}){Icon(Icons.Outlined.Public,"Abrir publicación original")}},dismissButton={IconButton(onClick={selectedWork=null}){Icon(Icons.Outlined.Close,"Cerrar")}})
     }
     if(dialog.isNotEmpty()) AlertDialog(onDismissRequest={dialog=""},text={Text(dialog)},confirmButton={IconButton(onClick={ if(dialog=="Actualización disponible") { readyUpdate?.let { if(updater.install(it)) dialog="" } } else if(dialog=="Ajustes") { dialog="";scope.launch { readyUpdate=updater.prepare(); if(readyUpdate==null) dialog="Sin actualización disponible" } } else dialog="" }){Icon(if(dialog=="Actualización disponible"||dialog=="Ajustes") Icons.Outlined.SystemUpdate else Icons.Outlined.Check,if(dialog=="Actualización disponible") "Instalar actualización" else if(dialog=="Ajustes") "Buscar actualización" else "Cerrar")}}, dismissButton={IconButton(onClick={dialog=""}){Icon(Icons.Outlined.Close,"Cerrar")}})
 }
