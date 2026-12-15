@@ -2,15 +2,17 @@ package com.osorio.freemanga
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -18,70 +20,137 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-class AppUpdate(private val context: Context) {
-    private val credential=UpdateCredential(context)
-    private val lock=Mutex()
-    private val client=OkHttpClient.Builder().callTimeout(120,TimeUnit.SECONDS).build()
-    private val file=File(context.cacheDir,"updates/FreeManga.apk")
-    private val pm=context.packageManager
-    private val flag=if(Build.VERSION.SDK_INT>=28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-    @Suppress("DEPRECATION") private fun installed()=pm.getPackageInfo(context.packageName,flag)
-    @Suppress("DEPRECATION") private fun version(p:PackageInfo)=if(Build.VERSION.SDK_INT>=28)p.longVersionCode else p.versionCode.toLong()
-    @Suppress("DEPRECATION") private fun signers(p:PackageInfo)=(if(Build.VERSION.SDK_INT>=28)p.signingInfo?.apkContentsSigners else p.signatures)?.map{it.toCharsString()}?.toSet().orEmpty()
-    private fun valid(f:File,expected:Long?=null):Boolean {
-        if(!f.isFile)return false
-        @Suppress("DEPRECATION") val archive=pm.getPackageArchiveInfo(f.absolutePath,flag) ?: return false
-        val current=installed()
-        return archive.packageName==context.packageName && version(archive)>version(current) && (expected==null||version(archive)==expected) && signers(current).isNotEmpty() && signers(current)==signers(archive)
+internal sealed interface UpdateStatus {
+    data object Checking : UpdateStatus
+    data object Current : UpdateStatus
+    data object Unavailable : UpdateStatus
+    data class Ready(val apk: File, val version: Long) : UpdateStatus
+}
+
+internal class AppUpdate(private val context: Context) {
+    private val client = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
+    private val file = File(context.cacheDir, "updates/FreeManga.apk")
+    private val pm = context.packageManager
+    @Suppress("DEPRECATION")
+    private val flag = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+
+    @Suppress("DEPRECATION")
+    private fun installed() = pm.getPackageInfo(context.packageName, flag)
+
+    @Suppress("DEPRECATION")
+    private fun version(info: PackageInfo) = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+
+    @Suppress("DEPRECATION")
+    private fun signers(info: PackageInfo) =
+        (if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures)
+            ?.map { it.toCharsString() }?.toSet().orEmpty()
+
+    private fun verifiedVersion(apk: File, expected: Long? = null): Long? {
+        if (!apk.isFile) return null
+        val archive = pm.getPackageArchiveInfo(apk.absolutePath, flag) ?: return null
+        val current = installed()
+        val candidate = version(archive)
+        val signing = signers(current)
+        return candidate.takeIf {
+            archive.packageName == context.packageName && candidate > version(current) &&
+                (expected == null || candidate == expected) && signing.isNotEmpty() && signing == signers(archive)
+        }
     }
-    private fun json(url:String):JSONObject=client.newCall(Request.Builder().url(url).header("Accept","application/json").build()).execute().use { r->check(r.isSuccessful);JSONObject(r.peekBody(1_000_000L).string()) }
-    suspend fun prepare():File?=lock.withLock { withContext(Dispatchers.IO) {
-        try {
-            if(valid(file))return@withContext file
-            file.delete()
-            credential.get()?.let{token->
-                val artifact=ArtifactUpdater().fetch(token,version(installed()),file.parentFile!!)
-                if(artifact!=null){
-                    try{check(valid(artifact.file,artifact.version));check(artifact.file.renameTo(file));return@withContext file}
-                    finally{artifact.file.delete()}
-                }
-                return@withContext null
-            }
-            val release=json("https://api.github.com/repos/osorio-ctrl/FreeManga/releases/latest")
-            if(release.optBoolean("draft")||release.optBoolean("prerelease"))return@withContext null
-            val assets=release.getJSONArray("assets")
-            fun asset(name:String):String?=(0 until assets.length()).map{assets.getJSONObject(it)}.firstOrNull{it.optString("name")==name}?.optString("browser_download_url")?.takeIf{it.startsWith("https://github.com/osorio-ctrl/FreeManga/releases/download/")}
-            val meta=json(asset("update.json") ?: return@withContext null)
-            val expected=meta.getLong("versionCode")
-            if(expected<=version(installed()))return@withContext null
-            val url=asset("FreeManga.apk") ?: return@withContext null
-            val sha=meta.getString("sha256").lowercase()
-            if(!sha.matches(Regex("[a-f0-9]{64}")))return@withContext null
-            file.parentFile?.mkdirs();val tmp=File(file.parentFile,"download.apk")
+
+    suspend fun prepare(): UpdateStatus = lock.withLock {
+        withContext(Dispatchers.IO) {
+            val cached = verifiedVersion(file)?.let { UpdateStatus.Ready(file, it) }
             try {
-                val hash=MessageDigest.getInstance("SHA-256")
-                client.newCall(Request.Builder().url(url).build()).execute().use{r->
-                    check(r.isSuccessful);val body=r.body ?: error("empty")
-                    var total=0L
-                    body.byteStream().use{input->tmp.outputStream().use{output->
-                        val buffer=ByteArray(65536)
-                        while(true){val n=input.read(buffer);if(n<0)break;total+=n;check(total<=150L*1024*1024);hash.update(buffer,0,n);output.write(buffer,0,n)}
-                    }}
+                val meta = readManifest()
+                val expected = meta.getLong("versionCode")
+                check(expected > 0 && meta.getString("applicationId") == context.packageName)
+                if (cached != null && cached.version >= expected) return@withContext cached
+                if (expected <= version(installed())) return@withContext UpdateStatus.Current
+                val sha256 = meta.getString("sha256").lowercase()
+                check(sha256.matches(Regex("[0-9a-f]{64}")))
+                val url = meta.getString("apkUrl")
+                check(url == "$releaseRoot/download/android-$expected/FreeManga.apk")
+                val folder = file.parentFile ?: error("Missing update directory")
+                check(folder.isDirectory || folder.mkdirs())
+                val tmp = File(folder, "download.apk")
+                try {
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    download(url) { response ->
+                        check(response.isSuccessful)
+                        val body = response.body ?: error("Missing APK")
+                        body.byteStream().use { input ->
+                            tmp.outputStream().use { output ->
+                                val buffer = ByteArray(65536)
+                                var total = 0L
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    check(total <= 150L * 1024 * 1024)
+                                    hash.update(buffer, 0, count)
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                    }
+                    check(hash.digest().joinToString("") { "%02x".format(it) } == sha256)
+                    check(verifiedVersion(tmp, expected) != null)
+                    android.system.Os.rename(tmp.absolutePath, file.absolutePath)
+                    UpdateStatus.Ready(file, expected)
+                } finally {
+                    tmp.delete()
                 }
-                check(hash.digest().joinToString(""){"%02x".format(it)}==sha)
-                check(valid(tmp,expected));check(tmp.renameTo(file));file
-            } finally {tmp.delete()}
-        } catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){null}
-    } }
-    fun install(apk:File):Boolean {
-        if(!valid(apk))return false
-        if(!pm.canRequestPackageInstalls()){
-            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                cached ?: UpdateStatus.Unavailable
+            }
+        }
+    }
+
+    private fun readManifest(): JSONObject = download("$releaseRoot/latest/download/update.json") { response ->
+        check(response.isSuccessful)
+        val body = response.peekBody(16385).bytes()
+        check(body.size <= 16384)
+        JSONObject(body.toString(Charsets.UTF_8))
+    }
+
+    private fun <T> download(start: String, read: (okhttp3.Response) -> T): T {
+        var url = start.toHttpUrlOrNull() ?: error("Invalid update URL")
+        repeat(6) {
+            check(url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty())
+            val githubPath = url.host == "github.com" &&
+                url.encodedPath.startsWith("/osorio-ctrl/FreeManga/releases/")
+            val assetHost = url.host == "release-assets.githubusercontent.com" ||
+                url.host == "objects.githubusercontent.com"
+            check(githubPath || assetHost)
+            val response = client.newCall(Request.Builder().url(url).header("Cache-Control", "no-cache").build()).execute()
+            response.use {
+                if (it.code !in listOf(301, 302, 303, 307, 308)) return read(it)
+                url = url.resolve(it.header("Location") ?: error("Missing redirect")) ?: error("Invalid redirect")
+            }
+        }
+        error("Too many redirects")
+    }
+
+    fun install(apk: File): Boolean {
+        if (verifiedVersion(apk) == null) return false
+        if (!pm.canRequestPackageInstalls()) {
+            val settings = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settings)
             return false
         }
-        val uri=FileProvider.getUriForFile(context,context.packageName+".updates",apk)
-        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", apk)
+        val installer = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(installer)
         return true
+    }
+
+    companion object {
+        private const val releaseRoot = "https://github.com/osorio-ctrl/FreeManga/releases"
+        private val lock = Mutex()
     }
 }

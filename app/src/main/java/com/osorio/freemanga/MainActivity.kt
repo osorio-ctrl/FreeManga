@@ -36,7 +36,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -98,7 +97,6 @@ class MainActivity : ComponentActivity() {
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var shelf by rememberSaveable { mutableIntStateOf(0) }
-    var dialog by rememberSaveable { mutableStateOf("") }
     var insights by rememberSaveable { mutableIntStateOf(-1) }
     var settings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(newsIntent) { if (newsIntent > 0) tab = 4 }
@@ -231,14 +229,29 @@ class MainActivity : ComponentActivity() {
     }
 
     val updater = remember { AppUpdate(context.applicationContext) }
-    val updateCredential = remember { UpdateCredential(context.applicationContext) }
-    var updateSettings by remember { mutableStateOf(false) }
-    var updateToken by remember { mutableStateOf("") }
-    var tokenError by remember { mutableStateOf(false) }
-
-    var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
-    LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
-    LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
+    val updatePrefs = remember { context.getSharedPreferences("app-updates", 0) }
+    var automatic by rememberSaveable { mutableStateOf(updatePrefs.getBoolean("automatic", true)) }
+    var updateSettings by rememberSaveable { mutableStateOf(false) }
+    var showUpdate by rememberSaveable { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf<UpdateStatus?>(null) }
+    var notifiedVersion by rememberSaveable { mutableLongStateOf(0) }
+    fun publishUpdate(result: UpdateStatus, notify: Boolean) {
+        updateStatus = result
+        if (notify && result is UpdateStatus.Ready && result.version != notifiedVersion) {
+            notifiedVersion = result.version
+            showUpdate = true
+        }
+    }
+    LaunchedEffect(Unit) {
+        // Remove the encrypted preference left by older builds.
+        context.getSharedPreferences("update-auth", 0).edit().clear().apply()
+    }
+    LaunchedEffect(automatic) {
+        if (automatic) while (true) {
+            if (updateStatus !is UpdateStatus.Ready) publishUpdate(updater.prepare(), notify = true)
+            delay(15 * 60 * 1000L)
+        }
+    }
     Scaffold(containerColor=Cream, bottomBar={
         Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()) {
             Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
@@ -370,19 +383,30 @@ class MainActivity : ComponentActivity() {
         onLocal = { settings = false; pickLocalPages.launch(arrayOf("image/*")) },
         onUpdates = { settings = false; updateSettings = true }
     )
-    if(updateSettings)AlertDialog(onDismissRequest={updateSettings=false;updateToken=""},title={Text("Actualizaciones privadas")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text("Configura una vez un token GitHub de acceso limitado a FreeManga, con Actions: lectura. La clave se guarda cifrada en este teléfono.")
-            OutlinedTextField(updateToken,{updateToken=it;tokenError=false},singleLine=true,visualTransformation=PasswordVisualTransformation(),label={Text("Token fine-grained")},isError=tokenError)
-            if(tokenError)Text("Token no válido",color=MaterialTheme.colorScheme.error)
-            if(updateCredential.get()!=null)Text("Credencial configurada")
-            TextButton(onClick={updateCredential.set("");updateToken="";updateSettings=false}){Text("Eliminar credencial")}
-        }
-    },confirmButton={TextButton(onClick={
-        if(updateToken.isNotBlank()&&!updateCredential.set(updateToken)){tokenError=true}
-        else{updateToken="";updateSettings=false;scope.launch{readyUpdate=updater.prepare();dialog=if(readyUpdate!=null)"Actualización disponible" else "Sin actualización disponible o no se pudo consultar"}}
-    }){Text("Guardar y comprobar")}},dismissButton={TextButton(onClick={updateSettings=false;updateToken=""}){Text("Cerrar")}})
-    if(dialog.isNotEmpty()) AlertDialog(onDismissRequest={dialog=""},text={Text(dialog)},confirmButton={IconButton(onClick={ if(dialog=="Actualización disponible") { readyUpdate?.let { if(updater.install(it)) dialog="" } } else if(dialog=="Ajustes") { dialog="";scope.launch { readyUpdate=updater.prepare(); if(readyUpdate==null) dialog="Sin actualización disponible" } } else dialog="" }){Icon(if(dialog=="Actualización disponible"||dialog=="Ajustes") Icons.Outlined.SystemUpdate else Icons.Outlined.Check,if(dialog=="Actualización disponible") "Instalar actualización" else if(dialog=="Ajustes") "Buscar actualización" else "Cerrar")}}, dismissButton={IconButton(onClick={dialog=""}){Icon(Icons.Outlined.Close,"Cerrar")}})
+    if (updateSettings) UpdatesDialog(
+        automatic = automatic, status = updateStatus,
+        onAutomatic = {
+            automatic = it
+            updatePrefs.edit().putBoolean("automatic", it).apply()
+        },
+        onCheck = {
+            updateStatus = UpdateStatus.Checking
+            scope.launch { publishUpdate(updater.prepare(), notify = false) }
+        },
+        onInstall = { apk -> updater.install(apk) },
+        onClose = { updateSettings = false }
+    )
+    if (showUpdate && !updateSettings && selectedWork == null && localPages.isEmpty()) {
+        val ready = updateStatus as? UpdateStatus.Ready
+        if (ready != null) AlertDialog(
+            onDismissRequest = { showUpdate = false },
+            title = { Text("Actualización disponible") },
+            text = { Text("FreeManga ${ready.version} está lista. Android te pedirá confirmar la instalación.") },
+            confirmButton = { TextButton(onClick = { if (updater.install(ready.apk)) showUpdate = false }) { Text("Instalar") } },
+            dismissButton = { TextButton(onClick = { showUpdate = false }) { Text("Más tarde") } }
+        )
+    }
+
 }
 @Composable internal fun Panel(content: @Composable ColumnScope.()->Unit) { Surface(shape=Round,color=Paper,shadowElevation=2.dp,modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)} }
 @Composable private fun Symbol(icon:ImageVector,label:String,selected:Boolean=false,onClick:()->Unit) {

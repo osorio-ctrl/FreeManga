@@ -53,7 +53,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk out/FreeManga.apk
           actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs out/FreeManga.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
           test "$actual" = "$FREEMANGA_CERT_SHA256"
-          python -c 'import hashlib,json,os; from pathlib import Path; p=Path("out/FreeManga.apk"); Path("out/update.json").write_text(json.dumps({"versionCode":int(os.environ["FREEMANGA_VERSION_CODE"]),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))'
+          python -c 'import hashlib,json,os; from pathlib import Path; p=Path("out/FreeManga.apk"); Path("out/update.json").write_text(json.dumps({"versionCode":int(os.environ["FREEMANGA_VERSION_CODE"]),"applicationId":"com.osorio.freemanga","apkUrl":"https://github.com/osorio-ctrl/FreeManga/releases/download/android-"+os.environ["FREEMANGA_VERSION_CODE"]+"/FreeManga.apk","sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))'
       - uses: actions/upload-artifact@v4
         with:
           name: FreeManga-signed
@@ -62,3 +62,38 @@ jobs:
       - name: Cleanup
         if: always()
         run: rm -rf "$RUNNER_TEMP/freemanga-signing"
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FreeManga-signed
+          path: out
+      - name: Publish signed Android release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="android-${GITHUB_RUN_NUMBER}"
+          latest=$(gh api "repos/$GH_REPO/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^android-[0-9]+$")) | split("-")[1] | tonumber] | max // 0')
+          if (( latest > GITHUB_RUN_NUMBER )); then
+            exit 0
+          fi
+          if existing=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$existing" == false ]]; then
+              exit 0
+            fi
+            gh release upload "$tag" out/FreeManga.apk out/update.json --clobber
+          else
+            gh release create "$tag" out/FreeManga.apk out/update.json --draft \
+              --target "$GITHUB_SHA" --title "FreeManga Android $GITHUB_RUN_NUMBER" \
+              --notes "APK firmada para Android. Descarga FreeManga.apk para instalarla o actualizar desde una compilación compatible."
+          fi
+          gh release edit "$tag" --draft=false --latest
+          gh release view "$tag" --json isDraft,assets --jq 'select(.isDraft == false) | [.assets[].name] | sort' | grep -Fx '["FreeManga.apk","update.json"]'
