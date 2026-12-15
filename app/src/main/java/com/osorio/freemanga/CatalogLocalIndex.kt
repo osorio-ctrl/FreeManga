@@ -1,7 +1,9 @@
 package com.osorio.freemanga
 
-/** Pre-normalize the searchable fields once per immutable catalog snapshot, not per keystroke. */
-internal class CatalogLocalIndex(val works:List<Work>){
+/** Immutable local index; grouping and normalization run once per snapshot. */
+internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"){
+    val identity=WorkIdentity(input,preferredLanguage)
+    val works=identity.works
     private val fields=works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres+w.artists).map(CatalogPolicy::searchKey)
     }

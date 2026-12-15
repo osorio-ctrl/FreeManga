@@ -169,19 +169,19 @@ internal object CommunityFeed {
         loadPages = emptyList()
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("Todos", "Seguidos").forEach { name -> FilterChip(filter == name, { filter = name }, label = { Text(name) }) }
-        TextButton(onClick = { open(CommunityFeed.forum) }) { Text("Foro de ZonaTMO") }
+        listOf("Todos", "Seguidos").forEach { name -> FilterChip(filter == name, { filter = name }, label = { Text(tr(name)) }) }
+        TextButton(onClick = { open(CommunityFeed.forum) }) { Text(tr("Foro de ZonaTMO")) }
     }
-    OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Buscar grupo") })
+    OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(tr("Buscar grupo")) })
     if (loadPages.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (failed.isNotEmpty()) {
-        Text("Sin conexión al directorio de ${failed.joinToString()}.", style = MaterialTheme.typography.bodySmall)
+        Text(tr("Sin conexión al directorio de %s.").format(failed.joinToString()), style = MaterialTheme.typography.bodySmall)
         Row { CommunityFeed.directories.filter { it.source in failed }.forEach { directory ->
             TextButton(onClick = { open(directory.url) }) { Text(directory.source) }
         } }
     }
     val visible = (if (filter == "Seguidos") followed else clubs).filter { it.title.contains(query.trim(), true) }
-    if (visible.isEmpty()) Text(if (filter == "Seguidos") "Aún no sigues grupos." else "Sin grupos para esta búsqueda.")
+    if (visible.isEmpty()) Text(tr(if (filter == "Seguidos") "Aún no sigues grupos." else "Sin grupos para esta búsqueda."))
     visible.forEach { club ->
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,7 +196,7 @@ internal object CommunityFeed {
                     followed.forEach { array.put(JSONObject().put("title", it.title).put("url", it.url).put("source", it.source)) }
                     prefs.edit().putString("groups", array.toString()).apply()
                 }) {
-                    Icon(if (saved) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, if (saved) "Dejar de seguir" else "Seguir grupo")
+                    Icon(if (saved) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, tr(if (saved) "Dejar de seguir" else "Seguir grupo"))
                 }
             }
         }
@@ -207,18 +207,18 @@ internal object CommunityFeed {
                 val details = board
                 when {
                     boardLoading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    details == null -> item { Text("El tablón no respondió. Puedes abrir el grupo en ${club.source}.") }
+                    details == null -> item { Text(tr("El tablón no respondió. Puedes abrir el grupo en %s.").format(club.source)) }
                     else -> {
                         if (details.description.isNotBlank()) item { Text(details.description) }
                         items(details.links) { (title, url) -> TextButton(onClick = { open(url) }) { Text(title) } }
                     }
                 }
             }
-        }, confirmButton = { TextButton(onClick = { open(club.url) }) { Text("Participar en ${club.source}") } },
-            dismissButton = { TextButton(onClick = { selected = null }) { Text("Cerrar") } })
+        }, confirmButton = { TextButton(onClick = { open(club.url) }) { Text(tr("Participar en %s").format(club.source)) } },
+            dismissButton = { TextButton(onClick = { selected = null }) { Text(tr("Cerrar")) } })
     }
-    if (next.isNotEmpty()) TextButton(onClick = { loadPages = next }) { Text("Más grupos") }
-    if (failed.isNotEmpty()) TextButton(onClick = { loadPages = CommunityFeed.directories.map(Club::url) }) { Text("Reintentar") }
+    if (next.isNotEmpty()) TextButton(onClick = { loadPages = next }) { Text(tr("Más grupos")) }
+    if (failed.isNotEmpty()) TextButton(onClick = { loadPages = CommunityFeed.directories.map(Club::url) }) { Text(tr("Reintentar")) }
 }
 
 @Composable internal fun NewsScreen(
@@ -235,16 +235,16 @@ internal object CommunityFeed {
         loading = false
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(listOf("Mis obras", "Anime", "Manga")) { name -> FilterChip(filter == name, { filter = name }, label = { Text(name) }) }
+        items(listOf("Mis obras", "Anime", "Manga")) { name -> FilterChip(filter == name, { filter = name }, label = { Text(tr(name)) }) }
     }
     if (filter == "Mis obras" && chapters.isNotEmpty()) {
-        Text("Capítulos de tu biblioteca", style = MaterialTheme.typography.titleMedium)
+        Text(tr("Capítulos de tu biblioteca"), style = MaterialTheme.typography.titleMedium)
         chapters.forEach { (work, chapter) ->
             Panel {
                 Row(Modifier.fillMaxWidth().clickable { read(work, chapter) }.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(work.title, style = MaterialTheme.typography.titleSmall)
-                        Text(chapter.title.ifBlank { "Capítulo ${chapter.number.orEmpty()}" }, style = MaterialTheme.typography.bodySmall)
+                        Text(chapter.title.ifBlank { tr("Capítulo")+" "+chapter.number.orEmpty() }, style = MaterialTheme.typography.bodySmall)
                     }
                     Icon(Icons.Outlined.ChevronRight, "Abrir capítulo")
                 }
@@ -255,7 +255,7 @@ internal object CommunityFeed {
         else articles.filter { it.tags.any { tag -> tag.equals(filter, true) } }
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (matches.isEmpty() && (filter != "Mis obras" || chapters.isEmpty())) {
-        Text(if (articles.isEmpty()) "Las noticias no están disponibles ahora." else "Sin novedades para esta sección.")
+        Text(tr(if (articles.isEmpty()) "Las noticias no están disponibles ahora." else "Sin novedades para esta sección."))
     }
     matches.forEach { article ->
         Panel {
@@ -266,5 +266,5 @@ internal object CommunityFeed {
             }
         }
     }
-    if (!loading) TextButton(onClick = { refresh++ }) { Text("Actualizar noticias") }
+    if (!loading) TextButton(onClick = { refresh++ }) { Text(tr("Actualizar noticias")) }
 }

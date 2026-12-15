@@ -132,8 +132,8 @@ internal fun LocalComicReader(
                     loading -> CircularProgressIndicator()
                     error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
                         Text(error, color = Color.White)
-                        TextButton(onClick = onRetry) { Text("Reintentar", color = Color.White) }
-                        TextButton(onClick = onClose) { Text("Salir", color = Color.White) }
+                        TextButton(onClick = onRetry) { Text(tr("Reintentar"), color = Color.White) }
+                        TextButton(onClick = onClose) { Text(tr("Salir"), color = Color.White) }
                     }
                     pages.isNotEmpty() -> key(progressKey, pages) {
                         Box(Modifier.fillMaxSize().blur(if (drawer.isOpen) 12.dp else 0.dp)) {
@@ -251,7 +251,7 @@ internal fun LocalComicReader(
                 if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
                     onLoaded((image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f))
             })
-        if (failed) TextButton(onClick = { failed = false; attempt++ }) { Text("Reintentar página ${index + 1}", color = Color.White) }
+        if (failed) TextButton(onClick = { failed = false; attempt++ }) { Text(tr("Reintentar página")+" "+(index+1), color = Color.White) }
     }
 }
 
@@ -269,17 +269,17 @@ internal fun LocalComicReader(
         if (index > 0) list.scrollToItem(index)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(title.ifBlank { "Lectura local" }, style = MaterialTheme.typography.titleLarge)
+        Text(title.ifBlank { tr("Lectura local") }, style = MaterialTheme.typography.titleLarge)
         if (credit.isNotBlank()) Text(credit, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             listOf("vertical" to "Vertical", "ltr" to "Por página", "rtl" to "Manga").forEach { (id, label) ->
-                FilterChip(mode == id, onClick = { onMode(id) }, label = { Text(label) })
+                FilterChip(mode == id, onClick = { onMode(id) }, label = { Text(tr(label)) })
             }
         }
         if (editions.size > 1) {
             var expanded by remember { mutableStateOf(false) }
             Box {
-                OutlinedButton(onClick = { expanded = true }) { Text("Fuente · ${chapter?.source ?: editions.first().work.source}") }
+                OutlinedButton(onClick = { expanded = true }) { Text(tr("Fuente")+" · "+(chapter?.source ?: editions.first().work.source)) }
                 DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
                     editions.forEach { edition ->
                         DropdownMenuItem(text = { Text(edition.label) }, onClick = { expanded = false; onEdition(edition.work) })
@@ -290,25 +290,25 @@ internal fun LocalComicReader(
         if (languages.size > 1) {
             var expanded by remember { mutableStateOf(false) }
             Box {
-                OutlinedButton(onClick = { expanded = true }) { Text("Idioma · ${language.ifBlank { "Todos" }}") }
+                OutlinedButton(onClick = { expanded = true }) { Text(tr("Idioma")+" · "+language.ifBlank { tr("Todos") }) }
                 DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
                     (listOf("") + languages).forEach { value ->
-                        DropdownMenuItem(text = { Text(value.ifBlank { "Todos" }) }, onClick = { expanded = false; language = value })
+                        DropdownMenuItem(text = { Text(value.ifBlank { tr("Todos") }) }, onClick = { expanded = false; language = value })
                     }
                 }
             }
         }
         if (choices.isNotEmpty()) {
-            Text("Capítulos", style = MaterialTheme.typography.titleMedium)
+            Text(tr("Capítulos"), style = MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.weight(1f), state = list) {
                 items(choices, key = CatalogPolicy::chapterKey) { item ->
                     TextButton(onClick = { onChapter(item) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(item.title.ifBlank { "Capítulo ${item.number.orEmpty()}" } +
+                        Text(item.title.ifBlank { tr("Capítulo")+" "+item.number.orEmpty() } +
                             if (item == chapter) " · actual" else "", modifier = Modifier.weight(1f))
                     }
                 }
             }
         } else Spacer(Modifier.weight(1f))
-        TextButton(onClick = onClose) { Text("Salir del lector") }
+        TextButton(onClick = onClose) { Text(tr("Salir del lector")) }
     }
 }

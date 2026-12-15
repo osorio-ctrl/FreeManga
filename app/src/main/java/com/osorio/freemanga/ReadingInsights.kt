@@ -24,7 +24,7 @@ import java.util.Locale
     var selected by remember(month) { mutableStateOf(if (month == current) LocalDate.now() else month.atDay(1)) }
     val first = month.atDay(1)
     val offset = first.dayOfWeek.value - 1
-    val title = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.forLanguageTag("es")))
+    val title = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.forLanguageTag(LocalAppLanguage.current)))
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { monthOffset-- }) { Icon(Icons.Outlined.ChevronLeft, "Mes anterior") }
@@ -32,7 +32,7 @@ import java.util.Locale
             IconButton(onClick = { monthOffset++ }, enabled = monthOffset < 0) { Icon(Icons.Outlined.ChevronRight, "Mes siguiente") }
         }
         Row(Modifier.fillMaxWidth()) {
-            listOf("L", "M", "X", "J", "V", "S", "D").forEach { Text(it, Modifier.weight(1f), textAlign = TextAlign.Center) }
+            (1..7).map { java.time.DayOfWeek.of(it).getDisplayName(java.time.format.TextStyle.NARROW, Locale.forLanguageTag(LocalAppLanguage.current)) }.forEach { Text(it, Modifier.weight(1f), textAlign = TextAlign.Center) }
         }
         repeat((offset + month.lengthOfMonth() + 6) / 7) { week ->
             Row(Modifier.fillMaxWidth()) {
@@ -56,7 +56,7 @@ import java.util.Locale
             }
         }
         val day = byDate[selected]
-        Text("${selected.dayOfMonth}/${selected.monthValue} · ${day?.pages ?: 0} páginas · ${day?.chapters ?: 0} capítulos leídos",
+        Text(tr("%s/%s · %s páginas · %s capítulos leídos").format(selected.dayOfMonth,selected.monthValue,day?.pages?:0,day?.chapters?:0),
             style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -73,13 +73,13 @@ import java.util.Locale
         Triple("Diez capítulos completos", stats.completed, 10)
     )
     Panel {
-        Text("Insignias", style = MaterialTheme.typography.titleMedium)
+        Text(tr("Insignias"), style = MaterialTheme.typography.titleMedium)
         badges.forEach { (name, progress, goal) ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(if (progress >= goal) Icons.Outlined.EmojiEvents else Icons.Outlined.Lock,
                     if (progress >= goal) "Conseguida" else "Pendiente", tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f)) {
-                    Text(name, style = MaterialTheme.typography.bodyMedium)
+                    Text(tr(name), style = MaterialTheme.typography.bodyMedium)
                     LinearProgressIndicator(progress = { progress.coerceAtMost(goal).toFloat() / goal }, modifier = Modifier.fillMaxWidth())
                 }
                 Text("${progress.coerceAtMost(goal)}/$goal", style = MaterialTheme.typography.labelMedium)
@@ -90,7 +90,7 @@ import java.util.Locale
 
 @Composable internal fun InsightsDialog(section: Int, stats: ReadingStats, onClose: () -> Unit) {
     val titles = listOf("Géneros favoritos", "Progreso de lectura", "Actividad de los últimos 7 días")
-    AlertDialog(onDismissRequest = onClose, title = { Text(titles[section]) }, text = {
+    AlertDialog(onDismissRequest = onClose, title = { Text(tr(titles[section])) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val bars = when (section) {
                 0 -> stats.genres.take(8)
@@ -102,12 +102,12 @@ import java.util.Locale
                     }
                 }
             }
-            if (bars.isEmpty()) Text("Aún no hay lecturas con géneros registrados.")
+            if (bars.isEmpty()) Text(tr("Aún no hay lecturas con géneros registrados."))
             val max = bars.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
             bars.forEach { (label, amount) ->
-                Row(Modifier.fillMaxWidth()) { Text(label, Modifier.weight(1f)); Text(amount.toString()) }
+                Row(Modifier.fillMaxWidth()) { Text(tr(label), Modifier.weight(1f)); Text(amount.toString()) }
                 LinearProgressIndicator(progress = { amount.toFloat() / max }, modifier = Modifier.fillMaxWidth())
             }
         }
-    }, confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } })
+    }, confirmButton = { TextButton(onClick = onClose) { Text(tr("Cerrar")) } })
 }

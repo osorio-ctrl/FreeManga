@@ -53,7 +53,7 @@ internal fun ReaderTheme.band(gradient: Boolean): Brush {
     onTheme: (ReaderTheme) -> Unit, onClose: () -> Unit) {
     val pager = rememberPagerState(readerThemes.indexOf(theme).coerceAtLeast(0)) { readerThemes.size }
     LaunchedEffect(pager.settledPage) { onTheme(readerThemes[pager.settledPage]) }
-    AlertDialog(onDismissRequest = onClose, title = { Text("Temas") }, text = {
+    AlertDialog(onDismissRequest = onClose, title = { Text(tr("Temas")) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth(), pageSpacing = 10.dp) { index ->
                 val candidate = readerThemes[index]
@@ -64,9 +64,9 @@ internal fun ReaderTheme.band(gradient: Boolean): Brush {
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Degradado", Modifier.weight(1f))
+                Text(tr("Degradado"), Modifier.weight(1f))
                 Switch(checked = gradient, onCheckedChange = onGradient)
             }
         }
-    }, confirmButton = { TextButton(onClick = onClose) { Text("Listo") } })
+    }, confirmButton = { TextButton(onClick = onClose) { Text(tr("Listo")) } })
 }

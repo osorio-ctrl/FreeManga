@@ -16,28 +16,28 @@ import java.io.File
     onInstall: (File) -> Unit,
     onClose: () -> Unit
 ) {
-    AlertDialog(onDismissRequest = onClose, title = { Text("Actualizaciones de FreeManga") }, text = {
+    AlertDialog(onDismissRequest = onClose, title = { Text(tr("Actualizaciones de FreeManga")) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Buscar y descargar automáticamente", Modifier.weight(1f))
+                Text(tr("Buscar y descargar automáticamente"), Modifier.weight(1f))
                 Switch(checked = automatic, onCheckedChange = onAutomatic)
             }
             when (status) {
                 UpdateStatus.Checking -> {
-                    Text("Consultando la versión publicada…")
+                    Text(tr("Consultando la versión publicada…"))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                UpdateStatus.Current -> Text("Ya tienes la versión publicada más reciente.")
-                UpdateStatus.Unavailable -> Text("No se pudo comprobar o verificar la actualización. Puedes reintentar.")
-                is UpdateStatus.Ready -> Text("Compilación ${status.version} lista para instalar.")
+                UpdateStatus.Current -> Text(tr("Ya tienes la versión publicada más reciente."))
+                UpdateStatus.Unavailable -> Text(tr("No se pudo comprobar o verificar la actualización. Puedes reintentar."))
+                is UpdateStatus.Ready -> Text(tr("Compilación %s lista para instalar.").format(status.version))
                 null -> Unit
             }
-            TextButton(onClick = onCheck, enabled = status != UpdateStatus.Checking) { Text("Comprobar") }
+            TextButton(onClick = onCheck, enabled = status != UpdateStatus.Checking) { Text(tr("Comprobar")) }
         }
     }, confirmButton = {
-        if (status is UpdateStatus.Ready) TextButton(onClick = { onInstall(status.apk) }) { Text("Instalar") }
-        else TextButton(onClick = onClose) { Text("Cerrar") }
+        if (status is UpdateStatus.Ready) TextButton(onClick = { onInstall(status.apk) }) { Text(tr("Instalar")) }
+        else TextButton(onClick = onClose) { Text(tr("Cerrar")) }
     }, dismissButton = {
-        if (status is UpdateStatus.Ready) TextButton(onClick = onClose) { Text("Cerrar") }
+        if (status is UpdateStatus.Ready) TextButton(onClick = onClose) { Text(tr("Cerrar")) }
     })
 }

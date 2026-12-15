@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
-@Composable internal fun ReadingSettingsDialog(onClose: () -> Unit, onLocal: () -> Unit, onUpdates: () -> Unit) {
+@Composable internal fun ReadingSettingsDialog(onClose: () -> Unit, onLocal: () -> Unit, onUpdates: () -> Unit, onLanguage: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-alerts", 0) }
     var chapters by remember { mutableStateOf(prefs.getBoolean("chapters", false)) }
@@ -37,20 +37,21 @@ import androidx.compose.ui.unit.dp
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else set(key, enabled)
     }
-    AlertDialog(onDismissRequest = onClose, title = { Text("Ajustes") }, text = {
+    AlertDialog(onDismissRequest = onClose, title = { Text(tr("Ajustes")) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Nuevos capítulos de mi biblioteca", Modifier.weight(1f))
+                Text(tr("Nuevos capítulos de mi biblioteca"), Modifier.weight(1f))
                 Switch(chapters, { toggle("chapters", it) })
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Noticias sobre mis obras", Modifier.weight(1f))
+                Text(tr("Noticias sobre mis obras"), Modifier.weight(1f))
                 Switch(news, { toggle("news", it) })
             }
-            if (denied) Text("Permite las notificaciones de FreeManga en Android para activar los avisos.")
+            if (denied) Text(tr("Permite las notificaciones de FreeManga en Android para activar los avisos."))
             HorizontalDivider()
-            TextButton(onClick = onLocal) { Text("Abrir imágenes locales") }
-            TextButton(onClick = onUpdates) { Text("Actualizaciones de la APK") }
+            TextButton(onClick = onLocal) { Text(tr("Abrir imágenes locales")) }
+            TextButton(onClick = onLanguage) { Text(tr("Idioma de la aplicación")) }
+            TextButton(onClick = onUpdates) { Text(tr("Actualizaciones de la APK")) }
         }
-    }, confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } })
+    }, confirmButton = { TextButton(onClick = onClose) { Text(tr("Cerrar")) } })
 }

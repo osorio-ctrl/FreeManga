@@ -8,6 +8,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.compose.animation.*
@@ -66,14 +70,21 @@ class MainActivity : ComponentActivity() {
             var theme by remember { mutableStateOf(readerThemes.firstOrNull { it.id == preferences.getString("theme", null) } ?: readerThemes.first()) }
             var gradient by remember { mutableStateOf(preferences.getBoolean("gradient", false)) }
             var showThemes by rememberSaveable { mutableStateOf(false) }
+            var languageChoice by remember { mutableStateOf(savedLanguage(this@MainActivity)) }
+            var showLanguage by rememberSaveable { mutableStateOf(false) }
+            val language=languageCode(languageChoice)
             SideEffect {
                 val background = theme.background.toArgb()
                 val bars = if (theme.dark) SystemBarStyle.dark(background) else SystemBarStyle.light(background, background)
                 enableEdgeToEdge(bars, bars)
             }
-            CompositionLocalProvider(LocalReaderTheme provides theme, LocalThemeGradient provides gradient) {
+            CompositionLocalProvider(LocalReaderTheme provides theme, LocalThemeGradient provides gradient, LocalAppLanguage provides language) {
                 MaterialTheme(colorScheme = theme.colorScheme()) {
-                    FreeManga(newsIntent, onThemes = { showThemes = true })
+                    FreeManga(newsIntent, onThemes = { showThemes = true }, onLanguage = { showLanguage = true })
+                    if(showLanguage)LanguageDialog(languageChoice,{choice->
+                        languageChoice=choice
+                        getSharedPreferences("app-language",MODE_PRIVATE).edit().putString("choice",choice).apply()
+                    },{showLanguage=false})
                     if (showThemes) ThemesDialog(theme, gradient, onGradient = {
                         gradient = it
                         preferences.edit().putBoolean("gradient", it).apply()
@@ -92,7 +103,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun FreeManga(newsIntent: Int, onThemes: () -> Unit) {
+@Composable private fun FreeManga(newsIntent: Int, onThemes: () -> Unit, onLanguage: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(if (newsIntent > 0) 4 else 0) }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -106,11 +117,6 @@ class MainActivity : ComponentActivity() {
         runCatching { val a = org.json.JSONArray(prefs.getString("remote", "[]")); for (i in 0 until a.length()) { val o=a.getJSONObject(i); add(CatalogStore.decodeWork(o)) } }
     } }
     fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(CatalogStore.encodeWork(it)) }; prefs.edit().putString("remote",a.toString()).apply() }
-    fun isSaved(w:Work)=remote.any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}
-    fun toggleWork(w:Work){
-        if(isSaved(w))remote.removeAll{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)} else remote.add(w)
-        persistRemote()
-    }
     fun open(url: String) {
         val host = Sources.host(url)
         if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null)) return
@@ -124,18 +130,23 @@ class MainActivity : ComponentActivity() {
     }
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val store = remember { CatalogStore(context.applicationContext) }
-    var homeIndex by remember { mutableStateOf(CatalogLocalIndex(StarterCatalog.works)) }
-    val homeWorks = homeIndex.works
+    val language=LocalAppLanguage.current
+    var homeIndex by remember { mutableStateOf(CatalogLocalIndex(StarterCatalog.works,language)) }
+    fun isSaved(w:Work)=remote.any{homeIndex.identity.same(it,w)}
+    fun toggleWork(w:Work){
+        if(isSaved(w))remote.removeAll{homeIndex.identity.same(it,w)} else remote.add(w)
+        persistRemote()
+    }
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
     suspend fun reloadLocalCatalog() {
         val next = withContext(Dispatchers.IO) {
             CatalogCloud(context.applicationContext,store).seedBundled()
-            CatalogLocalIndex(StarterCatalog.combine(store.search("")))
+            CatalogLocalIndex(StarterCatalog.combine(store.search("")),language)
         }
         homeIndex = next
     }
-    LaunchedEffect(catalogRevision) { reloadLocalCatalog() }
+    LaunchedEffect(catalogRevision,language) { reloadLocalCatalog() }
     var searchingSources by remember { mutableStateOf(false) }
     LaunchedEffect(query, search) {
         if (!search || query.trim().length < 3) { searchingSources=false; return@LaunchedEffect }
@@ -256,7 +267,7 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()) {
             Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                tabs.forEachIndexed { i, icon -> Symbol(icon, names[i], tab == i) { tab = i; search = false } }
+                tabs.forEachIndexed { i, icon -> Symbol(icon, tr(names[i]), tab == i) { tab = i; search = false } }
             }
         }
     }) { insets ->
@@ -269,21 +280,21 @@ class MainActivity : ComponentActivity() {
             } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                 Spacer(Modifier.height(4.dp))
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Icon(tabs[page],names[page],tint=Ink,modifier=Modifier.size(27.dp))
+                    Icon(tabs[page],tr(names[page]),tint=Ink,modifier=Modifier.size(27.dp))
                     Spacer(Modifier.weight(1f))
                     when (page) {
-                        0 -> Symbol(Icons.Outlined.Search, "Buscar", search) { search = !search }
-                        2 -> Symbol(Icons.Outlined.Settings, "Ajustes") { settings = true }
+                        0 -> Symbol(Icons.Outlined.Search, tr("Buscar"), search) { search = !search }
+                        2 -> Symbol(Icons.Outlined.Settings, tr("Ajustes")) { settings = true }
                     }
                 }
                 when(page) {
                     1 -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(shelf == 0, { shelf = 0 }, label = { Text("Favoritos") })
-                            FilterChip(shelf == 1, { shelf = 1 }, label = { Text("Historial") })
+                            FilterChip(shelf == 0, { shelf = 0 }, label = { Text(tr("Favoritos")) })
+                            FilterChip(shelf == 1, { shelf = 1 }, label = { Text(tr("Historial")) })
                         }
-                        val books = if (shelf == 0) remote.toList() else readingStats.works
-                        if (books.isEmpty()) Text(if (shelf == 0) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo.")
+                        val books = homeIndex.identity.distinct(if (shelf == 0) remote.toList() else readingStats.works)
+                        if (books.isEmpty()) Text(tr(if (shelf == 0) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo."))
                         books.chunked(3).forEach { group ->
                             Column {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -297,9 +308,9 @@ class MainActivity : ComponentActivity() {
                         }
                         Panel {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                Symbol(Icons.Outlined.PieChart, "Géneros favoritos") { insights = 0 }
-                                Symbol(Icons.Outlined.BarChart, "Progreso de lectura") { insights = 1 }
-                                Symbol(Icons.Outlined.TrendingUp, "Actividad de lectura") { insights = 2 }
+                                Symbol(Icons.Outlined.PieChart, tr("Géneros favoritos")) { insights = 0 }
+                                Symbol(Icons.Outlined.BarChart, tr("Progreso de lectura")) { insights = 1 }
+                                Symbol(Icons.Outlined.TrendingUp, tr("Actividad de lectura")) { insights = 2 }
                             }
                         }
                     }
@@ -313,7 +324,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = onThemes) {
                                 Icon(Icons.Outlined.Palette, null)
                                 Spacer(Modifier.width(9.dp))
-                                Text("Temas")
+                                Text(tr("Temas"))
                             }
                         }
                     }
@@ -334,12 +345,9 @@ class MainActivity : ComponentActivity() {
     selectedWork?.let { work ->
         val chapter = readingChapter
         val book = readerResult?.chapter
-        val candidates = remember(homeWorks, work) {
-            fun titles(item: Work) = (listOf(item.title) + item.aliases).map(CatalogPolicy::normalize).filter { it.length >= 4 }.toSet()
-            val keys = titles(work)
-            CatalogPolicy.unique(listOf(work) + homeWorks.filter { candidate ->
-                candidate.source != work.source && titles(candidate).any(keys::contains)
-            }).map { ReaderEdition(it, it.source + (it.language?.let { language -> " · $language" } ?: "")) }
+        val candidates = remember(homeIndex, work) {
+            CatalogPolicy.unique(listOf(work)+homeIndex.identity.editions(work))
+                .map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
         }
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
         LocalComicReader(imageUris, book?.credit.orEmpty(), chapter?.let(CatalogPolicy::chapterKey), book?.referer,
@@ -347,7 +355,7 @@ class MainActivity : ComponentActivity() {
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
                 readerResult?.reason != null -> readerResult?.reason
-                chapter == null && chapterResult != null -> "No se encontraron capítulos accesibles."
+                chapter == null && chapterResult != null -> tr("No se encontraron capítulos accesibles.")
                 else -> null
             },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
@@ -369,7 +377,8 @@ class MainActivity : ComponentActivity() {
     if (settings) ReadingSettingsDialog(
         onClose = { settings = false },
         onLocal = { settings = false; pickLocalPages.launch(arrayOf("image/*")) },
-        onUpdates = { settings = false; updateSettings = true }
+        onUpdates = { settings = false; updateSettings = true },
+        onLanguage = { settings = false; onLanguage() }
     )
     if (updateSettings) UpdatesDialog(
         automatic = automatic, status = updateStatus,
@@ -388,10 +397,10 @@ class MainActivity : ComponentActivity() {
         val ready = updateStatus as? UpdateStatus.Ready
         if (ready != null) AlertDialog(
             onDismissRequest = { showUpdate = false },
-            title = { Text("Actualización disponible") },
-            text = { Text("FreeManga ${ready.version} está lista. Android te pedirá confirmar la instalación.") },
-            confirmButton = { TextButton(onClick = { if (updater.install(ready.apk)) showUpdate = false }) { Text("Instalar") } },
-            dismissButton = { TextButton(onClick = { showUpdate = false }) { Text("Más tarde") } }
+            title = { Text(tr("Actualización disponible")) },
+            text = { Text(tr("FreeManga %s está lista. Android te pedirá confirmar la instalación.").format(ready.version)) },
+            confirmButton = { TextButton(onClick = { if (updater.install(ready.apk)) showUpdate = false }) { Text(tr("Instalar")) } },
+            dismissButton = { TextButton(onClick = { showUpdate = false }) { Text(tr("Más tarde")) } }
         )
     }
 
@@ -420,7 +429,7 @@ class MainActivity : ComponentActivity() {
             Text(w.title,color=Color.White,style=MaterialTheme.typography.labelSmall,maxLines=2)
         }
         if(showSave)IconButton(onClick=onSave,modifier=Modifier.align(Alignment.BottomEnd).padding(4.dp).size(31.dp).background(Paper,CircleShape)){
-            Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,if(saved)"Quitar de favoritos: "+w.title else "Añadir a favoritos: "+w.title,tint=if(saved)Coral else Green,modifier=Modifier.size(17.dp))
+            Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,tr(if(saved)"Quitar de favoritos: " else "Añadir a favoritos: ")+w.title,tint=if(saved)Coral else Green,modifier=Modifier.size(17.dp))
         }
     }
 }
@@ -448,92 +457,99 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun HomeCatalog(
     index: CatalogLocalIndex, search: Boolean, query: String, refreshing: Boolean,
     onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit
 ) {
-    var section by rememberSaveable { mutableIntStateOf(0) }
-    val works = index.works
-    val requested = if (search) query else ""
-    val matches = remember(index, requested) { index.find(requested) }
-    val shelves = remember(matches, section, requested) {
-        val all = mapOf("Todas las obras" to matches.sortedBy { CatalogPolicy.normalize(it.title) })
-        val categories = groupedShelves(matches.map { it.category.ifBlank { "Sin categoría" } to it })
-        val genres = groupedShelves(matches.flatMap { work -> work.genres.map { it to work } })
-        val artists = groupedShelves(matches.flatMap { work -> work.artists.map { it to work } })
-        val popular = matches.flatMap { work -> work.ranks.map { (period, rank) -> Triple("${work.source} · $period", rank, work) } }
-            .groupBy { it.first }.mapValues { (_, ranked) -> ranked.sortedBy { it.second }.map { it.third } }
-        when {
-            requested.isNotBlank() -> all.map { "search" to it }
-            section == 1 -> categories.map { "category" to it }
-            section == 2 -> genres.map { "genre" to it }
-            section == 3 -> artists.map { "artist" to it }
-            section == 4 -> popular.map { "popular" to it }
-            else -> all.map { "all" to it } + categories.map { "category" to it } + genres.map { "genre" to it }
-        }.filter { it.second.value.isNotEmpty() }
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    val language=LocalAppLanguage.current
+    val works=index.works
+    val requested=if(search)query else ""
+    val matches=remember(index,requested){index.find(requested)}
+    val genres=remember(index){GenreTags.groups(works)}
+    val ordered=remember(index){works.sortedBy{CatalogPolicy.normalize(it.title)}}
+    val untagged=remember(index){ordered.filter{it.genres.none{tag->GenreTags.key(tag).isNotBlank()}}}
+    val allLabel=tr("Todas las obras")
+    val unknownLabel=tr("Sin género registrado")
+    val resultsLabel=tr("Resultados")
+    val shelves=remember(ordered,genres,untagged){
+        linkedMapOf<String,List<Work>>().apply{
+            if(ordered.isNotEmpty())put("@all",ordered)
+            putAll(genres)
+            if(untagged.isNotEmpty())put("@unknown",untagged)
+        }
     }
-    val sections = listOf("Catálogo", "Categorías", "Géneros", "Artistas", "Populares")
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item("header") {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(tabs[0], names[0], tint = Ink, modifier = Modifier.size(27.dp))
-                Spacer(Modifier.weight(1f))
-                Symbol(Icons.Outlined.Search, "Buscar", search, onToggleSearch)
+    fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
+    BackHandler(expanded!=null){expanded=null}
+    LaunchedEffect(requested){if(requested.isNotBlank())expanded=null}
+    val selected=expanded
+    if(selected!=null){
+        Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Symbol(Icons.Outlined.ArrowBack,tr("Volver")){expanded=null}
+                Text(label(selected),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+                Text((shelves[selected]?.size?:0).toString(),style=MaterialTheme.typography.labelMedium)
+            }
+            LazyVerticalGrid(columns=GridCells.Adaptive(108.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement=Arrangement.spacedBy(9.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
+                contentPadding=PaddingValues(top=8.dp,bottom=16.dp)){
+                gridItems(shelves[selected].orEmpty(),key=CatalogStore::workKey){w->
+                    WorkCover(w,Modifier.fillMaxWidth().aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})
+                }
             }
         }
-        item("search") {
-            AnimatedVisibility(search, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                OutlinedTextField(query, onQuery, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    shape = Round, placeholder = { Text("Buscar por obra, género o artista") })
+    }else{
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(top=4.dp,bottom=16.dp),
+            verticalArrangement=Arrangement.spacedBy(14.dp)){
+            item("header"){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Icon(tabs[0],tr(names[0]),tint=Ink,modifier=Modifier.size(27.dp))
+                    Spacer(Modifier.weight(1f));Symbol(Icons.Outlined.Search,tr("Buscar"),search,onToggleSearch)
+                }
             }
-        }
-        if (requested.isBlank()) item("featured") {
-            Box(Modifier.fillMaxWidth().height(300.dp)) {
-                CozyArt(8, Modifier.fillMaxWidth().height(205.dp))
-                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Bottom) {
-                    works.filter { it.ranks.isNotEmpty() }.ifEmpty { works }.take(3).forEachIndexed { i, w ->
-                        WorkCover(w, Modifier.weight(1f).height(if (i == 1) 166.dp else 142.dp), isSaved(w), { onOpen(w) }, { onSave(w) })
+            item("search"){
+                AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
+                    OutlinedTextField(query,onQuery,modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,
+                        placeholder={Text(tr("Buscar por obra, género o artista"))})
+                }
+            }
+            if(requested.isBlank())item("featured"){
+                Box(Modifier.fillMaxWidth().height(300.dp)){
+                    CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
+                    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=10.dp),
+                        horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.Bottom){
+                        works.filter{it.ranks.isNotEmpty()}.ifEmpty{works}.take(3).forEachIndexed{i,w->
+                            WorkCover(w,Modifier.weight(1f).height(if(i==1)166.dp else 142.dp),isSaved(w),{onOpen(w)},{onSave(w)})
+                        }
                     }
                 }
             }
-        }
-        if (requested.isBlank()) item("filters") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                sections.forEachIndexed { index, label ->
-                    FilterChip(section == index, { section = index }, label = { Text(label) })
+            if(requested.isNotBlank()){
+                item("results"){Text("$resultsLabel · ${matches.size}",style=MaterialTheme.typography.titleSmall)}
+                if(matches.isEmpty())item("empty"){Text(tr(if(refreshing)"Buscando obras disponibles…" else "Sin obras disponibles en esta sección"))}
+                items(matches.chunked(3),key={row->"search:"+CatalogStore.workKey(row.first())}){row->
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                        row.forEach{w->WorkCover(w,Modifier.weight(1f).aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})}
+                        repeat(3-row.size){Spacer(Modifier.weight(1f))}
+                    }
                 }
-            }
-        }
-        // Keep existing shelves visible; no global loading indicator during background sync.
-        if (shelves.isEmpty()) item("empty") {
-            Text(if (refreshing) "Buscando obras disponibles…" else "Sin obras disponibles en esta sección")
-        }
-        items(shelves, key = { (type, row) -> "$type:${row.key}" }) { (type, row) ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val prefix = if (section == 0 && requested.isBlank()) when (type) {
-                    "category" -> "Categoría · "
-                    "genre" -> "Género · "
-                    else -> ""
-                } else ""
-                Text("$prefix${row.key} · ${row.value.size}", modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    items(row.value, key = CatalogStore::workKey) { book ->
-                        WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
+            }else{
+                items(shelves.entries.toList(),key={it.key}){row->
+                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text("${label(row.key)} · ${row.value.size}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                            IconButton(onClick={expanded=row.key}){Icon(Icons.Outlined.MoreVert,tr("Ver todas"),tint=Ink)}
+                        }
+                        LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                            items(row.value,key=CatalogStore::workKey){w->
+                                WorkCover(w,Modifier.width(112.dp).height(156.dp),isSaved(w),{onOpen(w)},{onSave(w)})
+                            }
+                        }
                     }
                 }
             }
+            if(!refreshing)item("refresh"){TextButton(onClick=onRefresh){Text(tr("Actualizar catálogo"))}}
         }
-        if (!refreshing) item("refresh") { TextButton(onClick = onRefresh) { Text("Actualizar catálogo") } }
     }
 }
-
-private fun groupedShelves(rows: List<Pair<String, Work>>): Map<String, List<Work>> =
-    rows.groupBy { CatalogPolicy.normalize(it.first) }.toSortedMap().values.associate { group ->
-        val label = group.first().first.replaceFirstChar { it.titlecase() }
-        label to CatalogPolicy.unique(group.map { it.second })
-    }
