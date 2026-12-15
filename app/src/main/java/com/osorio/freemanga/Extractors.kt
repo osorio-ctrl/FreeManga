@@ -29,7 +29,8 @@ object Sources {
         Source("MANGA Plus", "https://mangaplus.shueisha.co.jp/"),
         Source("Vortex Scans", "https://vortexscans.org/"),
         Source("Comix", "https://comix.li/"),
-        Source("TMO", "https://lectortmo.com/"),
+        Source("LectorTMO", "https://lectortmo.online/"),
+        Source("ZonaTMO", "https://zonatmo.org/"),
         Source("WEBTOON", "https://www.webtoons.com/"),
         Source("MGeko", "https://www.mgeko.cc/"),
         Source("NovelCool", "https://www.novelcool.com/"),
@@ -43,24 +44,30 @@ object Sources {
     fun match(url: String): Source? {
         val h = host(url) ?: return null
         return all.firstOrNull { host(it.root) == h }
+            ?: if (h == "lectortmo.com") Source("TMO", "https://lectortmo.com/") else null
     }
 }
 
 data class Work(val title: String, val url: String, val source: String, val cover: String? = null,
-    val language: String? = null, val aliases: List<String> = emptyList())
+    val language: String? = null, val aliases: List<String> = emptyList(),
+    val category: String = "", val genres: List<String> = emptyList(),
+    val artists: List<String> = emptyList(), val ranks: Map<String, Int> = emptyMap(),
+    val verified: Boolean = false)
 enum class Status { OK, EMPTY, BLOCKED, ERROR }
 data class CatalogResult(val source: Source, val works: List<Work>, val status: Status,
-    val reason: String? = null, val cached: Boolean = false)
+    val reason: String? = null, val cached: Boolean = false, val next: String? = null)
 data class ChapterLink(val id: String, val title: String, val number: String?, val volume: String?,
-    val language: String?, val url: String, val source: String)
+    val language: String?, val url: String, val source: String, val expectedPages: Int? = null)
 data class ChapterResult(val chapters: List<ChapterLink>, val status: Status, val complete: Boolean,
     val reason: String? = null)
+
+internal data class WorkInspection(val work: Work, val chapters: ChapterResult)
 
 object CatalogPolicy {
     fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
     fun matches(work: Work, query: String): Boolean =
-        (listOf(work.title) + work.aliases).any { normalize(it).contains(normalize(query)) }
+        (listOf(work.title, work.category) + work.aliases + work.artists + work.genres).any { normalize(it).contains(normalize(query)) }
     fun status(code: Int, body: String = "", challenge: Boolean = false): Status {
         if (challenge || code in listOf(401, 402, 403, 407, 429, 451)) return Status.BLOCKED
         if (body.contains("cf-chl-", true) || body.contains("<title>Just a moment", true) ||
@@ -113,23 +120,34 @@ internal suspend fun fetchPublic(client: OkHttpClient, url: String, accept: Stri
         Fetch(Status.ERROR, reason="Temporary server failure")
     }
 
-interface CatalogExtractor {
+internal interface CatalogExtractor {
     val source: Source
     suspend fun search(query: String): CatalogResult
+    suspend fun catalog(cursor: String?): CatalogResult = search("")
+    suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
+    suspend fun inspect(work: Work): WorkInspection = WorkInspection(work, chapters(work))
     suspend fun chapters(work: Work): ChapterResult =
         ChapterResult(emptyList(), Status.EMPTY, false, "Chapter index not supported")
 }
-class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
-    override suspend fun search(query: String): CatalogResult {
-        val fetched = fetchPublic(client, source.root, "text/html")
-        if (fetched.status != Status.OK) return CatalogResult(source, emptyList(), fetched.status, fetched.reason)
-        val rows = parse(fetched.body, source, query)
-        return CatalogResult(source, rows, if (rows.isEmpty()) Status.EMPTY else Status.OK)
+internal class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
+    override suspend fun search(query: String) = catalog(null).let {
+        it.copy(works = it.works.filter { work -> CatalogPolicy.matches(work, query) })
     }
-    override suspend fun chapters(work: Work): ChapterResult {
-        if (Sources.match(work.url) != source) return ChapterResult(emptyList(), Status.ERROR, false, "Invalid source")
+    override suspend fun catalog(cursor: String?): CatalogResult {
+        val url = cursor?.takeIf { Sources.match(it) == source } ?: source.root
+        val fetched = fetchPublic(client, url, "text/html")
+        if (fetched.status != Status.OK) return CatalogResult(source, emptyList(), fetched.status, fetched.reason)
+        val doc = Jsoup.parse(fetched.body, url)
+        val next = doc.selectFirst("a[rel=next], a.next.page-numbers")?.absUrl("href")
+            ?.takeIf { Sources.match(it) == source && it != url }
+        return CatalogResult(source, parse(fetched.body, source, "", url), Status.OK, next = next)
+    }
+    override suspend fun chapters(work: Work) = inspect(work).chapters
+
+    override suspend fun inspect(work: Work): WorkInspection {
+        if (Sources.match(work.url) != source) return WorkInspection(work, ChapterResult(emptyList(), Status.ERROR, false, "Invalid source"))
         val response = fetchPublic(client, work.url, "text/html")
-        if(response.status != Status.OK) return ChapterResult(emptyList(), response.status, false, response.reason)
+        if(response.status != Status.OK) return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
         val listed = EpisodeIndex.parse(response.body, work, source)
         // WEBTOON publishes the full episode menu on the first viewer page.
         val first = if (source.name == "WEBTOON") listed.firstOrNull { it.number == "1" } else null
@@ -138,11 +156,19 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
             if (viewer.status == Status.OK) EpisodeIndex.parse(viewer.body, work, source) else emptyList()
         }.orEmpty()
         val rows = (listed + menu).distinctBy(CatalogPolicy::chapterKey)
-        return ChapterResult(rows,if(rows.isEmpty())Status.EMPTY else Status.OK,false,"Published links on this page only")
+        val doc = Jsoup.parse(response.body, work.url)
+        val title = doc.selectFirst("main h1, h1, .subj")?.text()?.ifBlank { null } ?: work.title
+        val cover = doc.selectFirst("meta[property=og:image]")?.absUrl("content")
+            ?.takeIf(PublishedImages::validUrl) ?: work.cover
+        val tags = doc.select("[rel=tag], .manga-genres a, .genres a, a[href*=/genre/]").eachText().distinct()
+        val artists = doc.select("[itemprop=author], [itemprop=illustrator], .author-content a, .artist-content a").eachText().distinct()
+        val type = doc.selectFirst("[itemprop=bookFormat], .book-type, .series-type")?.text().orEmpty()
+        val result = work.copy(title = title, cover = cover, genres = tags, artists = artists, category = type)
+        return WorkInspection(result, ChapterResult(rows, if (rows.isEmpty()) Status.EMPTY else Status.OK, false))
     }
     companion object {
-        fun parse(html: String, source: Source, query: String): List<Work> {
-            val doc = Jsoup.parse(html, source.root)
+        fun parse(html: String, source: Source, query: String, url: String = source.root): List<Work> {
+            val doc = Jsoup.parse(html, url)
             // No script execution, pop-ups, ad clicks or third-party requests.
             doc.select("script,iframe,object,embed,aside,[role=advertisement]").remove()
             val lang = doc.selectFirst("html")?.attr("lang")?.takeIf { it.isNotBlank() }
@@ -160,21 +186,24 @@ class PublicHtmlExtractor(override val source: Source, private val client: OkHtt
                 val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang)
                     .takeIf { CatalogPolicy.matches(it, query) }
-            }).take(40)
+            })
         }
     }
 }
-class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
+internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
     override val source = Sources.all.first { it.name == "MangaDex" }
-    override suspend fun search(query: String): CatalogResult {
+    override suspend fun search(query: String) = page(query, 0)
+    override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
+    private suspend fun page(query: String, offset: Int): CatalogResult {
         val url = "https://api.mangadex.org/manga".toHttpUrl().newBuilder()
-            .addQueryParameter("limit", "20").addQueryParameter("contentRating[]", "safe")
-            .addQueryParameter("contentRating[]", "suggestive").addQueryParameter("includes[]", "cover_art")
-            .apply { if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[updatedAt]", "desc") }.build()
+            .addQueryParameter("limit", "20").addQueryParameter("offset", offset.toString()).addQueryParameter("contentRating[]", "safe")
+            .addQueryParameter("contentRating[]", "suggestive").addQueryParameter("includes[]", "cover_art").addQueryParameter("includes[]", "artist").addQueryParameter("includes[]", "author")
+            .apply { if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[createdAt]", "asc") }.build()
         val fetched = fetchPublic(client, url.toString(), "application/json")
         if (fetched.status != Status.OK) return CatalogResult(source, emptyList(), fetched.status, fetched.reason)
         return try {
-            val data = JSONObject(fetched.body).getJSONArray("data")
+            val payload = JSONObject(fetched.body)
+            val data = payload.getJSONArray("data")
             val rows = (0 until data.length()).mapNotNull { i ->
                 val row = data.getJSONObject(i); val id = row.getString("id")
                 val attrs = row.getJSONObject("attributes")
@@ -190,10 +219,17 @@ class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
                     }
                 }
                 val cover = row.optJSONArray("relationships")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("type") == "cover_art" }?.optJSONObject("attributes")?.optString("fileName") }
+                val artists = row.optJSONArray("relationships")?.objects().orEmpty()
+                    .filter { it.optString("type") in listOf("author", "artist") }
+                    .mapNotNull { it.optJSONObject("attributes")?.optString("name")?.takeIf(String::isNotBlank) }.distinct()
+                val genres = attrs.optJSONArray("tags")?.objects().orEmpty().filter {
+                    it.optJSONObject("attributes")?.optString("group") == "genre"
+                }.mapNotNull { it.optJSONObject("attributes")?.optJSONObject("name")?.optString("en") }
                 if (name.isBlank()) null else Work(name, "https://mangadex.org/title/$id", source.name,
-                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it.256.jpg" }, language, aliases.filter { it.isNotBlank() }.distinct())
+                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists)
             }
-            CatalogResult(source, CatalogPolicy.unique(rows), if (rows.isEmpty()) Status.EMPTY else Status.OK)
+            val next = (offset + data.length()).takeIf { data.length() > 0 && it < payload.optInt("total") }
+            CatalogResult(source, CatalogPolicy.unique(rows), Status.OK, next = next?.toString())
         } catch (e: CancellationException) { throw e }
           catch (_: Exception) { CatalogResult(source, emptyList(), Status.ERROR, "Invalid catalog response") }
     }
@@ -234,7 +270,13 @@ class WrapperExtractor(cacheDirectory: File? = null) {
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
         .apply { cacheDirectory?.let { cache(Cache(it, 16L * 1024 * 1024)) } }.build()
-    private val adapters = Sources.all.map { if (it.name == "MangaDex") MangaDexExtractor(client) else PublicHtmlExtractor(it, client) }
+    internal val adapters = Sources.all.map {
+        when (it.name) {
+            "MangaDex" -> MangaDexExtractor(client)
+            "LectorTMO", "ZonaTMO" -> TmoExtractor(it, client)
+            else -> PublicHtmlExtractor(it, client)
+        }
+    }
     private val limit = Semaphore(3)
     private val lastGood = object : LinkedHashMap<String, List<Work>>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,List<Work>>?) = size > 64
@@ -257,6 +299,7 @@ class WrapperExtractor(cacheDirectory: File? = null) {
     }
     suspend fun chapters(work:Work): ChapterResult {
         val adapter=adapters.firstOrNull{it.source.name==work.source && Sources.match(work.url)?.name==work.source}
+            ?: Sources.match(work.url)?.takeIf { it.name == "TMO" && work.source == it.name }?.let { PublicHtmlExtractor(it, client) }
             ?: return ChapterResult(emptyList(),Status.ERROR,false,"Invalid source")
         return limit.withPermit { adapter.chapters(work) }
     }

@@ -1,0 +1,97 @@
+package com.osorio.freemanga
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+internal class CatalogImport(context: Context, private val store: CatalogStore, private val wrapper: WrapperExtractor) {
+    private val progress = context.getSharedPreferences("catalog-import", Context.MODE_PRIVATE)
+    private val reader = ChapterReader()
+    private val images = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).followRedirects(false).build()
+
+    suspend fun advance(): Boolean = importLock.withLock {
+        var advanced = false
+        // Read the two primary sources first, then make progress on every configured source.
+        val sources = wrapper.adapters.sortedBy { if (it is TmoExtractor) 0 else 1 }
+        for (adapter in sources) {
+            val name = adapter.source.name
+            val now = System.currentTimeMillis()
+            if (adapter is TmoExtractor && now >= progress.getLong("ranking:$name", 0)) {
+                val ranking = adapter.popular()
+                if (ranking.status == Status.OK) {
+                    val validated = accept(adapter, ranking, refresh = true)
+                    store.replaceRanking(adapter.source, validated.works)
+                }
+                progress.edit().putLong("ranking:$name", now + TimeUnit.HOURS.toMillis(6)).apply()
+            }
+            if (now < progress.getLong("retry:$name", 0)) continue
+            val page = adapter.catalog(progress.getString("next:$name", null))
+            if (page.status == Status.OK || page.status == Status.EMPTY) {
+                store.save(accept(adapter, page))
+                progress.edit().putString("next:$name", page.next)
+                    .putLong("retry:$name", if (page.next == null) now + TimeUnit.HOURS.toMillis(6) else 0).apply()
+                advanced = advanced || page.next != null
+            } else {
+                progress.edit().putLong("retry:$name", now + TimeUnit.MINUTES.toMillis(15)).apply()
+            }
+        }
+        advanced
+    }
+
+    suspend fun accept(adapter: CatalogExtractor, batch: CatalogResult, refresh: Boolean = false): CatalogResult {
+        if (batch.status != Status.OK) return batch
+        val known = if (refresh) emptySet() else store.hasWorks(batch.works.map(CatalogStore::workKey))
+        val accepted = mutableListOf<Work>()
+        for (group in batch.works.filterNot { CatalogStore.workKey(it) in known }.chunked(2)) {
+            accepted += coroutineScope { group.map { candidate -> async { validate(adapter, candidate) } }.awaitAll().filterNotNull() }
+            delay(300)
+        }
+        return batch.copy(works = accepted)
+    }
+
+    private suspend fun validate(adapter: CatalogExtractor, candidate: Work): Work? {
+        val inspection = adapter.inspect(candidate)
+        val work = inspection.work
+        val chapters = inspection.chapters
+        val cover = work.cover ?: return null
+        if (work.title.isBlank() || chapters.status != Status.OK || chapters.chapters.isEmpty()) return null
+        if (adapter is TmoExtractor && !chapters.complete) return null
+        val sample = chapters.chapters.first()
+        val pages = reader.load(sample).chapter ?: return null
+        if (!hasImage(cover, adapter.source.root, 120) || !hasImage(pages.pages.first(), pages.referer, 200))
+            return null
+        store.saveChapters(work, chapters)
+        return work.copy(verified = true)
+    }
+
+    private suspend fun hasImage(url: String, referer: String?, minimumWidth: Int) = withContext(Dispatchers.IO) {
+        if (!PublishedImages.validUrl(url)) return@withContext false
+        try {
+            val request = Request.Builder().url(url).apply { referer?.let { header("Referer", it) } }.build()
+            images.newCall(request).execute().use { response ->
+                val body = response.body ?: return@use false
+                if (!response.isSuccessful || body.contentType()?.type != "image") return@use false
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(body.byteStream(), null, bounds)
+                bounds.outWidth >= minimumWidth && bounds.outHeight >= 120
+            }
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    companion object {
+        private val importLock = Mutex()
+    }
+}

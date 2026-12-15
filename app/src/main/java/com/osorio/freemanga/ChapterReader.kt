@@ -29,8 +29,8 @@ class ChapterReader {
                 if (response.status == Status.BLOCKED) "La fuente restringe este episodio."
                 else "No se pudo cargar el episodio. Comprueba tu conexión.")
             val pages = PublishedImages.pages(response.body, chapter)
-            return@withContext if (pages.isEmpty())
-                ReaderResult(reason="La fuente no publicó imágenes de lectura accesibles para este episodio.")
+            return@withContext if (pages.isEmpty() || (chapter.expectedPages != null && pages.size != chapter.expectedPages))
+                ReaderResult(reason="La fuente entregó un episodio sin páginas o incompleto.")
             else ReaderResult(ReadableChapter(pages, chapter.source, Sources.match(chapter.url)?.root))
         }
         val id=chapter.id

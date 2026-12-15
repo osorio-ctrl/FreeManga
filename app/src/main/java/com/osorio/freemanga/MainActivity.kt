@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -78,7 +80,6 @@ class MainActivity : ComponentActivity() {
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var newsFilter by rememberSaveable { mutableIntStateOf(0) }
-    var category by rememberSaveable { mutableIntStateOf(-1) }
     var shelf by rememberSaveable { mutableIntStateOf(0) }
     var dialog by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
@@ -103,29 +104,44 @@ class MainActivity : ComponentActivity() {
         localPages=uris.filter{it.scheme=="content"}.distinct().take(1000)
     }
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
-    val results = remember { mutableStateListOf<CatalogResult>() }
     val store = remember { CatalogStore(context.applicationContext) }
-    var cachedWorks by remember { mutableStateOf<List<Work>>(emptyList()) }
+    val importer = remember { CatalogImport(context.applicationContext, store, wrapper) }
     var homeWorks by remember { mutableStateOf(StarterCatalog.works) }
     var refreshingHome by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        val previous=withContext(Dispatchers.IO){store.search("")}
-        homeWorks=StarterCatalog.combine(previous)
+    var refresh by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(refresh) {
+        suspend fun reloadCatalog() {
+            homeWorks = withContext(Dispatchers.IO) { StarterCatalog.combine(store.search("")) }
+        }
+        reloadCatalog()
+        refreshingHome = true
         try {
-            val found=wrapper.search(""){result->
-                if(result.status==Status.OK)homeWorks=StarterCatalog.combine(homeWorks+result.works)
-            }
-            val fresh=withContext(Dispatchers.IO){found.forEach(store::save);store.search("")}
-            homeWorks=StarterCatalog.combine(fresh)
-        } finally { refreshingHome=false }
+            do {
+                val more = withContext(Dispatchers.IO) { importer.advance() }
+                reloadCatalog()
+                if (more) delay(20_000)
+            } while (more)
+        } finally {
+            refreshingHome = false
+        }
+    }
+    LaunchedEffect(query, search) {
+        if (!search || query.trim().length < 3) return@LaunchedEffect
+        delay(600)
+        val requested = query.trim()
+        val found = withContext(Dispatchers.IO) {
+            val adapter = wrapper.adapters.first { it is MangaDexExtractor }
+            val result = importer.accept(adapter, adapter.search(requested))
+            store.save(result)
+            result.works
+        }
+        if (found.isNotEmpty()) homeWorks = StarterCatalog.combine(homeWorks + found)
     }
     var recentChapters by remember { mutableStateOf<List<Pair<Work,ChapterLink>>>(emptyList()) }
-    LaunchedEffect(query,remote.toList()) {
-        while(true){
-            val snapshot=remote.toList()
-            withContext(Dispatchers.IO){
-                store.search(query) to store.recent(snapshot)
-            }.let { cachedWorks=it.first;recentChapters=it.second }
+    LaunchedEffect(remote.toList()) {
+        while (true) {
+            val snapshot = remote.toList()
+            recentChapters = withContext(Dispatchers.IO) { store.recent(snapshot) }
             delay(30_000)
         }
     }
@@ -146,7 +162,7 @@ class MainActivity : ComponentActivity() {
             if(cached.isNotEmpty())chapterResult=ChapterResult(cached,Status.OK,false,"Local index")
             val fresh=wrapper.chapters(work)
             val combined=withContext(Dispatchers.IO){store.saveChapters(work,fresh);store.chapters(work)}
-            chapterResult=if(combined.isEmpty())fresh else fresh.copy(chapters=combined,complete=false)
+            chapterResult = if (fresh.complete || combined.isEmpty()) fresh else fresh.copy(chapters = combined)
         }
     }
     val scope = rememberCoroutineScope()
@@ -183,18 +199,6 @@ class MainActivity : ComponentActivity() {
     var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
     LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
     LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    fun fetch() {
-        job?.cancel(); results.clear(); loading=true
-        val requested=query
-        job=scope.launch {
-            try {
-                val fetched=wrapper.search(requested){results.add(it)}
-                cachedWorks=withContext(Dispatchers.IO){fetched.forEach(store::save);store.search(requested)}
-            } finally { if(kotlinx.coroutines.currentCoroutineContext().isActive)loading=false }
-        }
-    }
     Scaffold(containerColor=Cream, bottomBar={
         Row(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(topStart=24.dp,topEnd=24.dp)).navigationBarsPadding().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
             tabs.forEachIndexed { i, icon -> Symbol(icon,names[i],tab==i) { tab=i; search=false } }
@@ -217,56 +221,20 @@ class MainActivity : ComponentActivity() {
                 }
                 when(page) {
                     0 -> {
-                        AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()) {
-                            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,placeholder={Text("Buscar obra")},trailingIcon={Symbol(Icons.Outlined.Search,"Buscar en las fuentes"){fetch()}})
-                                if(loading) LinearProgressIndicator(Modifier.fillMaxWidth(),color=Green)
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)) { results.forEach { r ->
-                                    Symbol(when(r.status){ Status.OK->Icons.Outlined.CheckCircle; Status.BLOCKED->Icons.Outlined.Lock; Status.EMPTY->Icons.Outlined.SearchOff; Status.ERROR->Icons.Outlined.ErrorOutline },r.source.name+": "+r.status.name,r.status==Status.OK){open(r.source.root)}
-                                } }
-                                CatalogPolicy.unique(results.flatMap { it.works } + cachedWorks + StarterCatalog.works).filter { CatalogPolicy.matches(it,query) }.take(100).forEach { w ->
-                                    Surface(shape=Round,color=Paper) { Row(Modifier.fillMaxWidth().clickable{selectBook(w)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        val cover = coverModel(w)
-                                        if(cover!=null) AsyncImage(cover,w.title,Modifier.size(52.dp,72.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop) else CozyArt(0,Modifier.size(52.dp,72.dp))
-                                        Column(Modifier.weight(1f).padding(8.dp)) { Text(w.title,maxLines=2); Text(w.source,style=MaterialTheme.typography.labelSmall) }
-                                        Symbol(Icons.Outlined.BookmarkBorder,"Guardar "+w.title,remote.any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) { if(remote.none{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)}) remote.add(w) else remote.removeAll{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(w.url)};persistRemote() }
-                                    } }
-                                }
-                            }
+                        AnimatedVisibility(search, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                                shape = Round, placeholder = { Text("Buscar por obra, género o artista") })
                         }
-                        val visible=if(category in 0..3){
-                            val genres=listOf("romance","fantasy","action","drama")
-                            homeWorks.filter{it.url.contains("/"+genres[category]+"/",true)}
-                        }else homeWorks
                         Box(Modifier.fillMaxWidth().height(300.dp)){
                             CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
                             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=10.dp),horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.Bottom){
-                                homeWorks.take(3).forEachIndexed{i,w->
+                                homeWorks.filter { it.ranks.isNotEmpty() }.ifEmpty { homeWorks }.take(3).forEachIndexed{i,w->
                                     WorkCover(w,Modifier.weight(1f).height(if(i==1)166.dp else 142.dp),isSaved(w),{selectBook(w)},{toggleWork(w)})
                                 }
                             }
                         }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
-                            val hues=listOf(Color(0xFFE4EBC8),Color(0xFFFFE7AE),Color(0xFFD9E8DE),Color(0xFFE9DCEF))
-                            listOf(Icons.Outlined.Spa,Icons.Outlined.AutoAwesome,Icons.Outlined.Public,Icons.Outlined.DarkMode).forEachIndexed { i,icon ->
-                                IconButton(onClick={category=if(category==i)-1 else i},modifier=Modifier.size(46.dp).background(hues[i],CircleShape)){
-                                    Icon(icon,listOf("Romance","Fantasía","Acción","Drama")[i],tint=if(category==i)Green else Ink)
-                                }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Spa,null,tint=Honey,modifier=Modifier.size(21.dp));Spacer(Modifier.width(10.dp))
-                            CenterIcon(Icons.Outlined.EmojiEvents,Honey,"Destacados");Spacer(Modifier.width(10.dp));Icon(Icons.Outlined.Spa,null,tint=Honey,modifier=Modifier.size(21.dp))
-                        }
-                        val features=if(category<0)visible.drop(3).take(9) else visible.take(9)
-                        if(features.isEmpty() && category>=0)Text("Sin obras en esta categoría",style=MaterialTheme.typography.labelMedium,modifier=Modifier.align(Alignment.CenterHorizontally))
-                        features.chunked(3).forEach{group->
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                group.forEach{w->WorkCover(w,Modifier.weight(1f).height(148.dp),isSaved(w),{selectBook(w)},{toggleWork(w)})}
-                                repeat(3-group.size){Spacer(Modifier.weight(1f))}
-                            }
-                        }
-                        if(refreshingHome)LinearProgressIndicator(Modifier.fillMaxWidth(),color=Green)
+                        CatalogShelves(homeWorks, if (search) query else "", refreshingHome,
+                            onRefresh = { refresh++ }, isSaved = ::isSaved, onOpen = ::selectBook, onSave = ::toggleWork)
                     }
                     1 -> {
                         val ordered=if(shelf==0)remote.toList() else remote.reversed()
@@ -424,6 +392,72 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             coil.request.ImageRequest.Builder(context).data(url).apply {
                 Sources.match(work.url)?.let { setHeader("Referer", it.root) }
             }.build()
+        }
+    }
+}
+
+@Composable private fun CatalogShelves(
+    works: List<Work>, query: String, refreshing: Boolean, onRefresh: () -> Unit,
+    isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit
+) {
+    var section by rememberSaveable { mutableIntStateOf(0) }
+    val matches = remember(works, query) { works.filter { CatalogPolicy.matches(it, query) } }
+    val shelves = remember(matches, section) {
+        when (section) {
+            1 -> matches.groupBy { it.category.ifBlank { "Sin categoría" } }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
+            2 -> matches.flatMap { work -> work.genres.map { it to work } }.groupBy({ it.first }, { it.second })
+                .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+            3 -> matches.flatMap { work -> work.artists.map { it to work } }.groupBy({ it.first }, { it.second })
+                .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+            4 -> matches.flatMap { work -> work.ranks.map { (period, rank) -> Triple("${work.source} · $period", rank, work) } }
+                .groupBy { it.first }.mapValues { (_, ranked) -> ranked.sortedBy { it.second }.map { it.third } }
+            else -> mapOf("Todas las obras" to matches.sortedBy { CatalogPolicy.normalize(it.title) })
+        }
+    }
+    val sections = listOf("Catálogo", "Categorías", "Géneros", "Artistas", "Populares")
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(sections.size) { index ->
+            val name = sections[index]
+            FilterChip(section == index, { section = index }, label = { Text(name) })
+        }
+    }
+    if (shelves.isNotEmpty()) {
+        key(section, query) {
+            ShelfPager(shelves, isSaved, onOpen, onSave)
+        }
+    } else {
+        Text(if (refreshing) "Buscando obras disponibles…" else "Sin obras disponibles en esta sección")
+    }
+    if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green)
+    else TextButton(onClick = onRefresh) { Text("Actualizar catálogo") }
+}
+
+@Composable private fun ShelfPager(
+    shelves: Map<String, List<Work>>, isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit
+) {
+    val names = shelves.keys.toList()
+    val state = rememberPagerState { names.size }
+    val scope = rememberCoroutineScope()
+    if (names.size > 1) {
+        val chips = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(state.currentPage) { chips.animateScrollToItem(state.currentPage) }
+        LazyRow(state = chips, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(names.size) { index ->
+                FilterChip(index == state.currentPage, { scope.launch { state.animateScrollToPage(index) } },
+                    label = { Text(names[index]) })
+            }
+        }
+    }
+    HorizontalPager(state = state, key = { names[it] }, pageSpacing = 12.dp, modifier = Modifier.fillMaxWidth()) { index ->
+        val label = names[index]
+        val books = shelves.getValue(label)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("$label · ${books.size}", style = MaterialTheme.typography.titleSmall)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                items(books, key = CatalogStore::workKey) { book ->
+                    WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
+                }
+            }
         }
     }
 }

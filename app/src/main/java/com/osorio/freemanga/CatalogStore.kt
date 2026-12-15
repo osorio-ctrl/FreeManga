@@ -20,16 +20,19 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         fun workKey(w:Work)=CatalogPolicy.canonical(w.url)
         fun encodeWork(w:Work)=JSONObject().put("title",w.title).put("url",w.url).put("source",w.source)
             .put("cover",w.cover.orEmpty()).put("language",w.language.orEmpty()).put("aliases",JSONArray(w.aliases))
+            .put("category", w.category).put("genres", JSONArray(w.genres)).put("artists", JSONArray(w.artists))
+            .put("ranks", JSONObject(w.ranks)).put("verified", w.verified)
         fun decodeWork(o:JSONObject):Work{
-            val a=o.optJSONArray("aliases")
+            fun strings(key: String) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            val ranks = o.optJSONObject("ranks")?.let { r -> r.keys().asSequence().associateWith(r::getInt) }.orEmpty()
             return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
-                o.optString("language").ifBlank{null},if(a==null)emptyList() else (0 until a.length()).map{a.getString(it)})
+                o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"))
         }
         fun valid(w:Work)=Sources.match(w.url)?.name==w.source
         private fun encodeChapter(c:ChapterLink)=JSONObject().put("id",c.id).put("title",c.title).put("number",c.number.orEmpty())
-            .put("volume",c.volume.orEmpty()).put("language",c.language.orEmpty()).put("url",c.url).put("source",c.source)
+            .put("volume",c.volume.orEmpty()).put("language",c.language.orEmpty()).put("url",c.url).put("source",c.source).put("pages", c.expectedPages ?: -1)
         private fun decodeChapter(o:JSONObject)=ChapterLink(o.getString("id"),o.getString("title"),o.optString("number").ifBlank{null},
-            o.optString("volume").ifBlank{null},o.optString("language").ifBlank{null},o.getString("url"),o.getString("source"))
+            o.optString("volume").ifBlank{null},o.optString("language").ifBlank{null},o.getString("url"),o.getString("source"), o.optInt("pages", -1).takeIf { it > 0 })
     }
     fun save(result:CatalogResult){
         val now=System.currentTimeMillis()
@@ -64,11 +67,48 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
-    fun search(query:String,limit:Int=200):List<Work>{
+    fun replaceRanking(source: Source, ranked: List<Work>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val rankings = ranked.associateBy(::workKey)
+            db.rawQuery("SELECT id,payload FROM works WHERE source=?", arrayOf(source.name)).use { rows ->
+                while (rows.moveToNext()) {
+                    val id = rows.getString(0)
+                    if (id in rankings) continue
+                    val work = runCatching { decodeWork(JSONObject(rows.getString(1))) }.getOrNull() ?: continue
+                    if (work.ranks.isEmpty()) continue
+                    val value = ContentValues().apply { put("payload", encodeWork(work.copy(ranks = emptyMap())).toString()) }
+                    db.update("works", value, "id=?", arrayOf(id))
+                }
+            }
+            save(CatalogResult(source, ranked, Status.OK))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun hasWorks(ids: Collection<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        return ids.chunked(200).flatMap { batch ->
+            val params = batch.joinToString(",") { "?" }
+            readableDatabase.rawQuery("SELECT id,payload FROM works WHERE id IN ($params)", batch.toTypedArray()).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val work = runCatching { decodeWork(JSONObject(cursor.getString(1))) }.getOrNull()
+                        if (work?.verified == true) add(cursor.getString(0))
+                    }
+                }
+            }
+        }.toSet()
+    }
+
+    fun search(query:String,limit:Int=Int.MAX_VALUE):List<Work>{
         val out=mutableListOf<Work>()
         readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC",null).use{c->
             while(c.moveToNext()&&out.size<limit){
-                runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it)&&CatalogPolicy.matches(it,query)}?.let{out.add(it)}
+                runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it) && it.verified && CatalogPolicy.matches(it,query)}?.let{out.add(it)}
             }
         }
         return out

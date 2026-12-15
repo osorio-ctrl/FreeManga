@@ -25,6 +25,10 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.CachePolicy
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import coil.size.Dimension
+import coil.size.Size
 import androidx.compose.foundation.lazy.rememberLazyListState
 
 /** Session-only reader for images explicitly selected through Android's document picker. */
@@ -41,7 +45,15 @@ fun LocalComicReader(pages: List<Uri>, credit:String="", progressKey:String?=nul
     LaunchedEffect(vertical,pager.currentPage,scroll.firstVisibleItemIndex){
         progressKey?.let{prefs.edit().putInt(it,if(vertical)scroll.firstVisibleItemIndex else pager.currentPage).apply()}
     }
-    fun imageModel(uri:Uri):Any=if(uri.scheme=="https")ImageRequest.Builder(context).data(uri).apply { referer?.let { setHeader("Referer", it) } }.diskCachePolicy(CachePolicy.DISABLED).build() else uri
+    val displayWidth = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
+    fun imageModel(uri: Uri, attempt: Int = 0) = ImageRequest.Builder(context).data(uri).apply {
+        if (uri.scheme == "https") {
+            referer?.let { setHeader("Referer", it) }
+            diskCachePolicy(CachePolicy.DISABLED)
+        }
+        size(Size(Dimension.Pixels(displayWidth.coerceAtLeast(1)), Dimension.Undefined))
+        if (attempt > 0) memoryCachePolicy(CachePolicy.WRITE_ONLY)
+    }.build()
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Column(Modifier.fillMaxSize().background(Color(0xFF171511)).systemBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(4.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -60,10 +72,23 @@ fun LocalComicReader(pages: List<Uri>, credit:String="", progressKey:String?=nul
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=scroll){
                     itemsIndexed(pages){i,uri->
                         var ratio by remember(uri){mutableFloatStateOf(.7f)}
-                        AsyncImage(model=imageModel(uri),contentDescription="Página ${i+1}",
-                            modifier=Modifier.fillMaxWidth().aspectRatio(ratio),
-                            contentScale=ContentScale.Fit,
-                            onSuccess={s->val d=s.result.drawable;if(d.intrinsicWidth>0&&d.intrinsicHeight>0)ratio=(d.intrinsicWidth.toFloat()/d.intrinsicHeight).coerceIn(.02f,10f)})
+                        var failed by remember(uri) { mutableStateOf(false) }
+                        var attempt by remember(uri) { mutableIntStateOf(0) }
+                        val model = remember(uri, attempt, displayWidth) { imageModel(uri, attempt) }
+                        Box(Modifier.fillMaxWidth().aspectRatio(ratio), contentAlignment = Alignment.Center) {
+                            AsyncImage(model = model, contentDescription = "Página ${i + 1}",
+                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                                onError = { failed = true },
+                                onSuccess = { result ->
+                                    failed = false
+                                    val image = result.result.drawable
+                                    if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
+                                        ratio = (image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f)
+                                })
+                            if (failed) TextButton(onClick = { failed = false; attempt++ }) {
+                                Text("Reintentar página ${i + 1}", color = Color.White)
+                            }
+                        }
                     }
                 }
             }else{

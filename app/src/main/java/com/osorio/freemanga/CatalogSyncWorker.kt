@@ -13,8 +13,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
         val wrapper=WrapperExtractor()
         val store=CatalogStore(applicationContext)
         try{
-            var ok=false
-            wrapper.search(""){result->store.save(result);if(result.status==Status.OK)ok=true}
+            var ok = CatalogImport(applicationContext, store, wrapper).advance()
             val prefs=applicationContext.getSharedPreferences("library",0)
             val saved=runCatching{
                 val a=JSONArray(prefs.getString("remote","[]"));(0 until a.length()).mapNotNull{i->

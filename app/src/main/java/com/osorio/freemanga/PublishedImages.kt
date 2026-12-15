@@ -29,21 +29,26 @@ internal object PublishedImages {
         }
     }
 
+    fun validUrl(value: String): Boolean {
+        val url = value.toHttpUrlOrNull() ?: return false
+        return url.isHttps && url.port == 443 && url.username.isEmpty() &&
+            url.password.isEmpty() && url.host.contains('.') && url.host.last().isLetter() &&
+            !url.host.endsWith(".local") && !url.host.endsWith(".localhost") &&
+            !url.host.endsWith(".internal") && !url.host.endsWith(".test") &&
+            !url.host.endsWith(".invalid") && !url.encodedPath.contains("placeholder", true) &&
+            !url.encodedPath.contains("no-cover", true)
+    }
+
     fun imageUrl(element: Element): String? =
         listOf("data-url", "data-original", "data-lazy-src", "data-src", "src").asSequence()
-            .map { element.absUrl(it).trim() }
-            .firstOrNull { value ->
-                val url = value.toHttpUrlOrNull()
-                url != null && url.isHttps && url.port == 443 && url.username.isEmpty() &&
-                    url.password.isEmpty() && url.host.contains('.') &&
-                    url.host.last().isLetter() && !url.host.endsWith(".local") &&
-                    !url.host.endsWith(".localhost") && !url.host.endsWith(".internal")
-            }
+            .map { element.absUrl(it).trim() }.firstOrNull(::validUrl)
 
     fun pages(html: String, chapter: ChapterLink): List<String> {
         val doc = Jsoup.parse(html, chapter.url)
         doc.select("aside,nav,footer,script,iframe,[role=advertisement],.ads,.advertisement").remove()
         val selector = when (chapter.source) {
+            "LectorTMO" -> "main img[src*=leercapitulo], main img[alt*=página]"
+            "ZonaTMO" -> "img.reader-image"
             "WEBTOON" -> "#_imageList img._images"
             "MGeko" -> "img.mgr-page"
             "NovelCool" -> "#viewer img.mangaread-manga-pic"
