@@ -2,7 +2,7 @@ package com.osorio.freemanga
 import org.junit.Assert.*
 import org.junit.Test
 class SourcesTest {
-    @Test fun allSources() { assertEquals(14, Sources.all.size); assertEquals(14, Sources.all.map { it.root }.distinct().size) }
+    @Test fun allSources() { assertEquals(15, Sources.all.size); assertEquals(15, Sources.all.map { it.root }.distinct().size) }
     @Test fun rootsOnly() { assertEquals("https://www.kumanga.com/", Sources.match("https://www.kumanga.com/manga/leer/123?token=x")?.root); assertNull(Sources.match("https://www.kumanga.com.evil.test/")) }
     @Test fun publicHtml() {
         val s = Sources.all.first()
