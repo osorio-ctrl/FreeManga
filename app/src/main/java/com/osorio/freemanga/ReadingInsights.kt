@@ -105,7 +105,7 @@ import java.util.Locale
             if (bars.isEmpty()) Text(tr("Aún no hay lecturas con géneros registrados."))
             val max = bars.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
             bars.forEach { (label, amount) ->
-                Row(Modifier.fillMaxWidth()) { Text(tr(label), Modifier.weight(1f)); Text(amount.toString()) }
+                Row(Modifier.fillMaxWidth()) { Text(if(section==0)GenreTags.label(label,LocalAppLanguage.current) else tr(label), Modifier.weight(1f)); Text(amount.toString()) }
                 LinearProgressIndicator(progress = { amount.toFloat() / max }, modifier = Modifier.fillMaxWidth())
             }
         }

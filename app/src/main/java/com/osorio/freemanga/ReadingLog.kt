@@ -75,9 +75,8 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
         db.rawQuery("SELECT works.payload,COUNT(*) FROM pages JOIN works ON works.id=pages.work GROUP BY works.id", null).use { rows ->
             while (rows.moveToNext()) {
                 val work = runCatching { CatalogStore.decodeWork(JSONObject(rows.getString(0))) }.getOrNull() ?: continue
-                for (genre in work.genres.distinctBy(CatalogPolicy::normalize)) {
-                    val key = CatalogPolicy.normalize(genre)
-                    genres[key] = genre to ((genres[key]?.second ?: 0) + rows.getInt(1))
+                for (key in GenreTags.keys(work.genres)) {
+                    genres[key] = key to ((genres[key]?.second ?: 0) + rows.getInt(1))
                 }
             }
         }

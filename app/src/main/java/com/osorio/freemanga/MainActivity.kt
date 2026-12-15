@@ -3,6 +3,7 @@ package com.osorio.freemanga
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -101,6 +103,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Android Back (including emulator/mouse Back) uses the dispatcher. Hardware
+    // Escape and Alt+Left use the same internal route instead of finishing the activity.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if(event.keyCode==KeyEvent.KEYCODE_ESCAPE ||
+            (event.keyCode==KeyEvent.KEYCODE_DPAD_LEFT && event.isAltPressed)){
+            if(event.action==KeyEvent.ACTION_UP)onBackPressedDispatcher.onBackPressed()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("open_news", false)) newsIntent++
@@ -114,6 +127,28 @@ class MainActivity : ComponentActivity() {
     fun navigate(page:Int){navigationScope.launch{pager.animateScrollToPage(page.coerceIn(0,NavigationPages.count-1))}}
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var navigationHistory by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
+    var lastVisitedPage by rememberSaveable { mutableIntStateOf(pager.settledPage) }
+    LaunchedEffect(pager.settledPage) {
+        val destination=pager.settledPage
+        if(destination!=lastVisitedPage){
+            navigationHistory=ArrayList(NavigationHistory.visit(navigationHistory,lastVisitedPage,destination))
+            lastVisitedPage=destination
+        }
+    }
+    // Register before children so a genre, drawer or dialog can handle Back first.
+    BackHandler {
+        if(search){
+            search=false
+            query=""
+        }else{
+            val current=pager.settledPage
+            val (destination,remaining)=NavigationHistory.back(navigationHistory,current)
+            navigationHistory=ArrayList(remaining)
+            lastVisitedPage=destination
+            navigationScope.launch{pager.scrollToPage(destination)}
+        }
+    }
     var insights by rememberSaveable { mutableIntStateOf(-1) }
     var settings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(newsIntent) { if(newsIntent>0)pager.scrollToPage(2) }
@@ -316,7 +351,7 @@ class MainActivity : ComponentActivity() {
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        mixed=page==0,chapters=if(page==0)recentChapters else emptyList(),
+                        mixed=page==0,activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
                         onChapter={work,chapter->selectBook(work,chapter)})
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
@@ -504,7 +539,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
-    mixed:Boolean=false,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
+    mixed:Boolean=false,activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
     onChapter:(Work,ChapterLink)->Unit = {_,_->}
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
@@ -514,7 +549,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val matches=remember(index,requested){index.find(requested)}
     val genres=remember(index){GenreTags.groups(works)}
     val ordered=remember(index){works.sortedBy{CatalogPolicy.normalize(it.title)}}
-    val untagged=remember(index){ordered.filter{it.genres.none{tag->GenreTags.key(tag).isNotBlank()}}}
+    val untagged=remember(index){ordered.filter{GenreTags.keys(it.genres).isEmpty()}}
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
     val resultsLabel=tr("Resultados")
@@ -526,7 +561,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         }
     }
     fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
-    BackHandler(expanded!=null){expanded=null}
+    val shelfScroll=rememberLazyListState()
+    BackHandler(activePage&&expanded!=null){expanded=null}
     LaunchedEffect(requested){if(requested.isNotBlank())expanded=null}
     val selected=expanded
     if(selected!=null){
@@ -545,7 +581,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             }
         }
     }else{
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(top=4.dp,bottom=16.dp),
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=4.dp,bottom=16.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
             item("header"){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

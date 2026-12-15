@@ -1,38 +1,127 @@
 package com.osorio.freemanga
 
-/** Normalize labels, not titles. Numbered shelves and translated names share one genre key. */
+/** Stable semantic IDs for publisher tags. Original metadata is never rewritten. */
 internal object GenreTags {
     private val families=mapOf(
-        "action" to listOf("Acción","Ação","Action"),"adventure" to listOf("Aventura","Aventura","Adventure"),
-        "fantasy" to listOf("Fantasía","Fantasia","Fantasy"),"romance" to listOf("Romance","Romance","Romance"),
-        "comedy" to listOf("Comedia","Comédia","Comedy"),"drama" to listOf("Drama","Drama","Drama"),
-        "mystery" to listOf("Misterio","Mistério","Mystery"),"horror" to listOf("Terror","Terror","Horror"),
-        "sci-fi" to listOf("Ciencia ficción","Ficção científica","Sci-fi"),
-        "slice of life" to listOf("Vida cotidiana","Cotidiano","Slice of life"),
-        "supernatural" to listOf("Sobrenatural","Sobrenatural","Supernatural"),
-        "sports" to listOf("Deportes","Esportes","Sports"),"historical" to listOf("Histórico","Histórico","Historical"),
-        "psychological" to listOf("Psicológico","Psicológico","Psychological"),
-        "school" to listOf("Escolar","Escolar","School life"),"martial arts" to listOf("Artes marciales","Artes marciais","Martial arts"),
-        "isekai" to listOf("Isekai","Isekai","Isekai"),"thriller" to listOf("Suspenso","Suspense","Thriller"),
-        "superhero" to listOf("Superhéroes","Super-heróis","Superheroes"),
-        "reincarnation" to listOf("Reencarnación","Reencarnação","Reincarnation"),
-        "music" to listOf("Música","Música","Music"),"mecha" to listOf("Mecha","Mecha","Mecha"),
-        "tragedy" to listOf("Tragedia","Tragédia","Tragedy"),"magic" to listOf("Magia","Magia","Magic"))
-    private fun clean(s:String)=s.trim().replace(Regex("\\s+\\d+$"),"").replace(Regex("\\s+")," ").trim()
-    private val aliases=buildMap{
-        families.forEach{(id,names)->put(CatalogPolicy.searchKey(id),id);names.forEach{put(CatalogPolicy.searchKey(it),id)}}
-        mapOf("aventuras" to "adventure","adventures" to "adventure","acao" to "action","acciones" to "action",
-            "science fiction" to "sci-fi","science-fiction" to "sci-fi","ciencia-ficcion" to "sci-fi",
-            "school" to "school","school-life" to "school","slice-of-life" to "slice of life","super-hero" to "superhero",
-            "super heroes" to "superhero","historica" to "historical").forEach{(k,v)->put(k,v)}
+        "action" to listOf("Acción","Ação","Action","acciones","acao","액션","アクション","动作"),
+        "adventure" to listOf("Aventura","Aventura","Adventure","aventuras","adventures","모험","冒険","冒险"),
+        "fantasy" to listOf("Fantasía","Fantasia","Fantasy","fantasy fiction","판타지","ファンタジー","奇幻"),
+        "romance" to listOf("Romance","Romance","Romance","romántico","romantic","romantico","로맨스","恋愛","爱情"),
+        "comedy" to listOf("Comedia","Comédia","Comedy","humor","comedic","코미디","コメディ","喜剧"),
+        "drama" to listOf("Drama","Drama","Drama","드라마","ドラマ","剧情"),
+        "mystery" to listOf("Misterio","Mistério","Mystery","misterios","mysteries","ミステリー","미스터리","悬疑"),
+        "horror" to listOf("Terror","Terror","Horror","horror fiction","공포","ホラー","恐怖"),
+        "sci-fi" to listOf("Ciencia ficción","Ficção científica","Sci-fi","science fiction","scifi","sf","ciencia ficcion","ficcion cientifica","science-fiction","科幻"),
+        "slice of life" to listOf("Vida cotidiana","Cotidiano","Slice of life","vida diaria","recuentos de la vida","recuento de la vida","dia a dia","日常","일상"),
+        "supernatural" to listOf("Sobrenatural","Sobrenatural","Supernatural","超自然","초자연"),
+        "sports" to listOf("Deportes","Esportes","Sports","deporte","esporte","sport","esportivos","スポーツ","스포츠","运动"),
+        "historical" to listOf("Histórico","Histórico","Historical","historica","historicos","historical fiction","history","historia","歴史","역사"),
+        "psychological" to listOf("Psicológico","Psicológico","Psychological","psicologica","psicologia","psychology"),
+        "school" to listOf("Escolar","Escolar","School life","school","vida escolar","vida estudiantil","school-life","escola","colegio","学園","校园"),
+        "martial arts" to listOf("Artes marciales","Artes marciais","Martial arts","arte marcial","武術","武术","무술"),
+        "isekai" to listOf("Isekai","Isekai","Isekai","otro mundo","mundo alternativo","other world","异世界","異世界","이세계"),
+        "thriller" to listOf("Suspenso","Suspense","Thriller","suspense","thrillers"),
+        "superhero" to listOf("Superhéroes","Super-heróis","Superheroes","super hero","super heroes","superheroe","superherois","superhero"),
+        "reincarnation" to listOf("Reencarnación","Reencarnação","Reincarnation","reincarnated","reencarnacao","reencarnacion","転生","환생"),
+        "music" to listOf("Música","Música","Music","musical"),
+        "mecha" to listOf("Mecha","Mecha","Mecha","mechas"),
+        "tragedy" to listOf("Tragedia","Tragédia","Tragedy","tragic","tragico"),
+        "magic" to listOf("Magia","Magia","Magic","magico","magical"),
+        "girls love" to listOf("Girls' Love","Girls' Love","Girls' Love","girls love","girl love","girl's love","girls-love","gl","g l","yuri","shoujo ai","shōjo ai","shojo ai","amor entre chicas","amor entre mujeres","amor entre garotas","amor entre meninas","百合"),
+        "boys love" to listOf("Boys' Love","Boys' Love","Boys' Love","boys love","boy love","boy's love","boys-love","bl","b l","yaoi","shounen ai","shōnen ai","shonen ai","amor entre chicos","amor entre hombres","amor entre garotos","amor entre meninos","ボーイズラブ"),
+        "shounen" to listOf("Shōnen","Shōnen","Shōnen","shonen","shounen","少年"),
+        "shoujo" to listOf("Shōjo","Shōjo","Shōjo","shojo","shoujo","少女"),
+        "seinen" to listOf("Seinen","Seinen","Seinen","青年"),
+        "josei" to listOf("Josei","Josei","Josei","女性"),
+        "harem" to listOf("Harén","Harém","Harem","harem"),
+        "reverse harem" to listOf("Harén inverso","Harém reverso","Reverse harem","harem inverso","harem reverso"),
+        "ecchi" to listOf("Ecchi","Ecchi","Ecchi","etchi"),
+        "adult" to listOf("Adulto","Adulto","Adult","adultos","adult only","18+","mayores de 18"),
+        "gore" to listOf("Gore","Gore","Gore","sangriento"),
+        "survival" to listOf("Supervivencia","Sobrevivência","Survival","sobrevivencia"),
+        "military" to listOf("Militar","Militar","Military","militares"),
+        "war" to listOf("Guerra","Guerra","War","guerras"),
+        "demons" to listOf("Demonios","Demônios","Demons","demon","demonio","demonios"),
+        "monsters" to listOf("Monstruos","Monstros","Monsters","monster","monstruo","monstro"),
+        "vampires" to listOf("Vampiros","Vampiros","Vampires","vampire","vampiro"),
+        "zombies" to listOf("Zombis","Zumbis","Zombies","zombie","zombi","zumbi"),
+        "animals" to listOf("Animales","Animais","Animals","animal"),
+        "cooking" to listOf("Cocina","Culinária","Cooking","culinaria","food","gastronomia"),
+        "games" to listOf("Juegos","Jogos","Games","gaming","video games","videojuegos","videogames"),
+        "virtual reality" to listOf("Realidad virtual","Realidade virtual","Virtual reality","vr"),
+        "time travel" to listOf("Viajes en el tiempo","Viagem no tempo","Time travel","viaje en el tiempo","viagens no tempo","time travelling","time traveling"),
+        "time loop" to listOf("Bucle temporal","Loop temporal","Time loop","loop de tiempo"),
+        "regression" to listOf("Regresión","Regressão","Regression","regresion","regressao"),
+        "revenge" to listOf("Venganza","Vingança","Revenge","vinganca"),
+        "detective" to listOf("Detectives","Detetives","Detective","detetive"),
+        "crime" to listOf("Crimen","Crime","Crime","crimenes","crimes"),
+        "police" to listOf("Policial","Policial","Police","policia"),
+        "medical" to listOf("Medicina","Medicina","Medical","medico","medicina"),
+        "workplace" to listOf("Vida laboral","Vida profissional","Workplace","office life","vida de oficina","ambiente de trabalho"),
+        "family" to listOf("Familia","Família","Family","familias"),
+        "friendship" to listOf("Amistad","Amizade","Friendship","amigos"),
+        "politics" to listOf("Política","Política","Politics","political"),
+        "philosophical" to listOf("Filosófico","Filosófico","Philosophical","filosofia"),
+        "post apocalypse" to listOf("Postapocalíptico","Pós-apocalíptico","Post-apocalyptic","post apocalyptic","postapocalyptic","pos apocaliptico"),
+        "apocalypse" to listOf("Apocalipsis","Apocalipse","Apocalypse","apocaliptico"),
+        "dystopia" to listOf("Distopía","Distopia","Dystopia","dystopian"),
+        "cyberpunk" to listOf("Cyberpunk","Cyberpunk","Cyberpunk"),
+        "steampunk" to listOf("Steampunk","Steampunk","Steampunk"),
+        "space" to listOf("Espacio","Espaço","Space","outer space","espacio exterior"),
+        "aliens" to listOf("Extraterrestres","Alienígenas","Aliens","alien","alienigenas"),
+        "cultivation" to listOf("Cultivación","Cultivo","Cultivation","cultivo"),
+        "murim" to listOf("Murim","Murim","Murim"),
+        "villainess" to listOf("Villanas","Vilãs","Villainess","villana","vilã","villainesses"),
+        "royalty" to listOf("Realeza","Realeza","Royalty","royal","reyes"),
+        "office romance" to listOf("Romance laboral","Romance de escritório","Office romance","romance de oficina"),
+        "one shot" to listOf("One-shot","One-shot","One-shot","oneshot","one shots"),
+        "full color" to listOf("A color","Colorido","Full color","color","full colour","a todo color"),
+        "long strip" to listOf("Formato vertical","Formato vertical","Long strip","longstrip","vertical strip"),
+        "4 koma" to listOf("4-koma","4-koma","4-koma","yonkoma","4koma","四コマ"),
+        "anthology" to listOf("Antología","Antologia","Anthology","antologias"),
+        "adaptation" to listOf("Adaptación","Adaptação","Adaptation","adaptacion","adaptacao"),
+        "doujinshi" to listOf("Dōjinshi","Dōjinshi","Dōjinshi","doujin","同人誌"),
+        "parody" to listOf("Parodia","Paródia","Parody","parodias"),
+        "gender bender" to listOf("Cambio de género","Troca de gênero","Gender bender","genderbend","gender bending"),
+        "crossdressing" to listOf("Travestismo","Crossdressing","Crossdressing","cross dressing"),
+        "lgbtq" to listOf("LGBTQ+","LGBTQ+","LGBTQ+","lgbt","lgbtq","lgbtqia","lgbtqia+"),
+        "web comic" to listOf("Cómic web","Quadrinho digital","Web comic","webcomic","web comics"),
+        "dark fantasy" to listOf("Fantasía oscura","Fantasia sombria","Dark fantasy","fantasia oscura"),
+        "high fantasy" to listOf("Alta fantasía","Alta fantasia","High fantasy"),
+        "urban fantasy" to listOf("Fantasía urbana","Fantasia urbana","Urban fantasy"),
+        "wuxia" to listOf("Wuxia","Wuxia","Wuxia","武侠"),
+        "super powers" to listOf("Superpoderes","Superpoderes","Super powers","superpowers","super power","poderes sobrenaturais")
+    )
+    // NFKC handles width variants. Apostrophes join words, other punctuation separates them.
+    // Do not use fuzzy similarity: distinct genres such as romance and office romance stay distinct.
+    private fun clean(raw:String):String {
+        val normalized=CatalogPolicy.searchKey(raw)
+            .replace(Regex("['’‘ʼ＇\u0060´]"),"")
+            .replace(Regex("[\\p{P}\\p{S}]+")," ")
+            .replace(Regex("\\s+")," ").trim()
+        // Remove old shelf suffixes only if a non-numeric label precedes them.
+        return normalized.replace(Regex("(?<=\\p{L})\\s+\\d+$"),"").trim()
     }
+    private val aliases=buildMap<String,String>{
+        families.forEach{(id,labels)->
+            put(clean(id),id)
+            labels.forEach{put(clean(it),id)}
+        }
+    }
+    private val excluded=setOf("manga","manhwa","manhua","webtoon","novel","novela","light novel","sin categoria","sem categoria","uncategorized","unknown")
     fun key(raw:String):String{
-        val normalized=CatalogPolicy.searchKey(clean(raw))
+        val normalized=clean(raw)
         return aliases[normalized]?:normalized
     }
-    fun label(id:String,language:String):String = families[id]?.get(when(language){"pt"->1;"en"->2;else->0})
-        ?: id.replaceFirstChar{it.titlecase()}
+    fun isGenre(id:String)=id.isNotBlank()&&id !in excluded
+    fun keys(tags:List<String>)=tags.map(::key).filter(::isGenre).distinct()
+    fun label(id:String,language:String):String=families[id]?.get(when(language){"pt"->1;"en"->2;else->0})
+        ?:id.replaceFirstChar{it.titlecase()}
+    fun searchAliases(raw:String):List<String>{
+        val id=key(raw)
+        return listOf(raw,id)+families[id].orEmpty()
+    }
     fun groups(works:List<Work>):Map<String,List<Work>> = works.flatMap{w->
-        w.genres.map(::key).filter{it.isNotBlank()&&it !in setOf("manga","manhwa","manhua","webtoon","novel","sin categoria")}.distinct().map{it to w}
+        keys(w.genres).map{it to w}
     }.groupBy({it.first},{it.second}).toSortedMap().mapValues{(_,v)->CatalogPolicy.unique(v)}
 }
