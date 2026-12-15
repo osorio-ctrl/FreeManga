@@ -22,19 +22,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.CachePolicy
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.lazy.rememberLazyListState
 
 /** Session-only reader for images explicitly selected through Android's document picker. */
 @Composable
-fun LocalComicReader(pages: List<Uri>, onClose: () -> Unit) {
+fun LocalComicReader(pages: List<Uri>, credit:String="", progressKey:String?=null, onClose: () -> Unit) {
     if(pages.isEmpty())return
     var vertical by remember { mutableStateOf(true) }
     var rtl by remember { mutableStateOf(false) }
-    val pager=rememberPagerState(pageCount={pages.size})
+    val context=LocalContext.current
+    val prefs=remember{context.getSharedPreferences("reading-progress",0)}
+    val initial=remember(progressKey,pages){(progressKey?.let{prefs.getInt(it,0)}?:0).coerceIn(0,pages.lastIndex)}
+    val pager=rememberPagerState(initialPage=initial,pageCount={pages.size})
+    val scroll=rememberLazyListState(initialFirstVisibleItemIndex=initial)
+    LaunchedEffect(vertical,pager.currentPage,scroll.firstVisibleItemIndex){
+        progressKey?.let{prefs.edit().putInt(it,if(vertical)scroll.firstVisibleItemIndex else pager.currentPage).apply()}
+    }
+    fun imageModel(uri:Uri):Any=if(uri.scheme=="https")ImageRequest.Builder(context).data(uri).diskCachePolicy(CachePolicy.DISABLED).build() else uri
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Column(Modifier.fillMaxSize().background(Color(0xFF171511)).systemBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(4.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick=onClose){Icon(Icons.Outlined.Close,"Cerrar",tint=Color.White)}
-                Spacer(Modifier.weight(1f))
+                if(credit.isNotBlank())Text(credit,color=Color.White,style=MaterialTheme.typography.labelSmall,modifier=Modifier.weight(1f),maxLines=2) else Spacer(Modifier.weight(1f))
                 IconButton(onClick={vertical=!vertical}){
                     Icon(if(vertical)Icons.Outlined.MenuBook else Icons.Outlined.ViewStream,
                         if(vertical)"Lectura por páginas" else "Lectura vertical",tint=Color.White)
@@ -45,10 +57,10 @@ fun LocalComicReader(pages: List<Uri>, onClose: () -> Unit) {
                 }
             }
             if(vertical){
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()){
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=scroll){
                     itemsIndexed(pages){i,uri->
                         var ratio by remember(uri){mutableFloatStateOf(.7f)}
-                        AsyncImage(model=uri,contentDescription="Página ${i+1}",
+                        AsyncImage(model=imageModel(uri),contentDescription="Página ${i+1}",
                             modifier=Modifier.fillMaxWidth().aspectRatio(ratio),
                             contentScale=ContentScale.Fit,
                             onSuccess={s->val d=s.result.drawable;if(d.intrinsicWidth>0&&d.intrinsicHeight>0)ratio=(d.intrinsicWidth.toFloat()/d.intrinsicHeight).coerceIn(.02f,10f)})
@@ -56,7 +68,7 @@ fun LocalComicReader(pages: List<Uri>, onClose: () -> Unit) {
                 }
             }else{
                 HorizontalPager(state=pager,reverseLayout=rtl,modifier=Modifier.weight(1f).fillMaxWidth()){i->
-                    AsyncImage(model=pages[i],contentDescription="Página ${i+1}",modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    AsyncImage(model=imageModel(pages[i]),contentDescription="Página ${i+1}",modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                 }
             }
         }

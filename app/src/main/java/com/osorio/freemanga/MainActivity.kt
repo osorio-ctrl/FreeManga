@@ -37,6 +37,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +141,15 @@ class MainActivity : ComponentActivity() {
     }
     val scope = rememberCoroutineScope()
     val updater = remember { AppUpdate(context.applicationContext) }
+    val updateCredential=remember{UpdateCredential(context.applicationContext)}
+    var updateSettings by remember{mutableStateOf(false)}
+    var updateToken by remember{mutableStateOf("")}
+    var tokenError by remember{mutableStateOf(false)}
+    var readingChapter by remember{mutableStateOf<ChapterLink?>(null)}
+    var readerResult by remember{mutableStateOf<ReaderResult?>(null)}
+    val chapterReader=remember{ChapterReader()}
+    fun readChapter(chapter:ChapterLink){readerResult=null;readingChapter=chapter}
+    LaunchedEffect(readingChapter){readingChapter?.let{readerResult=chapterReader.load(it)}}
     var readyUpdate by remember { mutableStateOf<java.io.File?>(null) }
     LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
     LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
@@ -170,7 +180,7 @@ class MainActivity : ComponentActivity() {
                     when(page) {
                         0 -> { Symbol(Icons.Outlined.Notifications,"Noticias") { tab=4 }; Symbol(Icons.Outlined.Search,"Buscar",search) { search=!search } }
                         1 -> { Symbol(Icons.Outlined.AddCircleOutline,"Añadir") { tab=0; search=true }; Symbol(Icons.Outlined.MoreHoriz,"Vista",shelf==1) { shelf=1-shelf } }
-                        2 -> Symbol(Icons.Outlined.Settings,"Ajustes") { dialog=if(readyUpdate!=null) "Actualización disponible" else "Ajustes" }
+                        2 -> Symbol(Icons.Outlined.Settings,"Ajustes") { if(readyUpdate!=null)dialog="Actualización disponible" else updateSettings=true }
                         3 -> { Symbol(Icons.Outlined.Search,"Buscar clubs") { dialog="Clubs de demostración" }; Symbol(Icons.Outlined.Add,"Crear club") { dialog="Clubs de demostración" } }
                         4 -> { Symbol(Icons.Outlined.Notifications,"Alertas") { dialog="Noticias de demostración" }; Symbol(Icons.Outlined.Search,"Buscar obras") { tab=0;search=true } }
                     }
@@ -269,7 +279,7 @@ class MainActivity : ComponentActivity() {
                         CozyArt(13,Modifier.fillMaxWidth().height(150.dp).clickable{dialog="Actualizaciones de tu biblioteca"})
                         if(recentChapters.isNotEmpty()) Panel {
                             recentChapters.forEach { (work,chapter) ->
-                                Row(Modifier.fillMaxWidth().clickable{open(chapter.url)}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                                Row(Modifier.fillMaxWidth().clickable{readChapter(chapter)}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
                                     Icon(Icons.Outlined.AutoStories,"Episodio registrado",tint=Green)
                                     Column(Modifier.weight(1f).padding(horizontal=8.dp)){
                                         Text(work.title,maxLines=1)
@@ -289,7 +299,30 @@ class MainActivity : ComponentActivity() {
         }
     }
     if(localPages.isNotEmpty()) LocalComicReader(localPages){localPages=emptyList()}
-    selectedWork?.let { work ->
+    readingChapter?.let{chapter->
+        val result=readerResult
+        val book=result?.chapter
+        if(book!=null)LocalComicReader(book.pages.map{Uri.parse(it)},book.credit,CatalogPolicy.chapterKey(chapter)){readingChapter=null}
+        else AlertDialog(onDismissRequest={readingChapter=null},title={Text(chapter.title.ifBlank{chapter.number.orEmpty()})},text={
+            if(result==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            else Text(result.reason.orEmpty())
+        },confirmButton={TextButton(onClick={readingChapter=null}){Text("Volver")}},dismissButton={
+            if(result!=null)TextButton(onClick={open(chapter.url)}){Text("Sitio original")}
+        })
+    }
+    if(updateSettings)AlertDialog(onDismissRequest={updateSettings=false;updateToken=""},title={Text("Actualizaciones privadas")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Configura una vez un token GitHub de acceso limitado a FreeManga, con Actions: lectura. La clave se guarda cifrada en este teléfono.")
+            OutlinedTextField(updateToken,{updateToken=it;tokenError=false},singleLine=true,visualTransformation=PasswordVisualTransformation(),label={Text("Token fine-grained")},isError=tokenError)
+            if(tokenError)Text("Token no válido",color=MaterialTheme.colorScheme.error)
+            if(updateCredential.get()!=null)Text("Credencial configurada")
+            TextButton(onClick={updateCredential.set("");updateToken="";updateSettings=false}){Text("Eliminar credencial")}
+        }
+    },confirmButton={TextButton(onClick={
+        if(updateToken.isNotBlank()&&!updateCredential.set(updateToken)){tokenError=true}
+        else{updateToken="";updateSettings=false;scope.launch{readyUpdate=updater.prepare();dialog=if(readyUpdate!=null)"Actualización disponible" else "Sin actualización disponible o no se pudo consultar"}}
+    }){Text("Guardar y comprobar")}},dismissButton={TextButton(onClick={updateSettings=false;updateToken=""}){Text("Cerrar")}})
+    if(readingChapter==null)selectedWork?.let { work ->
         AlertDialog(onDismissRequest={selectedWork=null},title={Text(work.title,maxLines=2)},text={
             Column(Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 val result=chapterResult
@@ -300,7 +333,7 @@ class MainActivity : ComponentActivity() {
                     CatalogPolicy.chapterGroups(result.chapters).forEach { variants ->
                         val chapter=variants.first()
                         var expanded by remember(chapter.id){mutableStateOf(false)}
-                        Row(Modifier.fillMaxWidth().clickable{if(variants.size==1)open(chapter.url) else expanded=!expanded}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().clickable{if(variants.size==1)readChapter(chapter) else expanded=!expanded}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                             Icon(Icons.Outlined.MenuBook,"Episodio",tint=Green)
                             Spacer(Modifier.width(8.dp))
                             Text(chapter.title.ifBlank{chapter.number.orEmpty()},modifier=Modifier.weight(1f))
@@ -309,7 +342,7 @@ class MainActivity : ComponentActivity() {
                         }
                         AnimatedVisibility(expanded) {
                             Column{variants.forEachIndexed { i,v ->
-                                TextButton(onClick={open(v.url)}){Text("Edición "+(i+1)+" · "+v.source)}
+                                TextButton(onClick={readChapter(v)}){Text("Edición "+(i+1)+" · "+v.source)}
                             }}
                         }
                     }

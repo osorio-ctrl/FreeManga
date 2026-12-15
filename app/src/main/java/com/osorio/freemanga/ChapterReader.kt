@@ -1,0 +1,63 @@
+package com.osorio.freemanga
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class ReadableChapter(val pages:List<String>,val credit:String)
+data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null)
+
+/** Use the provider's documented public reading API only. Never infer page URLs or access paid chapters. */
+class ChapterReader {
+    private val client=OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+    private fun json(url:String):JSONObject=client.newCall(Request.Builder().url(url)
+        .header("User-Agent","FreeManga/0.1 (Android public reader)").header("Accept","application/json").build()).execute().use{r->
+        if(!r.isSuccessful)throw IllegalStateException("HTTP "+r.code)
+        JSONObject(r.peekBody(2_000_000L).string())
+    }
+    suspend fun load(chapter:ChapterLink):ReaderResult=withContext(Dispatchers.IO){
+        if(chapter.source!="MangaDex"||Sources.match(chapter.url)?.name!="MangaDex")
+            return@withContext ReaderResult(reason="Esta fuente todavía no tiene un conector de lectura nativa autorizado.")
+        val id=chapter.id
+        if(!id.matches(Regex("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")))
+            return@withContext ReaderResult(reason="Identificador de capítulo inválido.")
+        try{
+            val metadata=json("https://api.mangadex.org/chapter/$id?includes%5B%5D=scanlation_group").getJSONObject("data")
+            val attrs=metadata.getJSONObject("attributes")
+            if(!attrs.isNull("externalUrl")&&attrs.optString("externalUrl").isNotBlank())
+                return@withContext ReaderResult(reason="El capítulo pertenece a un lector externo.")
+            if(attrs.optInt("pages",0)<=0)return@withContext ReaderResult(reason="No hay páginas disponibles.")
+            val relationships=metadata.optJSONArray("relationships")
+            val groups=mutableListOf<String>()
+            if(relationships!=null)for(i in 0 until relationships.length()){
+                val r=relationships.getJSONObject(i)
+                if(r.optString("type")=="scanlation_group"){
+                    val name=r.optJSONObject("attributes")?.optString("name").orEmpty()
+                    if(name.isNotBlank())groups.add(name) else groups.add("Grupo "+r.optString("id"))
+                }
+            }
+            val data=json("https://api.mangadex.org/at-home/server/$id?forcePort443=true")
+            val root=data.getString("baseUrl").toHttpUrlOrNull()?:error("Invalid server")
+            // Only first-party HTTPS delivery in this first version. Third-party nodes require
+            // separate network reporting and security review; do not replace or proxy blocked nodes.
+            require(root.isHttps&&root.port==443&&root.username.isEmpty()&&root.password.isEmpty()&&
+                (root.host=="mangadex.org"||root.host.endsWith(".mangadex.org"))){"Servidor de lectura no compatible"}
+            require(root.query==null&&root.fragment==null)
+            val payload=data.getJSONObject("chapter")
+            val hash=payload.getString("hash");require(hash.matches(Regex("[a-fA-F0-9]{16,128}")))
+            val list=payload.getJSONArray("data")
+            require(list.length() in 1..1000)
+            val pages=(0 until list.length()).map{i->
+                val name=list.getString(i);require(name.matches(Regex("[A-Za-z0-9_.-]{1,255}"))&&name!="."&&name!="..")
+                root.newBuilder().addPathSegment("data").addPathSegment(hash).addPathSegment(name).build().toString()
+            }
+            ReaderResult(ReadableChapter(pages,("MangaDex"+if(groups.isEmpty())"" else " · "+groups.joinToString(", "))))
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){ReaderResult(reason="El servidor no ofrece páginas compatibles o no está disponible. Puedes reintentar.")}
+    }
+}

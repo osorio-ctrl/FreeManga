@@ -27,3 +27,8 @@ El actualizador comprueba las versiones de GitHub Releases al abrir la app y per
 
 ## Build
 JDK 17, Android SDK 35, Gradle 8.9: `gradle :app:assembleDebug :app:testDebugUnitTest`. El workflow CI ejecuta pruebas, compila la versión release, verifica su firma permanente y conserva el APK y update.json como artefacto. Estado: prototipo, todavía sin validación en teléfono ni pruebas en vivo de todos los sitios.
+
+## Lector nativo y actualizaciones privadas
+Los capítulos de MangaDex usan su API pública de lectura (solo servidores HTTPS propios de MangaDex en esta primera versión), con créditos y sin acceder a episodios externos o restringidos. Los demás conectores conservan el índice de episodios y muestran que el lector nativo no está disponible; abrir la web es opcional. Las páginas se muestran en el lector vertical/paginado, con progreso guardado por capítulo. No se descargan capítulos protegidos.
+
+Para actualizar desde Actions sin publicar releases públicos: crea un token fine-grained de GitHub limitado a FreeManga con permiso Actions: Read-only (Metadata read automático). Introdúcelo una vez en Cuenta > Ajustes. Se cifra con Android Keystore; la app consulta compilaciones exitosas de main, descarga el ZIP mediante la API oficial, comprueba SHA-256, versión y certificado de firma y ofrece instalar. Android exige confirmar la instalación. La primera actualización desde una versión antigua se instala manualmente, ya que esa versión no conoce el canal autenticado. No enviar el token por chat ni añadirlo al repo.

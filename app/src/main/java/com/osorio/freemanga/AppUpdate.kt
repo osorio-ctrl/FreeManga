@@ -9,6 +9,8 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -17,6 +19,8 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 class AppUpdate(private val context: Context) {
+    private val credential=UpdateCredential(context)
+    private val lock=Mutex()
     private val client=OkHttpClient.Builder().callTimeout(120,TimeUnit.SECONDS).build()
     private val file=File(context.cacheDir,"updates/FreeManga.apk")
     private val pm=context.packageManager
@@ -31,10 +35,18 @@ class AppUpdate(private val context: Context) {
         return archive.packageName==context.packageName && version(archive)>version(current) && (expected==null||version(archive)==expected) && signers(current).isNotEmpty() && signers(current)==signers(archive)
     }
     private fun json(url:String):JSONObject=client.newCall(Request.Builder().url(url).header("Accept","application/json").build()).execute().use { r->check(r.isSuccessful);JSONObject(r.peekBody(1_000_000L).string()) }
-    suspend fun prepare():File?=withContext(Dispatchers.IO) {
+    suspend fun prepare():File?=lock.withLock { withContext(Dispatchers.IO) {
         try {
             if(valid(file))return@withContext file
             file.delete()
+            credential.get()?.let{token->
+                val artifact=ArtifactUpdater().fetch(token,version(installed()),file.parentFile!!)
+                if(artifact!=null){
+                    try{check(valid(artifact.file,artifact.version));check(artifact.file.renameTo(file));return@withContext file}
+                    finally{artifact.file.delete()}
+                }
+                return@withContext null
+            }
             val release=json("https://api.github.com/repos/osorio-ctrl/FreeManga/releases/latest")
             if(release.optBoolean("draft")||release.optBoolean("prerelease"))return@withContext null
             val assets=release.getJSONArray("assets")
@@ -61,7 +73,7 @@ class AppUpdate(private val context: Context) {
             } finally {tmp.delete()}
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){null}
-    }
+    } }
     fun install(apk:File):Boolean {
         if(!valid(apk))return false
         if(!pm.canRequestPackageInstalls()){
