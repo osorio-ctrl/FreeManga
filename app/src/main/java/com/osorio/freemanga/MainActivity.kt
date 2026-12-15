@@ -190,12 +190,14 @@ class MainActivity : ComponentActivity() {
     }
     LaunchedEffect(catalogRevision,language) { reloadLocalCatalog() }
     var searchingSources by remember { mutableStateOf(false) }
+    val recentSearches=remember{linkedMapOf<String,Long>()}
     LaunchedEffect(query, search) {
         if (!search || query.trim().length < 3) { searchingSources=false; return@LaunchedEffect }
         delay(800)
         val requested=query.trim()
-        // Normal searches never wait on a source. A miss gets a bounded, all-source fallback.
-        if (withContext(Dispatchers.Default) { homeIndex.find(requested).isNotEmpty() }) return@LaunchedEffect
+        // Keep immediate local results visible while supplementing them from sources.
+        val key=CatalogPolicy.searchKey(requested)
+        if(System.currentTimeMillis()-(recentSearches[key]?:0L)<15*60*1000L)return@LaunchedEffect
         searchingSources=true
         try {
             withContext(Dispatchers.IO) {
@@ -203,6 +205,8 @@ class MainActivity : ComponentActivity() {
                     wrapper.search(requested) { result -> if(result.works.isNotEmpty())store.save(result) }
                 }
             }
+            recentSearches[key]=System.currentTimeMillis()
+            if(recentSearches.size>64)recentSearches.remove(recentSearches.keys.first())
             reloadLocalCatalog()
         } finally { searchingSources=false }
     }

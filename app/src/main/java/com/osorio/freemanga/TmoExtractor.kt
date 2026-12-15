@@ -17,6 +17,7 @@ private val zonaUpload = Regex("/view_uploads/\\d+/?")
 internal class TmoExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
     private val lector = source.name == "LectorTMO"
     override suspend fun search(query: String) = searchPublishedCatalog(query)
+    override suspend fun metadata(work:Work)=publicWorkMetadata(client,source,work)
 
     override suspend fun catalog(cursor: String?): CatalogResult {
         val page = cursor?.toIntOrNull()?.takeIf { it > 0 } ?: 1
@@ -32,7 +33,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 rows to (page + 1).takeIf { page < meta.getInt("last_page") }
             } else {
                 val doc = Jsoup.parse(response.body, url)
-                val nextPage = doc.selectFirst("a[rel=next]")?.absUrl("href")?.toHttpUrlOrNull()
+                val nextPage = CatalogNavigation.next(doc,source,url)?.toHttpUrlOrNull()
                 val nextNumber = nextPage?.takeIf { Sources.match(it.toString()) == source && it.encodedPath == "/biblioteca" }
                     ?.queryParameter("page")?.toIntOrNull()?.takeIf { it > page }
                 zonaWorks(doc, source) to nextNumber
@@ -129,8 +130,8 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             val slug = row.string("slug").takeIf(slugPattern::matches) ?: return null
             val title = row.string("title").takeIf(String::isNotBlank) ?: return null
             val cover = row.string("cover").takeIf(PublishedImages::validUrl)
-            if (row.optInt("total_chapters") <= 0) return null
-            return Work(title, "${source.root}manga/$slug", source.name, cover, row.string("lang"), category = row.string("type"))
+            // Catalog discovery is independent of episode availability.
+            return Work(title, "${source.root}manga/$slug", source.name, cover, row.string("lang"), category = row.string("type"), genres = row.optJSONArray("genres")?.let { a -> (0 until a.length()).mapNotNull { i -> when(val v=a.opt(i)){ is String -> v; is JSONObject -> v.optString("name").ifBlank{v.optString("title")}; else -> null } }.filter{it.isNotBlank()} }.orEmpty())
         }
 
         private fun lectorRankings(doc: Document, source: Source): List<Work> {

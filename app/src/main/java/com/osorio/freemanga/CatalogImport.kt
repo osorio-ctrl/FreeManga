@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit
 
 internal class CatalogImport(context: Context, private val store: CatalogStore, private val wrapper: WrapperExtractor) {
     // Revisit pages skipped by the old reader-validation filter, without deleting saved works.
-    private val progress = context.getSharedPreferences("catalog-import-v2", Context.MODE_PRIVATE)
+    private val progress = context.getSharedPreferences("catalog-import-v3", Context.MODE_PRIVATE)
 
     data class Progress(val hasMore: Boolean, val succeeded: Boolean)
 
@@ -42,7 +42,7 @@ internal class CatalogImport(context: Context, private val store: CatalogStore, 
                 if (page.works.isNotEmpty()) onBatch()
             } else {
                 store.save(page)
-                progress.edit().putLong("retry:$name", now + TimeUnit.MINUTES.toMillis(15)).apply()
+                progress.edit().putLong("retry:$name", now + if(page.status==Status.BLOCKED) TimeUnit.HOURS.toMillis(6) else TimeUnit.MINUTES.toMillis(30)).apply()
             }
         }
         Progress(advanced, succeeded)

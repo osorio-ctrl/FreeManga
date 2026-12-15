@@ -72,10 +72,20 @@ fun main()=runBlocking{
                 var cursor=prior?.takeUnless{it.isNull("next")}?.optString("next")?.ifBlank{null}
                 val visited=mutableSetOf<String?>()
                 var fetched=false
-                for(pageNumber in 0 until 5){
-                    if(!visited.add(cursor))break
+                var outcome="page budget reached"
+                var pageCount=0
+                var enriched=0
+                var blocked=false
+                for(pageNumber in 0 until 12){
+                    if(!visited.add(cursor)){outcome="repeated cursor";break}
                     val page=adapter.catalog(cursor)
-                    if(page.status!=Status.OK&&page.status!=Status.EMPTY)break
+                    if(page.status!=Status.OK&&page.status!=Status.EMPTY){
+                        blocked=page.status==Status.BLOCKED
+                        outcome="${page.status}: ${page.reason.orEmpty()}"
+                        break
+                    }
+                    pageCount++
+                    println("${adapter.source.name}: page $pageCount records=${page.works.size} continuation=${page.next!=null} ${page.reason.orEmpty()}")
                     val candidate=LinkedHashMap(all)
                     for(w in page.works){
                         if(w.source!=adapter.source.name||Sources.match(w.url)!=adapter.source||
@@ -85,13 +95,34 @@ fun main()=runBlocking{
                     }
                     val next=page.next
                     if(candidate.size>30000||snapshot(adapter.source,next,candidate.values).size>LIMIT){
-                        println("${adapter.source.name}: snapshot size limit reached; cursor retained")
+                        outcome="snapshot size limit reached; cursor retained"
+                        println("${adapter.source.name}: $outcome")
                         break
                     }
                     all.clear();all.putAll(candidate);cursor=next;fetched=true
-                    if(cursor==null)break
-                    delay(900)
+                    if(cursor==null){outcome="end of discovered directory (not proof of complete site)";break}
+                    delay(1500)
                 }
+                if(!blocked&&pageCount>0&&adapter.source.name!="MangaDex"){
+                    val missing=all.values.filter{it.genres.isEmpty()}.sortedBy{it.url}
+                    val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
+                    val start=if(missing.isEmpty())0 else ((rotation*6)%missing.size).toInt()
+                    for(i in 0 until minOf(6,missing.size)){
+                        val work=missing[(start+i)%missing.size]
+                        delay(1800)
+                        val result=adapter.metadata(work)
+                        if(result.status==Status.BLOCKED){println("${adapter.source.name}: metadata restricted: ${result.reason}");break}
+                        val updated=result.works.firstOrNull()?:continue
+                        if(updated.genres.isNotEmpty()){
+                            val key=CatalogPolicy.canonical(work.url)
+                            val previous=all.getValue(key)
+                            all[key]=CatalogPolicy.mergeMetadata(previous,updated)
+                            if(snapshot(adapter.source,cursor,all.values).size>LIMIT){all[key]=previous;break}
+                            enriched++
+                        }
+                    }
+                }
+                println("${adapter.source.name}: pages=$pageCount total=${all.size} withGenres=${all.values.count{it.genres.isNotEmpty()}} enriched=$enriched status=$outcome")
                 if(fetched&&all.isNotEmpty()){
                     val bytes=snapshot(adapter.source,cursor,all.values)
                     write(http,url,token,bytes)
@@ -102,7 +133,7 @@ fun main()=runBlocking{
                     0
                 }
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){println("${adapter.source.name}: snapshot sync failed (${e.javaClass.simpleName})");0}
+            catch(e:Exception){println("${adapter.source.name}: snapshot sync failed (${e.javaClass.simpleName}): ${e.message.orEmpty().take(180)}");0}
         }}.awaitAll()}
         total+=results.sum()
     }

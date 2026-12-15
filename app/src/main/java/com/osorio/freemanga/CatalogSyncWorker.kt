@@ -72,11 +72,11 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
         private val network=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         fun schedule(context:Context){
             val manager=WorkManager.getInstance(context)
-            val periodic=PeriodicWorkRequestBuilder<CatalogSyncWorker>(6,TimeUnit.HOURS)
+            val periodic=PeriodicWorkRequestBuilder<CatalogSyncWorker>(2,TimeUnit.HOURS)
                 .setConstraints(network).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.MINUTES).build()
-            manager.enqueueUniquePeriodicWork("catalog-periodic",ExistingPeriodicWorkPolicy.KEEP,periodic)
+            manager.enqueueUniquePeriodicWork("catalog-periodic",ExistingPeriodicWorkPolicy.UPDATE,periodic)
             val last=context.getSharedPreferences("catalog-sync-local-first",0).getLong("lastAttempt",0)
-            if(System.currentTimeMillis()-last>=TimeUnit.HOURS.toMillis(6))refresh(context,false)
+            if(System.currentTimeMillis()-last>=TimeUnit.HOURS.toMillis(2))refresh(context,false)
         }
         fun refresh(context:Context,force:Boolean=true){
             val work=OneTimeWorkRequestBuilder<CatalogSyncWorker>().setConstraints(network)
