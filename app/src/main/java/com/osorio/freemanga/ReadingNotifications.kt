@@ -69,10 +69,12 @@ class ReadingNotifications(context: Context, params: WorkerParameters) : Corouti
         val open = Intent(context, MainActivity::class.java).putExtra("open_news", true)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending = PendingIntent.getActivity(context, 29, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val inbox = NotificationCompat.InboxStyle()
+        notices.take(6).forEach { inbox.addLine(it) }
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Novedades de tus obras")
             .setContentText(notices.first()).setContentIntent(pending).setAutoCancel(true)
-            .setStyle(NotificationCompat.InboxStyle().apply { notices.take(6).forEach { addLine(it) } }).build()
+            .setStyle(inbox).build()
         manager.notify(29, notification)
     }
 

@@ -39,16 +39,22 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
                 put("day", LocalDate.now().toString())
                 put("total", total)
             }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
-            if (work != null) db.insertWithOnConflict("works", null, ContentValues().apply {
-                put("id", workId)
-                put("payload", CatalogStore.encodeWork(work).toString())
-                put("seen", System.currentTimeMillis())
-            }, SQLiteDatabase.CONFLICT_REPLACE)
+            if (work != null) saveWork(db, work)
             db.setTransactionSuccessful()
             return inserted
         } finally {
             db.endTransaction()
         }
+    }
+
+    fun started(work: Work) = saveWork(writableDatabase, work)
+
+    private fun saveWork(db: SQLiteDatabase, work: Work) {
+        db.insertWithOnConflict("works", null, ContentValues().apply {
+            put("id", CatalogStore.workKey(work))
+            put("payload", CatalogStore.encodeWork(work).toString())
+            put("seen", System.currentTimeMillis())
+        }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun works(): List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC", null).use { rows ->

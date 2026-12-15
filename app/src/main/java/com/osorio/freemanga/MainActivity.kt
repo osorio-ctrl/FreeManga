@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
                 val bars = if (theme.dark) SystemBarStyle.dark(background) else SystemBarStyle.light(background, background)
                 enableEdgeToEdge(bars, bars)
             }
-            CompositionLocalProvider(LocalReaderTheme provides theme) {
+            CompositionLocalProvider(LocalReaderTheme provides theme, LocalThemeGradient provides gradient) {
                 MaterialTheme(colorScheme = theme.colorScheme()) {
                     FreeManga(newsIntent, onThemes = { showThemes = true })
                     if (showThemes) ThemesDialog(theme, gradient, onGradient = {
@@ -240,8 +240,11 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(Unit) { while(true){ readyUpdate=updater.prepare(); delay(15*60*1000L) } }
     LaunchedEffect(readyUpdate) { if (readyUpdate != null) dialog="Actualización disponible" }
     Scaffold(containerColor=Cream, bottomBar={
-        Row(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(topStart=24.dp,topEnd=24.dp)).navigationBarsPadding().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
-            tabs.forEachIndexed { i, icon -> Symbol(icon,names[i],tab==i) { tab=i; search=false } }
+        Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()) {
+            Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                tabs.forEachIndexed { i, icon -> Symbol(icon, names[i], tab == i) { tab = i; search = false } }
+            }
         }
     }) { insets ->
         AnimatedContent(targetState=tab,modifier=Modifier.padding(insets).fillMaxSize(),
@@ -348,6 +351,12 @@ class MainActivity : ComponentActivity() {
             },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
+            onReadStarted = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { readingLog.started(work) }
+                    readingRevision++
+                }
+            },
             onPageRead = { page, total ->
                 if (chapter != null) scope.launch {
                     val changed = withContext(Dispatchers.IO) { readingLog.record(work, CatalogPolicy.chapterKey(chapter), page, total) }

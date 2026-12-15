@@ -120,16 +120,26 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         }
         return out.sortedWith(compareBy<ChapterLink>{it.number?.toBigDecimalOrNull()}.thenBy{it.language.orEmpty()})
     }
-    fun recent(saved:List<Work>,limit:Int=25):List<Pair<Work,ChapterLink>>{
-        val byId=saved.associateBy(::workKey)
-        if(byId.isEmpty())return emptyList()
-        val out=mutableListOf<Pair<Work,ChapterLink>>()
-        readableDatabase.rawQuery("SELECT work_id,payload FROM episodes ORDER BY first_seen DESC",null).use{c->
-            while(c.moveToNext()&&out.size<limit){
-                val w=byId[c.getString(0)]?:continue
-                runCatching{decodeChapter(JSONObject(c.getString(1)))}.getOrNull()?.let{out.add(w to it)}
+    fun recent(saved: List<Work>, limit: Int = 25): List<Pair<Work, ChapterLink>> {
+        if (saved.isEmpty()) return emptyList()
+        val byId = saved.associateBy(::workKey)
+        val db = readableDatabase
+        return byId.keys.chunked(200).flatMap { keys ->
+            val parameters = keys.joinToString(",") { "?" }
+            db.rawQuery("SELECT work_id,payload,first_seen FROM episodes WHERE work_id IN ($parameters)", keys.toTypedArray()).use { rows ->
+                val latest = mutableMapOf<String, Pair<ChapterLink, Long>>()
+                while (rows.moveToNext()) {
+                    val id = rows.getString(0)
+                    val chapter = runCatching { decodeChapter(JSONObject(rows.getString(1))) }.getOrNull() ?: continue
+                    val previous = latest[id]
+                    val number = chapter.number?.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO
+                    val previousNumber = previous?.first?.number?.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO
+                    val seen = rows.getLong(2)
+                    if (previous == null || number > previousNumber || (number == previousNumber && seen > previous.second))
+                        latest[id] = chapter to seen
+                }
+                latest.map { (id, info) -> Triple(byId.getValue(id), info.first, info.second) }
             }
-        }
-        return out
+        }.sortedByDescending { it.third }.take(limit).map { it.first to it.second }
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -53,13 +54,14 @@ internal fun LocalComicReader(
     title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
     editions: List<ReaderEdition> = emptyList(), loading: Boolean = false, error: String? = null,
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {},
-    onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
+    onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val edgeHeight = with(LocalDensity.current) { 90.dp.toPx() }
     val openMenu = { scope.launch { drawer.open() }; Unit }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
@@ -101,12 +103,17 @@ internal fun LocalComicReader(
                         TextButton(onClick = onClose) { Text("Salir", color = Color.White) }
                     }
                     pages.isNotEmpty() -> key(progressKey, pages) {
-                        ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onPageRead)
+                        Box(Modifier.fillMaxSize().blur(if (drawer.isOpen) 12.dp else 0.dp)) {
+                            ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onReadStarted, onPageRead)
+                        }
                     }
                 }
-                Box(Modifier.align(Alignment.CenterStart).width(25.dp).height(192.dp)
+                Box(Modifier.align(Alignment.CenterStart).width(25.dp).fillMaxHeight()
                     .systemGestureExclusion { coordinates ->
-                        Rect(0f, 0f, coordinates.size.width.toFloat(), coordinates.size.height.toFloat())
+                        val center = coordinates.size.height / 2f
+                        val half = edgeHeight
+                        Rect(0f, (center - half).coerceAtLeast(0f), coordinates.size.width.toFloat(),
+                            (center + half).coerceAtMost(coordinates.size.height.toFloat()))
                     }
                     .pointerInput(drawer) {
                         var distance = 0f
@@ -123,7 +130,7 @@ internal fun LocalComicReader(
 }
 
 @Composable private fun ReaderPages(
-    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean, onPageRead: (Int, Int) -> Unit
+    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean, onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
@@ -132,6 +139,8 @@ internal fun LocalComicReader(
     val scroll = rememberLazyListState(initialFirstVisibleItemIndex = initial)
     val loaded = remember { mutableStateMapOf<Int, Float>() }
     val callback by rememberUpdatedState(onPageRead)
+    val startedCallback by rememberUpdatedState(onReadStarted)
+    var started by remember { mutableStateOf(false) }
     val vertical = mode == "vertical"
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
@@ -141,6 +150,19 @@ internal fun LocalComicReader(
         if (vertical) scroll.scrollToItem(saved) else pager.scrollToPage(saved)
         snapshotFlow { if (vertical) scroll.firstVisibleItemIndex else pager.settledPage }.collect { page ->
             progressKey?.let { prefs.edit().putInt(it, page).apply() }
+        }
+    }
+    LaunchedEffect(vertical, lifecycleState, qualify) {
+        if (!qualify || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED) || started) return@LaunchedEffect
+        snapshotFlow {
+            if (vertical) scroll.layoutInfo.visibleItemsInfo.any { it.index in loaded }
+            else pager.settledPage in loaded && !pager.isScrollInProgress
+        }.collectLatest { visible ->
+            if (visible && !started) {
+                delay(1200)
+                started = true
+                startedCallback()
+            }
         }
     }
     LaunchedEffect(vertical, lifecycleState, qualify) {

@@ -1,7 +1,6 @@
 package com.osorio.freemanga
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -39,7 +38,16 @@ internal val readerThemes = listOf(
     ReaderTheme("ocean", "Ocean Vinyl", listOf(Color(0xFF254F70), Color(0xFF397D9B), Color(0xFF65A7A5), Color(0xFFB7D1BC), Color(0xFFDAAB73)), Color(0xFFEAF1EB), Color(0xFFF7FBF7), Color(0xFF294854), Color(0xFF397D9B), false),
     ReaderTheme("mono", "Monochrome", listOf(Color(0xFF292929), Color(0xFF555555), Color(0xFF888888), Color(0xFFB6B6B6), Color(0xFFDDDDDD)), Color(0xFFF0EFEA), Color(0xFFFAFAF8), Color(0xFF252525), Color(0xFF555555), false),
 )
+internal val LocalThemeGradient = staticCompositionLocalOf { false }
 internal val LocalReaderTheme = staticCompositionLocalOf { readerThemes.first() }
+
+internal fun ReaderTheme.band(gradient: Boolean): Brush {
+    if (gradient) return Brush.horizontalGradient(colors)
+    val stops = colors.flatMapIndexed { index, color ->
+        listOf(index.toFloat() / colors.size to color, (index + 1f) / colors.size to color)
+    }.toTypedArray()
+    return Brush.horizontalGradient(*stops)
+}
 
 @Composable internal fun ThemesDialog(theme: ReaderTheme, gradient: Boolean, onGradient: (Boolean) -> Unit,
     onTheme: (ReaderTheme) -> Unit, onClose: () -> Unit) {
@@ -49,10 +57,7 @@ internal val LocalReaderTheme = staticCompositionLocalOf { readerThemes.first() 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth(), pageSpacing = 10.dp) { index ->
                 val candidate = readerThemes[index]
-                val stripeStops = candidate.colors.flatMapIndexed { i, color ->
-                    listOf(i / 5f to color, (i + 1) / 5f to color)
-                }.toTypedArray()
-                val brush = if (gradient) Brush.horizontalGradient(candidate.colors) else Brush.horizontalGradient(*stripeStops)
+                val brush = candidate.band(gradient)
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(candidate.paper)) {
                     Box(Modifier.fillMaxWidth().height(90.dp).background(brush))
                     Text(candidate.name, Modifier.padding(14.dp), color = candidate.ink)
