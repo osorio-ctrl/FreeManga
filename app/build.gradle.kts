@@ -29,7 +29,7 @@ android {
         applicationId = "com.osorio.freemanga"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        versionCode = System.getenv("FREEMANGA_VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = "0.1.0"
     }
     compileOptions {
