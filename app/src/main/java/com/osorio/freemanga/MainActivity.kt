@@ -15,9 +15,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -145,17 +144,25 @@ class MainActivity : ComponentActivity() {
             refreshingHome = false
         }
     }
+    var searchingSources by remember { mutableStateOf(false) }
     LaunchedEffect(query, search) {
-        if (!search || query.trim().length < 3) return@LaunchedEffect
+        if (!search || query.trim().length < 3) { searchingSources = false; return@LaunchedEffect }
         delay(600)
         val requested = query.trim()
-        val found = withContext(Dispatchers.IO) {
-            val adapter = wrapper.adapters.first { it is MangaDexExtractor }
-            val result = importer.accept(adapter, adapter.search(requested))
-            store.save(result)
-            result.works
-        }
-        if (found.isNotEmpty()) homeWorks = StarterCatalog.combine(homeWorks + found)
+        searchingSources = true
+        try {
+            wrapper.search(requested) { result ->
+                if (result.works.isNotEmpty()) {
+                    val found = withContext(Dispatchers.IO) {
+                        store.save(result)
+                        store.search(requested)
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        homeWorks = StarterCatalog.combine(found + homeWorks)
+                    }
+                }
+            }
+        } finally { searchingSources = false }
     }
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
@@ -210,8 +217,12 @@ class MainActivity : ComponentActivity() {
         } else if (readingChapter == null) {
             start(wrapper.firstChapters(work))
         }
-        val fresh = wrapper.chapters(work)
+        val inspection = wrapper.inspect(work)
+        val fresh = inspection.chapters
         val combined = withContext(Dispatchers.IO) {
+            Sources.match(work.url)?.let { source ->
+                store.save(CatalogResult(source, listOf(inspection.work), Status.OK))
+            }
             store.saveChapters(work, fresh)
             store.chapters(work)
         }
@@ -262,7 +273,11 @@ class MainActivity : ComponentActivity() {
     }) { insets ->
         AnimatedContent(targetState=tab,modifier=Modifier.padding(insets).fillMaxSize(),
             transitionSpec={ (fadeIn(tween(240))+slideInHorizontally(tween(300)){it/10}) togetherWith (fadeOut(tween(180))+slideOutHorizontally(tween(250)){-it/12}) },label="navigation") { page ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+            if (page == 0) {
+                HomeCatalog(homeWorks, search, query, refreshingHome || searchingSources,
+                    onToggleSearch = { search = !search }, onQuery = { query = it },
+                    onRefresh = { refresh++ }, isSaved = ::isSaved, onOpen = ::selectBook, onSave = ::toggleWork)
+            } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                 Spacer(Modifier.height(4.dp))
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Icon(tabs[page],names[page],tint=Ink,modifier=Modifier.size(27.dp))
@@ -273,22 +288,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 when(page) {
-                    0 -> {
-                        AnimatedVisibility(search, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                                shape = Round, placeholder = { Text("Buscar por obra, género o artista") })
-                        }
-                        Box(Modifier.fillMaxWidth().height(300.dp)){
-                            CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
-                            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=10.dp),horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.Bottom){
-                                homeWorks.filter { it.ranks.isNotEmpty() }.ifEmpty { homeWorks }.take(3).forEachIndexed{i,w->
-                                    WorkCover(w,Modifier.weight(1f).height(if(i==1)166.dp else 142.dp),isSaved(w),{selectBook(w)},{toggleWork(w)})
-                                }
-                            }
-                        }
-                        CatalogShelves(homeWorks, if (search) query else "", refreshingHome,
-                            onRefresh = { refresh++ }, isSaved = ::isSaved, onOpen = ::selectBook, onSave = ::toggleWork)
-                    }
                     1 -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(shelf == 0, { shelf = 0 }, label = { Text("Favoritos") })
@@ -459,92 +458,86 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
 }
 
-@Composable private fun CatalogShelves(
-    works: List<Work>, query: String, refreshing: Boolean, onRefresh: () -> Unit,
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun HomeCatalog(
+    works: List<Work>, search: Boolean, query: String, refreshing: Boolean,
+    onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit
 ) {
     var section by rememberSaveable { mutableIntStateOf(0) }
-    val matches = remember(works, query) { works.filter { CatalogPolicy.matches(it, query) } }
-    val shelves = remember(matches, section) {
-        when (section) {
-            1 -> groupedShelves(matches.map { it.category.ifBlank { "Sin categoría" } to it })
-            2 -> groupedShelves(matches.flatMap { work -> work.genres.map { it to work } })
-            3 -> groupedShelves(matches.flatMap { work -> work.artists.map { it to work } })
-            4 -> matches.flatMap { work -> work.ranks.map { (period, rank) -> Triple("${work.source} · $period", rank, work) } }
-                .groupBy { it.first }.mapValues { (_, ranked) -> ranked.sortedBy { it.second }.map { it.third } }
-            else -> mapOf("Todas las obras" to matches.sortedBy { CatalogPolicy.normalize(it.title) })
-        }
+    val requested = if (search) query else ""
+    val matches = remember(works, requested) { works.filter { CatalogPolicy.matches(it, requested) } }
+    val shelves = remember(matches, section, requested) {
+        val all = mapOf("Todas las obras" to matches.sortedBy { CatalogPolicy.normalize(it.title) })
+        val categories = groupedShelves(matches.map { it.category.ifBlank { "Sin categoría" } to it })
+        val genres = groupedShelves(matches.flatMap { work -> work.genres.map { it to work } })
+        val artists = groupedShelves(matches.flatMap { work -> work.artists.map { it to work } })
+        val popular = matches.flatMap { work -> work.ranks.map { (period, rank) -> Triple("${work.source} · $period", rank, work) } }
+            .groupBy { it.first }.mapValues { (_, ranked) -> ranked.sortedBy { it.second }.map { it.third } }
+        when {
+            requested.isNotBlank() -> all.map { "search" to it }
+            section == 1 -> categories.map { "category" to it }
+            section == 2 -> genres.map { "genre" to it }
+            section == 3 -> artists.map { "artist" to it }
+            section == 4 -> popular.map { "popular" to it }
+            else -> all.map { "all" to it } + categories.map { "category" to it } + genres.map { "genre" to it }
+        }.filter { it.second.value.isNotEmpty() }
     }
     val sections = listOf("Catálogo", "Categorías", "Géneros", "Artistas", "Populares")
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(sections.size) { index ->
-            val name = sections[index]
-            FilterChip(section == index, { section = index }, label = { Text(name) })
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item("header") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(tabs[0], names[0], tint = Ink, modifier = Modifier.size(27.dp))
+                Spacer(Modifier.weight(1f))
+                Symbol(Icons.Outlined.Search, "Buscar", search, onToggleSearch)
+            }
         }
-    }
-    if (shelves.isNotEmpty()) {
-        key(section, query) {
-            if (section == 1 || section == 2) {
-                // The enclosing Home column scrolls vertically through groups.
-                // Each group's works retain their independent horizontal scroll.
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    shelves.forEach { (label, books) ->
-                        key(label) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("$label · ${books.size}", modifier = Modifier.fillMaxWidth(),
-                                    style = MaterialTheme.typography.titleSmall)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                    items(books, key = CatalogStore::workKey) { book ->
-                                        WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
-                                    }
-                                }
-                            }
-                        }
+        item("search") {
+            AnimatedVisibility(search, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                OutlinedTextField(query, onQuery, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    shape = Round, placeholder = { Text("Buscar por obra, género o artista") })
+            }
+        }
+        if (requested.isBlank()) item("featured") {
+            Box(Modifier.fillMaxWidth().height(300.dp)) {
+                CozyArt(8, Modifier.fillMaxWidth().height(205.dp))
+                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Bottom) {
+                    works.filter { it.ranks.isNotEmpty() }.ifEmpty { works }.take(3).forEachIndexed { i, w ->
+                        WorkCover(w, Modifier.weight(1f).height(if (i == 1) 166.dp else 142.dp), isSaved(w), { onOpen(w) }, { onSave(w) })
                     }
                 }
-            } else {
-                ShelfPager(shelves, isSaved, onOpen, onSave)
             }
         }
-    } else {
-        Text(if (refreshing) "Buscando obras disponibles…" else "Sin obras disponibles en esta sección")
-    }
-    if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green)
-    else TextButton(onClick = onRefresh) { Text("Actualizar catálogo") }
-}
-
-@Composable private fun ShelfPager(
-    shelves: Map<String, List<Work>>, isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit
-) {
-    val names = shelves.keys.toList()
-    val state = rememberPagerState { names.size }
-    val scope = rememberCoroutineScope()
-    if (names.size > 1) {
-        val chips = androidx.compose.foundation.lazy.rememberLazyListState()
-        LaunchedEffect(state.currentPage) { chips.animateScrollToItem(state.currentPage) }
-        LazyRow(state = chips, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(names.size) { index ->
-                FilterChip(index == state.currentPage, { scope.launch { state.animateScrollToPage(index) } },
-                    label = { Text(names[index]) })
+        if (requested.isBlank()) item("filters") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                sections.forEachIndexed { index, label ->
+                    FilterChip(section == index, { section = index }, label = { Text(label) })
+                }
             }
         }
-    }
-    HorizontalPager(state = state, key = { names[it] }, pageSpacing = 12.dp, modifier = Modifier.fillMaxWidth()) { index ->
-        val label = names[index]
-        val books = shelves.getValue(label)
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("$label · ${books.size}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            if (index > 0) Symbol(Icons.Outlined.ChevronLeft, "Anterior") { scope.launch { state.animateScrollToPage(index - 1) } }
-            if (index + 1 < names.size) Symbol(Icons.Outlined.ChevronRight, "Siguiente") { scope.launch { state.animateScrollToPage(index + 1) } }
+        if (refreshing) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green) }
+        if (shelves.isEmpty()) item("empty") {
+            Text(if (refreshing) "Buscando obras disponibles…" else "Sin obras disponibles en esta sección")
         }
-    }
-    val label = names.getOrNull(state.currentPage) ?: return
-    key(label) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            items(shelves.getValue(label), key = CatalogStore::workKey) { book ->
-                WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
+        items(shelves, key = { (type, row) -> "$type:${row.key}" }) { (type, row) ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val prefix = if (section == 0 && requested.isBlank()) when (type) {
+                    "category" -> "Categoría · "
+                    "genre" -> "Género · "
+                    else -> ""
+                } else ""
+                Text("$prefix${row.key} · ${row.value.size}", modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    items(row.value, key = CatalogStore::workKey) { book ->
+                        WorkCover(book, Modifier.width(112.dp).height(156.dp), isSaved(book), { onOpen(book) }, { onSave(book) })
+                    }
+                }
             }
         }
+        if (!refreshing) item("refresh") { TextButton(onClick = onRefresh) { Text("Actualizar catálogo") } }
     }
 }
 

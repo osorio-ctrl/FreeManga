@@ -16,9 +16,7 @@ private val zonaUpload = Regex("/view_uploads/\\d+/?")
 
 internal class TmoExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
     private val lector = source.name == "LectorTMO"
-    override suspend fun search(query: String) = catalog(null).let {
-        it.copy(works = it.works.filter { work -> CatalogPolicy.matches(work, query) })
-    }
+    override suspend fun search(query: String) = searchPublishedCatalog(query)
 
     override suspend fun catalog(cursor: String?): CatalogResult {
         val page = cursor?.toIntOrNull()?.takeIf { it > 0 } ?: 1

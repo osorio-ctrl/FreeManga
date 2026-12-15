@@ -43,8 +43,12 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
                 put("source",result.source.name);put("status",result.status.name);put("checked",now);put("reason",result.reason)
             },SQLiteDatabase.CONFLICT_REPLACE)
             if(result.status==Status.OK&&!result.cached)result.works.filter{valid(it)&&it.source==result.source.name}.forEach{w->
+                val previous = db.rawQuery("SELECT payload FROM works WHERE id=?", arrayOf(workKey(w))).use { cursor ->
+                    if (cursor.moveToFirst()) runCatching { decodeWork(JSONObject(cursor.getString(0))) }.getOrNull() else null
+                }
+                val merged = previous?.let { CatalogPolicy.mergeMetadata(it, w) } ?: w
                 db.insertWithOnConflict("works",null,ContentValues().apply{
-                    put("id",workKey(w));put("source",w.source);put("payload",encodeWork(w).toString());put("seen",now)
+                    put("id",workKey(merged));put("source",merged.source);put("payload",encodeWork(merged).toString());put("seen",now)
                 },SQLiteDatabase.CONFLICT_REPLACE)
             }
             // Do not erase old metadata when a source fails, or when a page is incomplete.
@@ -108,7 +112,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         val out=mutableListOf<Work>()
         readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC",null).use{c->
             while(c.moveToNext()&&out.size<limit){
-                runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it) && it.verified && CatalogPolicy.matches(it,query)}?.let{out.add(it)}
+                runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it) && CatalogPolicy.matches(it,query)}?.let{out.add(it)}
             }
         }
         return out

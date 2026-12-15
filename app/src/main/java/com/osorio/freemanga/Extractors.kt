@@ -67,8 +67,29 @@ internal data class WorkInspection(val work: Work, val chapters: ChapterResult)
 object CatalogPolicy {
     fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
-    fun matches(work: Work, query: String): Boolean =
-        (listOf(work.title, work.category) + work.aliases + work.artists + work.genres).any { normalize(it).contains(normalize(query)) }
+    private fun searchKey(text: String): String = Normalizer.normalize(
+        Normalizer.normalize(normalize(text), Normalizer.Form.NFD)
+            .replace(Regex("(?<=\\p{IsLatin})\\p{M}+"), ""), Normalizer.Form.NFC)
+    fun matches(work: Work, query: String): Boolean {
+        val needle = searchKey(query)
+        return (listOf(work.title, work.category) + work.aliases + work.artists + work.genres)
+            .any { searchKey(it).contains(needle) }
+    }
+    // Never merge metadata across different publishers or source URLs.
+    fun mergeMetadata(previous: Work, incoming: Work): Work {
+        if (previous.source != incoming.source || canonical(previous.url) != canonical(incoming.url)) return incoming
+        val preferred = if (previous.verified && !incoming.verified) previous else incoming
+        val other = if (preferred === previous) incoming else previous
+        return preferred.copy(
+            cover = preferred.cover ?: other.cover,
+            language = preferred.language ?: other.language,
+            aliases = (preferred.aliases + other.aliases + other.title).filter { it.isNotBlank() && it != preferred.title }.distinct(),
+            category = preferred.category.ifBlank { other.category },
+            genres = (preferred.genres + other.genres).distinct(),
+            artists = (preferred.artists + other.artists).distinct(),
+            ranks = previous.ranks + incoming.ranks,
+            verified = previous.verified || incoming.verified)
+    }
     fun status(code: Int, body: String = "", challenge: Boolean = false): Status {
         if (challenge || code in listOf(401, 402, 403, 407, 429, 451)) return Status.BLOCKED
         if (body.contains("cf-chl-", true) || body.contains("<title>Just a moment", true) ||
@@ -130,10 +151,31 @@ internal interface CatalogExtractor {
     suspend fun chapters(work: Work): ChapterResult =
         ChapterResult(emptyList(), Status.EMPTY, false, "Chapter index not supported")
 }
-internal class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
-    override suspend fun search(query: String) = catalog(null).let {
-        it.copy(works = it.works.filter { work -> CatalogPolicy.matches(work, query) })
+/** Bounded discovery over catalog pages that a source itself publishes. */
+internal suspend fun CatalogExtractor.searchPublishedCatalog(query: String, pageBudget: Int = 3): CatalogResult {
+    val matches = mutableListOf<Work>()
+    val visited = mutableSetOf<String?>()
+    var cursor: String? = null
+    var status = Status.EMPTY
+    var reason: String? = null
+    repeat(if (query.isBlank()) 1 else pageBudget) {
+        if (!visited.add(cursor)) return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) status else Status.OK, reason)
+        val page = catalog(cursor)
+        if (page.status != Status.OK && page.status != Status.EMPTY) {
+            return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) page.status else Status.OK, page.reason)
+        }
+        status = page.status
+        matches += page.works.filter { CatalogPolicy.matches(it, query) }
+        cursor = page.next
+        if (cursor == null) return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) Status.EMPTY else Status.OK)
+        delay(650)
     }
+    reason = if (cursor != null) "Búsqueda parcial; el catálogo continúa importándose" else null
+    return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) Status.EMPTY else Status.OK, reason)
+}
+
+internal class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
+    override suspend fun search(query: String) = searchPublishedCatalog(query)
     override suspend fun catalog(cursor: String?): CatalogResult {
         val url = cursor?.takeIf { Sources.match(it) == source } ?: source.root
         val fetched = fetchPublic(client, url, "text/html")
@@ -178,7 +220,9 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val tags = doc.select("[rel=tag], .manga-genres a, .genres a, a[href*=/genre/]").eachText().distinct()
         val artists = doc.select("[itemprop=author], [itemprop=illustrator], .author-content a, .artist-content a").eachText().distinct()
         val type = doc.selectFirst("[itemprop=bookFormat], .book-type, .series-type")?.text().orEmpty()
-        val result = work.copy(title = title, cover = cover, genres = tags, artists = artists, category = type)
+        val result = work.copy(title = title, cover = cover, genres = tags.ifEmpty { work.genres },
+            artists = artists.ifEmpty { work.artists }, category = type.ifBlank { work.category },
+            aliases = (work.aliases + work.title).filter { it != title }.distinct())
         return WorkInspection(result, ChapterResult(rows.distinctBy(CatalogPolicy::chapterKey).sortedBy { it.number?.toBigDecimalOrNull() },
             if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead))
     }
@@ -197,7 +241,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                 if ((!paths.containsMatchIn(path) && !EpisodeIndex.isSeriesLink(url, source)) || path.contains("/chapter", true) ||
                     path.contains("/reader", true) || path.contains("/lector", true) || path.contains("/leer/", true)) return@mapNotNull null
                 val img = a.selectFirst("img")
-                val name = a.attr("title").ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
+                val name = a.selectFirst("h2, h3, h4, .title, .manga-title, .subj")?.text().orEmpty()
+                    .ifBlank { a.attr("title") }.ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
                 if (name.length !in 1..180) return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang)
@@ -297,7 +342,7 @@ class WrapperExtractor(cacheDirectory: File? = null) {
     private val lastGood = object : LinkedHashMap<String, List<Work>>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,List<Work>>?) = size > 64
     }
-    suspend fun search(query: String, onResult: (CatalogResult) -> Unit) = supervisorScope {
+    suspend fun search(query: String, onResult: suspend (CatalogResult) -> Unit) = supervisorScope {
         adapters.map { adapter -> async {
             limit.withPermit {
                 val result=try { adapter.search(query) } catch(e:CancellationException){throw e}
@@ -313,11 +358,12 @@ class WrapperExtractor(cacheDirectory: File? = null) {
             }
         } }.awaitAll()
     }
-    suspend fun chapters(work:Work): ChapterResult {
+    suspend fun chapters(work:Work): ChapterResult = inspect(work).chapters
+    internal suspend fun inspect(work:Work): WorkInspection {
         val adapter=adapters.firstOrNull{it.source.name==work.source && Sources.match(work.url)?.name==work.source}
             ?: Sources.match(work.url)?.takeIf { it.name == "TMO" && work.source == it.name }?.let { PublicHtmlExtractor(it, client) }
-            ?: return ChapterResult(emptyList(),Status.ERROR,false,"Invalid source")
-        return limit.withPermit { adapter.chapters(work) }
+            ?: return WorkInspection(work, ChapterResult(emptyList(),Status.ERROR,false,"Invalid source"))
+        return limit.withPermit { adapter.inspect(work) }
     }
     internal suspend fun firstChapters(work: Work): List<ChapterLink> {
         val source = Sources.match(work.url)?.takeIf { it.name == "WEBTOON" && it.name == work.source } ?: return emptyList()

@@ -19,6 +19,20 @@ class CatalogPolicyTest {
         assertTrue(CatalogPolicy.matches(w,"forest"))
         assertTrue(CatalogPolicy.matches(w,"ЛЕС"))
     }
+    @Test fun searchesWithoutChangingPublishedTitle() {
+        val title = "Cómo criar Villanos correctamente"
+        val work = Work(title, "https://example.com/manga/villanos", "test")
+        assertTrue(CatalogPolicy.matches(work, "como criar villanos correctamente"))
+        assertEquals(title, work.title)
+    }
+    @Test fun retainsVerifiedMetadataAndSourceTitle() {
+        val verified = Work("Título publicado", "https://example.com/manga/a", "test", genres=listOf("Fantasía"), verified=true)
+        val merged = CatalogPolicy.mergeMetadata(verified, verified.copy(title="Alias de catálogo", genres=emptyList(), verified=false))
+        assertEquals("Título publicado", merged.title)
+        assertEquals(listOf("Fantasía"), merged.genres)
+        assertTrue(merged.verified)
+        assertTrue(CatalogPolicy.matches(merged,"Alias de catálogo"))
+    }
     @Test fun noCrossSourceFalseMerges() {
         val a=Work("Forest","https://example.com/manga/a","test")
         assertEquals(1,CatalogPolicy.unique(listOf(a,a.copy(url=a.url+"?utm_source=x"))).size)
