@@ -73,12 +73,17 @@ object EpisodeIndex {
                     val bare=title.takeIf{chapterList&&it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
                     num(marked?:path?:rowNumber?:bare?:if(sameSeries)u.pathSegments.lastOrNull() else null)
                 }
-            }?:return@mapNotNull null
+            }
+            if (n == null && source.name != "MGeko") return@mapNotNull null
             val lang = a.attr("hreflang").takeIf(String::isNotBlank) ?:
                 (if (source.name == "MGeko") ReadingLanguages.code(u.pathSegments.getOrNull(1)) else null) ?: pageLang
             val volume=a.closest("[data-volume]")?.attr("data-volume")?.takeIf{it.isNotBlank()}
-            ChapterLink(CatalogPolicy.canonical(url),title.ifBlank{"Capítulo $n"},n,volume,lang,url,source.name,
-                publishedNumber = source.name != "WEBTOON" || displayedNumber != null)
+            val publishedTitle = if (source.name == "MGeko" && n == null) {
+                a.selectFirst(".chapter-number")?.ownText()?.trim()?.takeIf { it.isNotEmpty() && it != "-eng-li" }
+                    ?: u.encodedPath.substringAfterLast("-chapter-").trimEnd('/').removeSuffix("-eng-li").replace('-', ' ')
+            } else title
+            ChapterLink(CatalogPolicy.canonical(url), publishedTitle.ifBlank { "Capítulo " + n.orEmpty() }, n,
+                volume, lang, url, source.name, publishedNumber = n != null && (source.name != "WEBTOON" || displayedNumber != null))
         }.let(ChapterOrder::sorted)
     }
 }

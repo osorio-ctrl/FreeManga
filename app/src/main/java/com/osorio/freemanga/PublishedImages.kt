@@ -101,6 +101,9 @@ internal object PublishedImages {
     fun manifest(html: String, chapter: ChapterLink): Manifest {
         val doc = Jsoup.parse(html, chapter.url)
         if (chapter.source == "Shōnen Jump+") return jumpPages(doc)
+        if (chapter.source == "AnimeBbg" && doc.selectFirst("[data-template=abbg_catalog_reader_paywall]") != null) {
+            return Manifest(emptyList(), 0, chapter.expectedPages, "El capítulo tiene acceso restringido.", Status.BLOCKED)
+        }
         if (chapter.source == "Uchuujin Mangas") {
             uchuPages(doc.select("script:not([src])"), chapter.expectedPages)?.let { return it }
         }

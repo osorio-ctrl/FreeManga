@@ -19,8 +19,9 @@ class ReaderIndexRegressionTest {
         val url = source.root + "obras/quiero-matar-a-mi-esposa-en-la-mazmorra.5057/"
         val series = """<h1>Quiero matar a mi esposa en la mazmorra</h1>
             <a class="abbgLinks-a" href="https://manga-one.com/manga/28639/chapter/359935">Sitio oficial</a>
-            <a id="tab-capitulos"><span class="abbgTab-count">2</span></a>
-            <ol class="abbgChList">${row(31048, 2)}${row(31047, 1)}</ol>"""
+            <a id="tab-capitulos"><span class="abbgTab-count">3</span></a>
+            <ol class="abbgChList">${row(31048, 2)}${row(31047, 1)}
+            ${row(31049, 3).replace("abbgChRow-link\"", "abbgChRow-link\" data-abbg-unlock=\"/access\"")}</ol>"""
         val reader = (1..3).joinToString("") { number -> """
             <div class="abbgReader-page" data-page-num="$number">
                 <img class="abbgReader-img" src="https://russia-b.animebbg.net/pub/31048/p$number.webp">
@@ -65,10 +66,11 @@ class ReaderIndexRegressionTest {
             <span class="chapter-number">$label-eng-li<span>published date</span></span></a></li>"""
         val preview = """<a href="/manga/fixture/all-chapters/">All chapters</a>
             <ul class="chapter-list">${row("200-5", "200.5")}</ul>"""
-        val expanded = """<ul class="chapter-list">${row("200-5", "200.5")}${row("200", "200")}${row("1", "1")}</ul>"""
+        val expanded = """<ul class="chapter-list">${row("200-5", "200.5")}${row("200", "200")}${row("1", "1")}${row("side-story", "")}</ul>"""
         val http = client { request -> if (request.url.encodedPath.endsWith("/all-chapters/")) expanded else preview }
         val result = PublicHtmlExtractor(source, http).inspect(Work("Fixture", url, source.name))
-        assertEquals(listOf("1", "200", "200.5"), result.chapters.chapters.map(ChapterLink::number))
+        assertEquals(listOf("1", "200", "200.5", null), result.chapters.chapters.map(ChapterLink::number))
+        assertEquals("side story", result.chapters.chapters.last().title)
         assertTrue(result.chapters.complete)
     }
 

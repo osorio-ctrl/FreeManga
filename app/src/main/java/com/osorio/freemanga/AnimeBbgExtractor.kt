@@ -57,6 +57,7 @@ internal class AnimeBbgExtractor(override val source: Source, private val client
             ranks = work.ranks + audience(doc))
         val target = doc.selectFirst("#tab-capitulos .abbgTab-count")?.text()?.toIntOrNull()
         val rows = chapters(doc, path).toMutableList()
+        val locked = lockedRows(doc).toMutableSet()
         val paths = setOf(path, path.trimEnd('/') + "/capitulos", path.trimEnd('/') + "/capitulos/")
         fun nextChapterPage(page: Document, number: Int) = next(
             page.select(".abbgChPanel a[href*=page], a[rel=next], link[rel=next]"), number, paths)
@@ -70,17 +71,27 @@ internal class AnimeBbgExtractor(override val source: Source, private val client
             if (page.status != Status.OK) { error = page.reason; break }
             val html = Jsoup.parse(page.body, page.finalUrl ?: url)
             rows += chapters(html, path)
+            locked += lockedRows(html)
             more = nextChapterPage(html, number)
         }
         val unique = ChapterOrder.sorted(rows)
-        val complete = more == null && error == null && (target == null || unique.size == target)
-        return outcome(updated, unique, complete, reason = error ?: if (!complete) "Public index incomplete" else null)
+        val complete = more == null && error == null && (target == null || unique.size + locked.size == target)
+        val status = if (unique.isEmpty() && locked.isNotEmpty()) Status.BLOCKED else Status.OK
+        return outcome(updated, unique, complete, status, error ?: when {
+            status == Status.BLOCKED -> "La fuente restringe los capítulos de esta edición."
+            !complete -> "Public index incomplete"
+            else -> null
+        })
     }
+
+    private fun lockedRows(doc: Document) =
+        doc.select(".abbgChList .abbgChRow-link[data-abbg-unlock][href]").map { it.absUrl("href") }
 
     private fun chapters(doc: Document, series: String): List<ChapterLink> =
         doc.select(".abbgChList .abbgChRow-link[href]").mapNotNull { a ->
             val row = a.closest(".abbgChRow") ?: return@mapNotNull null
-            if (row.hasClass("is-locked") || row.hasClass("is-paid") || row.hasAttr("data-locked")) return@mapNotNull null
+            if (a.hasAttr("data-abbg-unlock") || row.hasClass("is-locked") ||
+                row.hasClass("is-paid") || row.hasAttr("data-locked")) return@mapNotNull null
             val url = a.absUrl("href").toHttpUrlOrNull() ?: return@mapNotNull null
             val path = url.encodedPath
             if (Sources.match(url.toString()) != source || !path.startsWith(series.trimEnd('/') + "/leer/") ||
