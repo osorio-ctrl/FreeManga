@@ -1,7 +1,7 @@
-name: Verify cached feed pagination
+name: Verify offline catalog startup and pagination
 on:
   push:
-    branches: [rebuild/feed-pagination]
+    branches: [rebuild/feed-cold-start]
 permissions:
   contents: read
 jobs:
@@ -77,11 +77,14 @@ jobs:
           script: |
             adb shell wm size 420x900
             adb install app/build/outputs/apk/debug/app-debug.apk
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            adb shell svc data disable
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
             sleep 12
             adb shell input tap 210 50
-            sleep 20
+            sleep 6
             python /tmp/feed-paginate.py
             adb shell pidof com.osorio.freemanga
             adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'

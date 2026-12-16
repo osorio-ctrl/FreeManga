@@ -290,6 +290,11 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
     val searchWrapper = remember(enabledContent) { WrapperExtractor(enabledContent = enabledContent) }
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
     var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
+    val bundledFeed by produceState(emptyList<Work>(), language) {
+        value = withContext(Dispatchers.IO) {
+            CatalogCloud(context.applicationContext, store).bundledFeed(language)
+        }
+    }
     var popularWorks by remember(language){mutableStateOf<List<Work>>(emptyList())}
     var liveRankings by remember(language){mutableStateOf<List<Work>>(emptyList())}
     var rankingLoading by remember(language){mutableStateOf(true)}
@@ -308,10 +313,11 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
     var expandedFeed by remember(language, enabledContent) { mutableIntStateOf(0) }
     val feedCatalog by produceState(
         FeedCatalog.Page(CatalogLocalIndex(StarterCatalog.works, language, true, enabledContent), false),
-        feedSeed, feedBatch.works, searchArchive, language, correctedMetadata, enabledContent, expandedFeed,
+        feedSeed, feedBatch.works, searchArchive, bundledFeed, language, correctedMetadata, enabledContent, expandedFeed,
     ) {
         value = withContext(Dispatchers.Default) {
-            FeedCatalog.build(applyCorrections(feedSeed + feedBatch.works), searchArchive, language, enabledContent, expandedFeed)
+            FeedCatalog.build(applyCorrections(feedSeed + feedBatch.works), searchArchive + bundledFeed,
+                language, enabledContent, expandedFeed)
                 .also { it.index.shelves }
         }
     }
