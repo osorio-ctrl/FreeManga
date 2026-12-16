@@ -207,7 +207,9 @@ class MainActivity : ComponentActivity() {
     val discoverySources=remember(language){Sources.preferred.filter{DiscoveryLanguage.sourceAllowed(it,language)}}
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
     var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
-    var popularWorks by remember{mutableStateOf<List<Work>>(emptyList())}
+    var popularWorks by remember(language){mutableStateOf<List<Work>>(emptyList())}
+    var liveRankings by remember(language){mutableStateOf<List<Work>>(emptyList())}
+    var rankingLoading by remember(language){mutableStateOf(true)}
     var correctedMetadata by remember{mutableStateOf<Map<String,Work>>(emptyMap())}
     fun applyCorrections(works:List<Work>)=works.map{w->correctedMetadata[CatalogPolicy.canonical(w.url)]?.let{CatalogPolicy.mergeMetadata(w,it)}?:w}
     var selectedWork by remember { mutableStateOf<Work?>(null) }
@@ -261,11 +263,27 @@ class MainActivity : ComponentActivity() {
         }
         searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
     }
-    LaunchedEffect(feedSeed,searchArchive,language){
-        // Use the same rotating window for the carousel, not the all-time archive top 20.
+    // Fetch actual rankings for the selected language, including MangaDex's
+    // followedCount endpoint, independently of the generic feed directory.
+    LaunchedEffect(language,catalogRevision){
+        rankingLoading=true
+        try{
+            val rows=discoveryWrapper.discoveryRankings()
+            if(rows.isNotEmpty()){
+                liveRankings=rows
+                withContext(Dispatchers.IO){
+                    rows.groupBy{it.source}.forEach{(name,works)->
+                        Sources.all.firstOrNull{it.name==name}?.let{store.save(CatalogResult(it,works,Status.OK))}
+                    }
+                }
+            }
+        }finally{rankingLoading=false}
+    }
+    var previousRankings by remember(language){mutableStateOf<List<Work>>(emptyList())}
+    LaunchedEffect(catalogRevision){previousRankings=popularWorks}
+    LaunchedEffect(feedSeed,feedBatch.works,searchArchive,liveRankings,language,previousRankings){
         popularWorks=withContext(Dispatchers.Default){
-            val current=DiscoveryRanking.combine(feedSeed).mapNotNull{DiscoveryLanguage.project(it,language)}.filter{DiscoveryRanking.popularity(it)!=null}
-            current.ifEmpty{DiscoveryRanking.combine(searchArchive).mapNotNull{DiscoveryLanguage.project(it,language)}.filter{DiscoveryRanking.popularity(it)!=null}}
+            DiscoveryRanking.featuredForLanguage(feedSeed+feedBatch.works,searchArchive+liveRankings,language,previousRankings,limit=80)
         }
     }
     fun moreFeed(){
@@ -538,7 +556,7 @@ class MainActivity : ComponentActivity() {
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
+                        personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),rankingLoading=rankingLoading,activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
                         onChapter={work,chapter->selectBook(work,chapter)})
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
@@ -793,7 +811,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
     personalized:PersonalizedCatalog=PersonalizedCatalog(emptyMap()),
     garden:GardenProgress=GardenProgress.from(0.0),
-    mixed:Boolean=false,popularWorks:List<Work> = emptyList(),activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
+    mixed:Boolean=false,popularWorks:List<Work> = emptyList(),rankingLoading:Boolean=false,activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
     onChapter:(Work,ChapterLink)->Unit = {_,_->}
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
@@ -892,7 +910,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
                     style=MaterialTheme.typography.labelSmall)}
             }else{
-                if(mixed)item("featured"){FeedFeatured(index,popularWorks,language,garden,isSaved,onOpen,onSave,gardenExtra,activePage&&gardenVisible)}
+                if(mixed)item("featured"){FeedFeatured(index,popularWorks,language,garden,isSaved,onOpen,onSave,gardenExtra,activePage&&gardenVisible,rankingLoading)}
                 if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
                     Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
@@ -944,14 +962,14 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 
 @Composable private fun FeedFeatured(index:CatalogLocalIndex,popularWorks:List<Work>,language:String,garden:GardenProgress,
     isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit,
-    extra:androidx.compose.ui.unit.Dp=0.dp,animateTree:Boolean=true){
+    extra:androidx.compose.ui.unit.Dp=0.dp,animateTree:Boolean=true,rankingLoading:Boolean=false){
     val works=index.works
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
                     value=withContext(Dispatchers.Default){
-                        val available=DiscoveryRanking.combine(popularWorks.ifEmpty{works.filter{DiscoveryRanking.popularity(it)!=null}})
-                            .sortedBy{DiscoveryRanking.popularity(it)?:Int.MAX_VALUE}.take(240)
-                        WorkIdentity(available,language).works.filter{DiscoveryRanking.popularity(it)!=null&&it.cover!=null}
-                            .sortedBy{DiscoveryRanking.popularity(it)?:Int.MAX_VALUE}.take(20)
+                        val available=popularWorks.ifEmpty{DiscoveryRanking.featuredForLanguage(works,emptyList(),language)}
+                            .mapNotNull{DiscoveryLanguage.project(it,language)}
+                        // Keep the rotating priority order; WorkCover already has a missing-cover fallback.
+                        WorkIdentity(available,language).works.filter{DiscoveryRanking.score(it)>0}.take(20)
                     }
                 }
                 Column{
@@ -961,8 +979,16 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                             PopularCoverFlow(ranked,isSaved,onOpen,onSave)
                         }
                     }
-                    Text(tr("Populares por fuente"),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium,color=Green)
-                    if(ranked.isEmpty())Text(tr("No hay rankings disponibles todavía."),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
+                    val title=when{
+                        ranked.isEmpty()||ranked.all{DiscoveryRanking.popularity(it)!=null}->"Populares por fuente"
+                        ranked.none{DiscoveryRanking.popularity(it)!=null}->"Publicaciones recientes"
+                        else->"Populares y recientes"
+                    }
+                    Text(tr(title),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium,color=Green)
+                    if(ranked.isEmpty()){
+                        if(rankingLoading)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=16.dp))
+                        else Text(tr("No hay rankings disponibles todavía."),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
+                    }
                 }
 
 }

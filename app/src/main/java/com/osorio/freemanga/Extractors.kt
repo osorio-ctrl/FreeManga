@@ -146,6 +146,21 @@ internal object DiscoveryRanking{
         }
         return map.values.toList()
     }
+    // Only genuine publisher rankings; never present an unranked title as popular.
+    // A language-filtered feed window may contain no popularity ranks at all.
+    fun featuredForLanguage(window:List<Work>,archive:List<Work>,language:String,
+        previous:List<Work> = emptyList(),limit:Int=20):List<Work>{
+        val pool=combine(window+archive).mapNotNull{DiscoveryLanguage.project(it,language)}
+        val preferred=window.map{CatalogPolicy.canonical(it.url)}.toHashSet()
+        val seen=previous.map{CatalogPolicy.canonical(it.url)}.toHashSet()
+        val ranked=pool.filter{score(it)>0}
+        val popular=ranked.filter{popularity(it)!=null}
+        val recent=ranked.filter{popularity(it)==null}
+        fun order(rows:List<Work>)=rows.sortedWith(compareBy<Work>{CatalogPolicy.canonical(it.url) in seen}
+            .thenByDescending{CatalogPolicy.canonical(it.url) in preferred}
+            .thenByDescending{score(it)})
+        return (order(popular)+order(recent)).take(limit)
+    }
     fun ordered(rows:List<Work>):List<Work>{
         val day=today()
         return rows.map{it to score(it,day)}.sortedByDescending{it.second}.map{it.first}
@@ -796,6 +811,18 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
             }
             catch(e:CancellationException){throw e}
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
+        }
+    }
+    internal suspend fun discoveryRankings():List<Work> = supervisorScope{
+        adapters.filter{discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage)}.map{adapter->async{
+            limit.withPermit{
+                try{
+                    val rows=adapter.featured().works
+                    rows.filter{PublishedTitle.valid(it.title)&&DiscoveryRanking.score(it)>0}
+                }catch(ex:CancellationException){throw ex}catch(_:Exception){emptyList<Work>()}
+            }
+        }}.awaitAll().flatten().let{rows->
+            if(discoveryLanguage==null)rows else rows.mapNotNull{DiscoveryLanguage.project(it,discoveryLanguage)}
         }
     }
     internal suspend fun publicRankings():List<Work> = supervisorScope{

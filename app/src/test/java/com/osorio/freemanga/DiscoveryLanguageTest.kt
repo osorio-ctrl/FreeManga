@@ -4,6 +4,15 @@ import org.junit.Test
 class DiscoveryLanguageTest {
     private val dex=Work("English title","https://mangadex.org/title/12345678-1234-1234-1234-123456789012","MangaDex",
         language="en",availableLanguages=listOf("en","pt-br","es"),localizedTitles=mapOf("en" to "English title","pt-br" to "Título brasileiro","es" to "Título español"))
+    @Test fun featuredFallsBackToRankedArchiveInSelectedLanguage(){
+        val recent=DiscoveryRanking.stamp(listOf(dex),"recent").single()
+        val spanish=DiscoveryRanking.stamp(listOf(Work("Spanish work","https://zonatmo.org/library/manga/12/title","ZonaTMO",language="es")),"popular").single()
+        val rows=DiscoveryRanking.featuredForLanguage(listOf(spanish),listOf(recent),"en")
+        assertEquals(listOf(recent.url),rows.map{it.url})
+        assertNull(DiscoveryRanking.popularity(rows.single()))
+        val popular=DiscoveryRanking.stamp(listOf(dex),"popular").single()
+        assertNotNull(DiscoveryRanking.popularity(DiscoveryRanking.featuredForLanguage(listOf(spanish),listOf(popular),"pt").single()))
+    }
     @Test fun existingWorkProjectsToAllPublishedTranslations(){
         assertEquals("Título brasileiro",DiscoveryLanguage.project(dex,"pt")?.title)
         assertEquals("English title",DiscoveryLanguage.project(dex,"en")?.title)
