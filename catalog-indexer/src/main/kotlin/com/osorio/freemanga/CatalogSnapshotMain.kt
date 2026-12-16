@@ -83,9 +83,50 @@ fun main()=runBlocking{
                         val batch=List(minOf(100,pool.size)){pool[(start+it)%pool.size]}
                         val refreshed=adapter.refreshKnown(batch)
                         refreshed.works.forEach{w->all[CatalogPolicy.canonical(w.url)]=w}
-                        println("MangaDex existing-title language backfill: "+refreshed.works.size+"/"+batch.size+" "+refreshed.status)
+                        val both=refreshed.works.count{DiscoveryLanguage.project(it,"en")!=null&&DiscoveryLanguage.project(it,"pt")!=null}
+                        println("MangaDex existing-title language backfill: "+refreshed.works.size+"/"+batch.size+" "+refreshed.status+" EN/PT overlap="+both)
                         delay(650)
                     }
+                    // Revisit pre-existing titles from all other active snapshots as well.
+                    // Small rotating batches use the publisher API, not guessed translated names.
+                    val known=mutableListOf<Work>()
+                    for(source in Sources.preferred.filter{it.name!="MangaDex"}){
+                        val existing=runCatching{read(http,"$ENDPOINT?source=${Sources.snapshotId(source)}")}.getOrNull()
+                            ?.optJSONArray("works")?:continue
+                        for(i in 0 until existing.length()){
+                            val oldWork=runCatching{decode(existing.getJSONObject(i))}.getOrNull()?:continue
+                            if(oldWork.source==source.name&&Sources.isCatalogWork(oldWork)&&CatalogPolicy.titleKey(oldWork.title).length>=9)known+=oldWork
+                        }
+                    }
+                    val pool=known.distinctBy{CatalogPolicy.titleKey(it.title)}.sortedBy{it.url}
+                    val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
+                    var checked=0;var matched=0;var both=0
+                    if(pool.isNotEmpty()){
+                        val start=Math.floorMod(rotation*12,pool.size.toLong()).toInt()
+                        scan@for(i in 0 until minOf(12,pool.size)){
+                            val oldWork=pool[(start+i)%pool.size];checked++
+                            val queries=(oldWork.aliases+oldWork.title).filter{CatalogPolicy.titleKey(it).length>=9}.distinct().take(2)
+                            for(query in queries){
+                                val result=adapter.search(query)
+                                if(result.status==Status.BLOCKED)break@scan
+                                val candidates=result.works.filter{DiscoveryLanguage.samePublishedTitle(oldWork,it)&&
+                                    it.availableLanguages.any{lang->DiscoveryLanguage.base(lang) in setOf("en","pt")}}
+                                if(candidates.isNotEmpty()){
+                                    matched++
+                                    if(candidates.any{DiscoveryLanguage.project(it,"en")!=null&&DiscoveryLanguage.project(it,"pt")!=null})both++
+                                    for(w in candidates){
+                                        val updated=w.copy(aliases=(w.aliases+oldWork.title+oldWork.aliases).distinct())
+                                        val key=CatalogPolicy.canonical(w.url)
+                                        all[key]=all[key]?.let{CatalogPolicy.mergeMetadata(it,updated)}?:updated
+                                    }
+                                    break
+                                }
+                                delay(650)
+                            }
+                            delay(650)
+                        }
+                    }
+                    println("Previously indexed cross-source titles checked=$checked matched EN/PT=$matched both=$both")
                 }
                 // Each run produces a new small window; retain the previous snapshot on failure.
                 var cursor=prior?.takeUnless{it.isNull("next")}?.optString("next")?.ifBlank{null}
