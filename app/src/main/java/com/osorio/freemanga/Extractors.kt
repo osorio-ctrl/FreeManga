@@ -776,7 +776,27 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
             val merged=CatalogPolicy.mergeMetadata(work,fresh)
             DiscoveryLanguage.project(merged,work.language.orEmpty())?:merged
         }?:work
-        return WorkInspection(updated,chapters(work))
+        val index=chapters(work)
+        // Some titles have a publisher series link but no chapter rows at all.
+        // Use only the actual official URL supplied by MangaDex, never guess it.
+        if(index.status==Status.EMPTY&&index.chapters.isEmpty()&&index.externalChapters.isEmpty()&&
+            (work.language==null||DiscoveryLanguage.base(work.language)=="en")){
+            val id=work.url.toHttpUrlOrNull()?.pathSegments?.getOrNull(1)
+                ?.takeIf{it.matches(Regex("[a-fA-F0-9-]{36}"))}
+            if(id!=null){
+                val response=fetchPublic(client,"https://api.mangadex.org/manga/$id","application/json")
+                if(response.status==Status.OK){
+                    val official=runCatching{JSONObject(response.body).getJSONObject("data")
+                        .getJSONObject("attributes").optJSONObject("links")?.optString("engtl")}.getOrNull()
+                    if(!official.isNullOrBlank()&&PublishedExternalReader.allowed(official)){
+                        return WorkInspection(updated,index.copy(
+                            reason="The official publisher lists the series on its own reader.",
+                            externalChapters=listOf(PublishedExternalChapter(updated.title,null,"en",official))))
+                    }
+                }
+            }
+        }
+        return WorkInspection(updated,index)
     }
     // Official public feed: metadata and source links only, no page images or bypass.
     override suspend fun chapters(work: Work): ChapterResult {
