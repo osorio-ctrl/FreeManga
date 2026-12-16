@@ -221,7 +221,7 @@ class MainActivity : ComponentActivity() {
     }
     val searchIndex by produceState(archiveIndex,archiveIndex,searchBatch.works,language,requested){
         value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
-            val local=archiveIndex.findTitles(requested).flatMap{archiveIndex.identity.editions(it)}
+            val local=archiveIndex.findDiscovery(requested).flatMap{archiveIndex.identity.editions(it)}
             CatalogLocalIndex(local+searchBatch.works,language)
         }
     }
@@ -238,9 +238,10 @@ class MainActivity : ComponentActivity() {
         searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
     }
     LaunchedEffect(feedSeed,searchArchive){
-        // Use the rankings already fetched by the central indexer; no additional site requests.
+        // Use the same rotating window for the carousel, not the all-time archive top 20.
         popularWorks=withContext(Dispatchers.Default){
-            DiscoveryRanking.combine(feedSeed+searchArchive).filter{DiscoveryRanking.popularity(it)!=null}
+            val current=DiscoveryRanking.combine(feedSeed).filter{DiscoveryRanking.popularity(it)!=null}
+            current.ifEmpty{DiscoveryRanking.combine(searchArchive).filter{DiscoveryRanking.popularity(it)!=null}}
         }
     }
     fun moreFeed(){
@@ -743,7 +744,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val works=index.works
     val requested=if(search)query else ""
     val matches by produceState(emptyList<Work>(),index,requested){
-        value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findTitles(requested)}
+        value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findDiscovery(requested)}
     }
     val shelves=if(!search&&personalized.shelves.isNotEmpty())personalized.shelves else index.shelves
     val allLabel=tr("Todas las obras")
@@ -869,7 +870,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val works=index.works
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
                     value=withContext(Dispatchers.Default){
-                        val available=DiscoveryRanking.combine(popularWorks+works.filter{DiscoveryRanking.popularity(it)!=null})
+                        val available=DiscoveryRanking.combine(popularWorks.ifEmpty{works.filter{DiscoveryRanking.popularity(it)!=null}})
                             .sortedBy{DiscoveryRanking.popularity(it)?:Int.MAX_VALUE}.take(240)
                         WorkIdentity(available,language).works.filter{DiscoveryRanking.popularity(it)!=null&&it.cover!=null}
                             .sortedBy{DiscoveryRanking.popularity(it)?:Int.MAX_VALUE}.take(20)

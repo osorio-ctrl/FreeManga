@@ -23,6 +23,14 @@ class DiscoveryRankingTest{
         assertNotEquals(first.map{it.url},second.map{it.url})
         assertTrue(first.take(48).all{DiscoveryRanking.popularity(it)!=null})
     }
+    @Test fun refreshAvoidsPreviousRankedWorksWhenEnoughAlternatives(){
+        val ranked=DiscoveryRanking.stamp((1..100).map(::work),"recent")
+        val first=DiscoveryRanking.window(ranked,emptyList(),1)
+        val second=DiscoveryRanking.window(ranked,emptyList(),2,previous=first)
+        assertTrue(first.isNotEmpty())
+        assertTrue(first.map{it.url}.intersect(second.map{it.url}.toSet()).isEmpty())
+        assertTrue(second.all{DiscoveryRanking.score(it)>0})
+    }
     @Test fun onlyExplicitPublisherSectionGetsRank(){
         val source=Sources.all.first{it.name=="Manga Oni"}
         val doc=Jsoup.parse("""<main><section><h2>Populares</h2><a href="/manga/work-1/"><h3>Work 1</h3></a><a href="/manga/work-2/"><h3>Work 2</h3></a></section><section><h2>Other</h2><a href="/manga/work-3/"><h3>Work 3</h3></a></section></main>""",source.root)

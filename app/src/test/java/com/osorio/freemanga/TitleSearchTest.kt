@@ -17,6 +17,15 @@ class TitleSearchTest{
         assertEquals(queen.url,index.findTitles("im the queen in this life").first().url)
         assertEquals(other.url,index.findTitles("the otherworldly").first().url)
     }
+    @Test fun discoveryRanksExactTitleBeforeArtistAndGenre(){
+        val exact=queen.copy(title="Fantasy",aliases=emptyList(),genres=emptyList())
+        val popular=other.copy(genres=listOf("Fantasy"),artists=listOf("Test Artist"))
+        val ranked=DiscoveryRanking.stamp(listOf(popular),"popular").single()
+        val index=CatalogLocalIndex(listOf(queen.copy(url=queen.url.replace("4886","9999")),ranked,exact))
+        assertEquals(exact.url,index.findDiscovery("fantasy").first().url)
+        assertEquals(ranked.url,index.findDiscovery("fantasy")[1].url)
+        assertEquals(ranked.url,index.findDiscovery("Test Artist").single().url)
+    }
     @Test fun parsesPublishedWebtoonDirectoryFixture(){
         val s=Sources.all.first{it.name=="WEBTOON"}
         val html="""<a href="/en/fantasy/im-the-queen-in-this-life/list?title_no=4886"><p class="subj">I’m the Queen in This Life</p><p class="genre">Fantasy</p></a>"""

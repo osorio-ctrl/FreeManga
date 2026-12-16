@@ -24,6 +24,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
         val wrapper=WrapperExtractor()
         val store=CatalogStore(applicationContext)
         try{
+            val previousFeed=store.feedWorks().groupBy{it.source}
             val cloud=CatalogCloud(applicationContext,store)
             cloud.seedBundled()
             val cloudSources=cloud.sync()
@@ -40,7 +41,8 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                     if(page.status==Status.OK||page.status==Status.EMPTY){
                         val featured=adapter.featured()
                         val cycle=System.currentTimeMillis()/TimeUnit.HOURS.toMillis(2)
-                        val window=DiscoveryRanking.window(featured.works,page.works,cycle)
+                        val window=DiscoveryRanking.window(featured.works,page.works,cycle,previous=previousFeed[name].orEmpty())
+                        store.save(CatalogResult(adapter.source,DiscoveryRanking.combine(featured.works+page.works),Status.OK))
                         if(store.replaceFeed(adapter.source,window))ok=true
                         cursors.edit().putString(name,page.next?.takeIf{it!=cursor}).apply()
                     }else if(page.status==Status.BLOCKED){
@@ -58,7 +60,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                 for(source in Sources.preferred){
                     val ranked=archive[source.name].orEmpty().filter{DiscoveryRanking.score(it)>0}
                     if(ranked.isEmpty())continue
-                    val next=DiscoveryRanking.window(ranked,current[source.name].orEmpty(),rotation)
+                    val next=DiscoveryRanking.window(ranked,current[source.name].orEmpty(),rotation,previous=previousFeed[source.name].orEmpty())
                     if(store.replaceFeed(source,next))ok=true
                 }
                 syncPrefs.edit().putLong("priority-window",rotation).apply()

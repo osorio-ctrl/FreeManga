@@ -29,6 +29,15 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
             .filter{it.second>0}.sortedWith(compareByDescending<Pair<Work,Int>>{it.second}
                 .thenByDescending{DiscoveryRanking.score(it.first)}).map{it.first}
     }
+    fun findDiscovery(query:String):List<Work>{
+        if(query.isBlank())return works
+        val q=CatalogPolicy.titleKey(query)
+        if(q.isBlank())return emptyList()
+        return works.mapIndexed{i,w->w to maxOf(CatalogPolicy.titleScoreKeys(titleKeys[i],q),
+            CatalogPolicy.discoverySearchScore(w,query))}
+            .filter{it.second>0}.sortedWith(compareByDescending<Pair<Work,Int>>{it.second}
+                .thenByDescending{DiscoveryRanking.score(it.first)}).map{it.first}
+    }
     fun find(query:String):List<Work>{
         val needle=CatalogPolicy.searchKey(query)
         if(needle.isBlank())return works

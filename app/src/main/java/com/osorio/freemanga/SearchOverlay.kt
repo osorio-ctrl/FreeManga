@@ -138,7 +138,7 @@ internal class SearchHistory(context:Context){
     DisposableEffect(Unit){onDispose{task?.cancel();pendingFile?.delete()}}
     val matches by produceState(emptyList<Work>(),index,query,visualMatches){
         value=withContext(Dispatchers.Default){
-            val text=if(query.isBlank())emptyList()else index.findTitles(query)
+            val text=if(query.isBlank())emptyList()else index.findDiscovery(query)
             CatalogPolicy.unique(text+visualMatches).take(240)
         }
     }

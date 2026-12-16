@@ -115,21 +115,31 @@ internal object DiscoveryRanking{
         val day=today()
         return rows.map{it to score(it,day)}.sortedByDescending{it.second}.map{it.first}
     }
-    // Keep some ranked candidates and some different directory entries on each refresh.
-    // The selection varies by cycle; this does not change the actual published rank.
-    fun window(featured:List<Work>,directory:List<Work>,cycle:Long,limit:Int=125):List<Work>{
-        val ranked=ordered(combine(featured)).filter{score(it)>0}
-        val quota=minOf(48,limit/2)
-        val selected=if(ranked.size<=quota)ranked else {
-            val anchor=ranked.take(quota/3)
-            val remaining=ranked.drop(anchor.size)
-            val start=Math.floorMod(cycle*(quota-anchor.size),remaining.size.toLong()).toInt()
-            anchor+List(quota-anchor.size){remaining[(start+it)%remaining.size]}
+    // Rotate genuine publisher-ranked candidates first; never pin the same anchors.
+    // Previous window is a preference, not a permanent blacklist when the pool is exhausted.
+    fun window(featured:List<Work>,directory:List<Work>,cycle:Long,limit:Int=125,
+        previous:List<Work> = emptyList()):List<Work>{
+        if(limit<=0)return emptyList()
+        val pool=ordered(combine(featured+directory))
+        val previousKeys=previous.map{CatalogPolicy.canonical(it.url)}.toHashSet()
+        val ranked=pool.filter{score(it)>0}
+        val unknown=pool.filter{score(it)==0.0}
+        fun rotate(rows:List<Work>,count:Int):List<Work>{
+            if(rows.isEmpty()||count<=0)return emptyList()
+            val start=Math.floorMod(cycle*count,rows.size.toLong()).toInt()
+            return List(rows.size){rows[(start+it)%rows.size]}
+                .sortedBy{CatalogPolicy.canonical(it.url) in previousKeys}.take(count)
         }
-        val rankedKeys=ranked.map{CatalogPolicy.canonical(it.url)}.toHashSet()
-        val other=directory.filter{CatalogPolicy.canonical(it.url) !in rankedKeys}
-        return ordered(combine(selected+other).take(limit))
-            .let{primary-> if(primary.size>=limit)primary else ordered(combine(primary+ranked)).take(limit)}
+        // Keep enough ranked candidates in reserve for subsequent refreshes.
+        val quota=if(ranked.size<=1)ranked.size else minOf(limit, maxOf(1,minOf(48,ranked.size/2)))
+        val selected=rotate(ranked,quota)
+        val keys=selected.map{CatalogPolicy.canonical(it.url)}.toHashSet()
+        val unseenRanked=ranked.filter{CatalogPolicy.canonical(it.url) !in keys &&
+            CatalogPolicy.canonical(it.url) !in previousKeys}
+        // On a refresh prefer additional unseen ranked works, then other published directory records.
+        val extra=if(previous.isEmpty())emptyList() else rotate(unseenRanked, (quota-selected.count{CatalogPolicy.canonical(it.url) !in previousKeys}).coerceAtLeast(0))
+        val primary=combine(selected+extra)
+        return ordered(combine(primary+rotate(unknown,limit-primary.size))).take(limit)
     }
     private val latestLabels=setOf("ultimas actualizaciones","ultimos capitulos","ultimos mangas","nuevos mangas","novedades","recientes","latest updates","latest releases","latest manga","recently updated","new releases","new originals")
     private val popularLabels=setOf("populares","mas populares","en tendencia","tendencias","popular","popular manga","most popular","trending","top manga","ranking")
@@ -204,6 +214,23 @@ object CatalogPolicy {
         }?:0
     }
     fun titleMatches(work:Work,query:String):Boolean = titleScore(work,query)>0
+    // Exact/alias, prefix and fuzzy title matches remain above metadata-only matches.
+    // Metadata matches are deliberately separate from titleMatches (used by title-only parsers).
+    internal fun discoverySearchScore(work:Work,query:String):Int {
+        val title=titleScore(work,query)
+        val q=titleKey(query)
+        if(q.isBlank())return title
+        val artist=work.artists.map(::titleKey)
+        val genres=(work.genres.flatMap(GenreTags::searchAliases)+work.genres+work.category).map(::titleKey)
+        val tag=GenreTags.key(query)
+        val meta=when{
+            artist.any{it==q} || genres.any{it==q} || tag in GenreTags.keys(work.genres)->350
+            q.length>=3 && (artist+genres).any{it.contains(q)}->300
+            else->0
+        }
+        return maxOf(title,meta)
+    }
+    internal fun discoveryMatches(work:Work,query:String)=discoverySearchScore(work,query)>0
     fun matches(work: Work, query: String): Boolean {
         val needle = searchKey(query)
         return (listOf(work.title, work.category) + work.aliases + work.artists + work.genres)
@@ -312,7 +339,7 @@ internal interface CatalogExtractor {
     suspend fun catalog(cursor: String?): CatalogResult = search("")
     // A source may implement native public search pagination. Otherwise follow its published catalog.
     suspend fun searchPage(query:String,cursor:String?):CatalogResult =
-        catalog(cursor).let{it.copy(works=it.works.filter{w->CatalogPolicy.titleMatches(w,query)})}
+        catalog(cursor).let{it.copy(works=it.works.filter{w->CatalogPolicy.discoveryMatches(w,query)})}
     suspend fun metadata(work:Work):CatalogResult=CatalogResult(source,emptyList(),Status.EMPTY,"No metadata adapter")
     suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
     suspend fun featured():CatalogResult=popular()
@@ -334,7 +361,7 @@ internal suspend fun CatalogExtractor.searchPublishedCatalog(query: String, page
             return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) page.status else Status.OK, page.reason)
         }
         status = page.status
-        matches += page.works.filter { CatalogPolicy.titleMatches(it, query) }
+        matches += page.works.filter { CatalogPolicy.discoveryMatches(it, query) }
         cursor = page.next
         if (cursor == null) return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) Status.EMPTY else Status.OK)
         delay(650)
@@ -427,7 +454,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                 parse(result.body,source,"",result.finalUrl?:url).also{webtoonDirectories[url]=now to it}
             }
             accessible++
-            matches+=rows.filter{CatalogPolicy.titleMatches(it,query)}
+            matches+=rows.filter{CatalogPolicy.discoveryMatches(it,query)}
             if(i!=selected.last())delay(650)
         }
         val next=(start+1).let{if(it==languages.size)it+1 else it}.takeIf{it<paths.size}
@@ -452,7 +479,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         if(fetched.status!=Status.OK)return CatalogResult(source,emptyList(),fetched.status,fetched.reason)
         val base=fetched.finalUrl?:url
         val doc=Jsoup.parse(fetched.body,base)
-        val works=parse(fetched.body,source,"",base)
+        val works=DiscoveryRanking.combine(parse(fetched.body,source,"",base)+
+            DiscoveryRanking.fromHtml(doc,source){parse(it,source,"",base)})
         val queue=mutableListOf<String>()
         CatalogNavigation.next(doc,source,base)?.let{queue.add(it)}
         if(source.name=="WEBTOON"&&url in entries){
@@ -554,7 +582,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct())
-                    .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.titleMatches(it, query) }
+                    .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.discoveryMatches(it, query) }
             })
         }
     }
@@ -563,7 +591,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
     override val source = Sources.all.first { it.name == "MangaDex" }
     override suspend fun search(query: String) = page(query, 0)
     override suspend fun searchPage(query:String,cursor:String?)=page(query,cursor?.toIntOrNull()?:0).let{
-        it.copy(works=it.works.filter{w->CatalogPolicy.titleMatches(w,query)})
+        it.copy(works=it.works.filter{w->CatalogPolicy.discoveryMatches(w,query)})
     }
     override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
     override suspend fun popular()=page("",0,"followedCount")

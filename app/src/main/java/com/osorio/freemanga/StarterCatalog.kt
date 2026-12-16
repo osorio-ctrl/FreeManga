@@ -20,6 +20,6 @@ internal object StarterCatalog {
         val byUrl=discovered.associateBy{CatalogPolicy.canonical(it.url)}
         val starters=works.map{w->byUrl[CatalogPolicy.canonical(w.url)]?.let{it.copy(cover=it.cover?:w.cover,aliases=(it.aliases+w.aliases).distinct())}?:w}
         val real=discovered.filter{it.cover!=null}
-        return CatalogPolicy.unique(starters+real+discovered)
+        return if(discovered.isEmpty()) starters else CatalogPolicy.unique(real+discovered)
     }
 }

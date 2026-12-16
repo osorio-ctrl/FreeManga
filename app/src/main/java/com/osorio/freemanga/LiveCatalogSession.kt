@@ -27,7 +27,7 @@ internal class LiveCatalogSession(
             cursor.visited.add(cursor.next)
             for(work in page.works){
                 if(work.source!=source.name||!Sources.isCatalogWork(work)||work.title.isBlank())continue
-                if(query!=null&&!CatalogPolicy.titleMatches(work,query))continue
+                if(query!=null&&!CatalogPolicy.discoveryMatches(work,query))continue
                 val key=CatalogPolicy.canonical(work.url)
                 val old=records[key]
                 if(old!=null)records[key]=CatalogPolicy.mergeMetadata(old,work)
