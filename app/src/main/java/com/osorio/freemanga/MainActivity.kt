@@ -43,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -460,13 +462,12 @@ class MainActivity : ComponentActivity() {
             delay(15 * 60 * 1000L)
         }
     }
+    val searchBackdrop=rememberGraphicsLayer()
+    val showSearchBar=tab==0&&pager.settledPage in 0..1
     val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
     Box(Modifier.fillMaxSize()){
     Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp).clearAndSetSemantics{} else Modifier),containerColor=Cream,bottomBar={
         Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()){
-            if(tab==0&&pager.settledPage in 0..1){
-                BottomSearchBar(onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
-            }
             Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
             Row(Modifier.fillMaxWidth().pointerInput(pager){
                 var distance=0f
@@ -486,7 +487,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }){insets->
-        Column(Modifier.padding(insets).fillMaxSize()){
+        Box(Modifier.padding(insets).fillMaxSize()){
+        Column(Modifier.fillMaxSize().then(if(showSearchBar)Modifier.drawWithContent{
+            searchBackdrop.record{this@drawWithContent.drawContent()}
+            drawLayer(searchBackdrop)
+        }else Modifier)){
             Crossfade(targetState=tab,animationSpec=tween(180),label="menu tabs"){group->
                 val labels=NavigationPages.labels[group]
                 val first=NavigationPages.starts[group]
@@ -545,6 +550,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+        if(showSearchBar)BottomSearchBar(backdrop=searchBackdrop,modifier=Modifier.align(Alignment.BottomCenter),
+            onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
         }
     }
     if(search||searchProgress>0f){
@@ -736,14 +744,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findTitles(requested)}
     }
     val shelves=if(!search&&personalized.shelves.isNotEmpty())personalized.shelves else index.shelves
-    val priority=if(!search)personalized.priorityCount else 0
-    val personalLabel=tr("Para ti")
-    val artistLabel=tr("Artista")
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
     val resultsLabel=tr("Resultados")
-    fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;"@personal"->personalLabel
-        else->personalized.artistLabels[key]?.let{"$artistLabel · $it"}?:GenreTags.label(key,language)}
+    fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
     val shelfScroll=rememberLazyListState()
     val gridScroll=rememberLazyGridState()
     val latestMore by rememberUpdatedState(onMore)
@@ -776,7 +780,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             }
             LazyVerticalGrid(columns=GridCells.Adaptive(108.dp),state=gridScroll,modifier=Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement=Arrangement.spacedBy(9.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
-                contentPadding=PaddingValues(top=8.dp,bottom=16.dp)){
+                contentPadding=PaddingValues(top=8.dp,bottom=84.dp)){
                 gridItems(shelves[selected].orEmpty(),key=CatalogStore::workKey){w->
                     WorkCover(w,Modifier.fillMaxWidth().aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})
                 }
@@ -786,7 +790,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             }
         }
     }else{
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=4.dp,bottom=16.dp),
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=4.dp,bottom=84.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
             item("search"){
                 AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
@@ -809,7 +813,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     style=MaterialTheme.typography.labelSmall)}
             }else{
                 if(mixed)item("featured"){FeedFeatured(index,popularWorks,language,garden,isSaved,onOpen,onSave)}
-                if(mixed&&chapters.isNotEmpty()&&priority==0)item("recent-chapters"){
+                if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
                     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
                         chapters.take(3).forEach{(work,chapter)->ChapterNewsCard(work,chapter){onChapter(work,chapter)}}
@@ -818,14 +822,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 // Alternate complete genre shelves with illustrated news cards.
                 val rows=shelves.entries.toList()
                 val headlines=if(mixed)articles.take(12) else emptyList()
-                val count=maxOf(rows.size,priority+headlines.size,if(mixed&&priority>0)priority+1 else 0)
+                val count=maxOf(rows.size,headlines.size)
                 for(i in 0 until count){
-                    if(mixed&&priority>0&&i==priority&&chapters.isNotEmpty())item("recent-chapters"){
-                        Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
-                            chapters.take(3).forEach{(work,chapter)->ChapterNewsCard(work,chapter){onChapter(work,chapter)}}
-                        }
-                    }
                     if(i<rows.size)item("shelf:"+rows[i].key){
                         val row=rows[i]
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -854,8 +852,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                         }
                     }
                     }
-                    if(i>=priority && i-priority<headlines.size)item("news:"+headlines[i-priority].url){
-                        val article=headlines[i-priority];NewsArticleCard(article){onArticle(article)}
+                    if(i<headlines.size)item("news:"+headlines[i].url){
+                        val article=headlines[i];NewsArticleCard(article){onArticle(article)}
                     }
                 }
             }
