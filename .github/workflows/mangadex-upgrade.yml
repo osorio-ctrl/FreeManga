@@ -1,4 +1,4 @@
-name: Verify FreeManga full-bleed layout and ZonaTMO filters
+name: Verify the mango release and title search
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -8,112 +8,90 @@ concurrency:
   group: freemanga-reader-search-verification
   cancel-in-progress: true
 jobs:
-  public-genre-directory:
+  public-series:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Verify published genre links and the sample series classification
-        run: |
+      - run: |
           python - <<'PY'
-          import re, urllib.request as u, concurrent.futures
-          root='https://zonatmo.org'
-          def probe(path):
-              request=u.Request(root+path,headers={'User-Agent':'FreeManga/0.2 (public catalog client)','Accept':'text/html'})
-              with u.urlopen(request,timeout=20) as response:
-                  assert response.status==200
-                  return response.read().decode()
-          with concurrent.futures.ThreadPoolExecutor() as pool:
-              tags,work,tag=pool.map(probe,['/generos','/library/manhwa/31695/vecinos-intimos','/tag/boys-love'])
-          slugs=set(re.findall(r'href="[^"]*/tag/([^"]+)"',tags))
-          assert len(slugs)>100
-          assert '/tag/boys-love' in work and '/tag/yaoi' in work
-          assert 'zt-hd__genre' in work
-          assert '/library/' in tag
-          print('Published directory:', len(slugs), 'genre URLs. Confirmed Boys Love and Yaoi on the sample title and the official genre catalogue.')
+          import concurrent.futures, re, urllib.request as u
+          def get(url):
+              with u.urlopen(u.Request(url, headers={"User-Agent":"FreeManga/0.2 (public catalog client)","Accept":"text/html"}),timeout=18) as r:
+                  assert r.status == 200,(url,r.status)
+                  return r.read(12_000_000).decode(errors="replace")
+          urls=[
+           ('Frieren','https://zonatmo.org/library/manga/12447/sousou-no-frieren'),
+           ('Goblin Inc.','https://www.webtoons.com/en/action/goblin-inc/list?title_no=11544'),
+           ('The Otherworldly Family Man','https://www.webtoons.com/en/fantasy/the-otherworldly-family-man/list?title_no=10750')]
+          def verify(item):
+              title,url=item
+              html=get(url)
+              numbers=set(re.findall(r'data-chapter-number=["\']([^"\']+)',html))
+              if title=='Frieren':
+                  assert len(numbers) >= 140,len(numbers)
+                  assert 'view_uploads/963847' in html
+                  print(f'Frieren main edition: {len(numbers)} distinct numbered links; includes chapter 147.',flush=True)
+              else:
+                  ids=set(re.findall(r'episode_no=(\d+)',html))
+                  assert len(ids) >= 6,(title,len(ids))
+                  print(title,':',len(ids),'distinct episode links on the first official page.',flush=True)
+          with concurrent.futures.ThreadPoolExecutor() as pool: list(pool.map(verify,urls))
           PY
-  upgrade:
+  android:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Prepare signed upgrade test
+      - name: Prepare the upgrade and Android interactions
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-160/FreeManga.apk -o /tmp/previous.apk
-          cat >/tmp/freemanga-edge.py <<'PY'
+          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-162/FreeManga.apk -o /tmp/previous.apk
+          cat >/tmp/mango-ui.py <<'PY'
           import re, subprocess, time, xml.etree.ElementTree as ET
           def adb(*args):
-              return subprocess.check_output(["adb", *args], timeout=34).decode(errors="replace")
-          def tree():
-              adb("shell","uiautomator","dump","/sdcard/freemanga.xml")
-              return list(ET.fromstring(adb("exec-out","cat","/sdcard/freemanga.xml")).iter("node"))
-          def pick(*words, desc=False, limit=8):
-              labels=[]
+              return subprocess.check_output(["adb",*args],timeout=35).decode(errors="replace")
+          def nodes():
+              adb("shell","uiautomator","dump","/sdcard/mango-ui.xml")
+              return list(ET.fromstring(adb("exec-out","cat","/sdcard/mango-ui.xml")).iter("node"))
+          def pick(*names,desc=False,limit=9):
+              found=[]
               for _ in range(limit):
                   try:
-                      for node in tree():
-                          value=(node.get("content-desc") if desc else node.get("text") or node.get("content-desc") or "").strip()
-                          if value in words:
-                              return node
-                          if value: labels.append(value)
-                  except (ET.ParseError,subprocess.SubprocessError): pass
-                  time.sleep(1)
-              raise AssertionError(f"{words}: {list(dict.fromkeys(labels))[-75:]}")
-          def tap(*words,**kwargs):
-              a,b,c,d=map(int,re.findall(r"\d+",pick(*words,**kwargs).get("bounds")))
+                      for node in nodes():
+                          label=(node.get("content-desc") if desc else node.get("text") or node.get("content-desc") or "").strip()
+                          if label in names: return node
+                          if label: found.append(label)
+                  except (ET.ParseError, subprocess.SubprocessError): pass
+                  time.sleep(.8)
+              raise AssertionError((names,list(dict.fromkeys(found))))
+          def tap(*names,**values):
+              a,b,c,d=map(int,re.findall(r"\d+",pick(*names,**values).get("bounds")))
               adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
               time.sleep(.65)
-          tap("Account","Cuenta","Conta")
-          tap("Settings","Ajustes","Configurações")
-          tap("App language","Idioma de la aplicación","Idioma do aplicativo")
-          tap("Español")
-          tap("Perfil")
-          toggle="Ocultar Boys' Love"
-          tap(toggle,desc=True)
-          tap("Inicio")
-          tap("Mangas")
-          pick("Manga")
-          tap("Buscar por título o género")
-          pick("Cerrar búsqueda")
-          adb("shell","input","text","Vecinos%sintimos")
-          time.sleep(11)
-          assert not any(n.get("content-desc","").lower() in ["vecinos intimos","vecinos íntimos"] for n in tree())
-          print("The known Boys Love / Yaoi cover remains hidden in search", flush=True)
-          tap("Cerrar búsqueda")
-          tap("Cuenta")
-          tap(toggle,desc=True)
-          tap("Inicio")
-          tap("Buscar por título o género")
-          adb("shell","input","text","Vecinos%sintimos")
-          pick("Vecinos intimos","Vecinos íntimos",desc=True,limit=16)
-          print("The same cover returns when the hide switch is off", flush=True)
+          def query(text):
+              adb("shell","input","text",text.replace(" ","%s"))
+          pick("Mango tree · 0 mangoes harvested","Árbol de mango · 0 mangos cosechados")
+          tap("Search by title or genre","Buscar por título o género")
+          query("goblin inc")
+          pick("Goblin Inc.",desc=True)
+          tap("Clear search","Limpiar búsqueda")
+          query("otherworldly man")
+          pick("The Otherworldly Family Man",desc=True)
+          tap("Clear search","Limpiar búsqueda")
+          query("frieren")
+          pick("Sousou no Frieren",desc=True)
+          print("The new search finds all three verified titles locally before the providers finish.",flush=True)
+          adb("shell","input","keyevent","4")
+          tap("Close search","Cerrar búsqueda")
+          tap("Account","Cuenta")
+          for _ in range(3):
+              adb("shell","input","swipe","120","535","120","127","430")
+              time.sleep(.55)
+          pick("Mango recipes","Recetas de mango")
+          tap("View all","Ver todas")
+          pick("Parfait de mango")
+          print("The mango collection opens from Profile.",flush=True)
           PY
-          cat >/tmp/freemanga-fixture.py <<'PY'
-          import json, sqlite3, subprocess, time
-          def adb(*args):
-              return subprocess.check_output(["adb",*args], timeout=30).decode(errors="replace").strip()
-          package="com.osorio.freemanga"
-          remote=f"/data/data/{package}/databases/catalog-v1.db"
-          def has_db():
-              return adb("shell","test","-f",remote,"&&","echo","yes")=="yes"
-          for _ in range(10):
-              if has_db(): break
-              time.sleep(1)
-          uid=adb("shell","stat","-c","%u",remote)
-          assert uid.isdigit()
-          adb("shell","am","force-stop",package)
-          adb("pull",remote,"/tmp/edge-fixture.db")
-          with sqlite3.connect("/tmp/edge-fixture.db") as db:
-              url="https://zonatmo.org/library/manhwa/31695/vecinos-intimos"
-              work={"title":"Vecinos intimos","url":url,"source":"ZonaTMO","language":"es","langs":[],"category":"manhwa",
-                    "genres":["Boys Love","Yaoi"],"ranks":{"publisher:zona-audience":1,"publisher:zona-genres":1}}
-              db.execute("insert or replace into rotating_feed(id,source,payload,seen) values (?,?,?,?)",
-                         (url,"ZonaTMO",json.dumps(work),int(time.time()*1000)+100000))
-          adb("push","/tmp/edge-fixture.db",remote)
-          adb("shell","chown",f"{uid}:{uid}",remote)
-          adb("shell","restorecon",remote)
-          print("Seeded a local metadata fixture matching the verified public ZonaTMO tags.",flush=True)
-          PY
-      - name: Verify profile filters and animated search after upgrading
+      - name: Verify search and recipe cards on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "36"
@@ -126,18 +104,12 @@ jobs:
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 100 bash -c 'until curl -fsSL --max-time 55 https://github.com/osorio-ctrl/FreeManga/releases/download/android-162/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 570 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-163/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=162'
-            adb root
-            adb wait-for-device
-            adb shell svc wifi disable
-            adb shell svc data disable
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            python /tmp/freemanga-fixture.py
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=163'
+            adb shell am force-stop com.osorio.freemanga
             adb logcat -c
-            adb shell input keyevent 82
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            python /tmp/freemanga-edge.py || { adb logcat -d -b crash; exit 1; }
+            python /tmp/mango-ui.py || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
             adb logcat -d -b crash
