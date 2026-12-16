@@ -15,6 +15,7 @@ internal data class ReadingStats(
     val pages: Int = 0,
     val completed: Int = 0,
     val uniquePages: Int = 0,
+    val lastRead: Map<String, Long> = emptyMap(),
 ) {
     val longestStreak: Int by lazy {
         var longest = 0
@@ -29,15 +30,48 @@ internal data class ReadingStats(
     }
 }
 
-internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicationContext, "reading.db", null, 1) {
+internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicationContext, "reading.db", null, 2) {
+    private val preferences = context.applicationContext.getSharedPreferences("history-retention", 0)
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE works (id TEXT PRIMARY KEY, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE works (id TEXT PRIMARY KEY, payload TEXT NOT NULL, seen INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE pages (chapter TEXT NOT NULL, work TEXT NOT NULL, page INTEGER NOT NULL, day TEXT NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(chapter,page,day))")
         db.execSQL("CREATE INDEX reading_work ON pages(work)")
         db.execSQL("CREATE INDEX reading_day ON pages(day)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE works ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+    }
+
+    fun retentionStarted(now: Long = System.currentTimeMillis()): Long = synchronized(retentionLock) {
+        preferences.getLong("started", 0L).takeIf { it > 0 } ?: now.also {
+            preferences.edit().putLong("started", it).apply()
+        }
+    }
+
+    fun archiveExpired(favorites: List<Work>, now: Long = System.currentTimeMillis()): Boolean {
+        val started = retentionStarted(now)
+        val cutoff = now - HistoryRetention.duration
+        if (cutoff < started) return false
+        val db = writableDatabase
+        val candidates = historyRows(" AND seen<=?", arrayOf(cutoff.toString()))
+            .filterNot { HistoryRetention.isProtected(it.work, favorites) }
+        var changed = false
+        db.beginTransaction()
+        try {
+            for (item in candidates) {
+                val row = ContentValues().apply { put("archived", 1) }
+                changed = db.update("works", row, "id=? AND seen=? AND archived=0",
+                    arrayOf(item.id, item.seen.toString())) > 0 || changed
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return changed
+    }
+
+    private companion object { val retentionLock = Any() }
 
     fun record(work: Work?, chapterKey: String, page: Int, total: Int): Boolean {
         if (page !in 0 until total) return false
@@ -102,12 +136,19 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
         return removed
     }
 
-    fun works(): List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC", null).use { rows ->
-        buildList {
-            while (rows.moveToNext()) runCatching { CatalogStore.decodeWork(JSONObject(rows.getString(0))) }
-                .getOrNull()?.let(::add)
+    private data class HistoryRow(val id: String, val work: Work, val seen: Long)
+
+    private fun historyRows(extra: String = "", args: Array<String>? = null): List<HistoryRow> =
+        readableDatabase.rawQuery("SELECT id,payload,seen FROM works WHERE archived=0$extra ORDER BY seen DESC", args).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val work = runCatching { CatalogStore.decodeWork(JSONObject(rows.getString(1))) }.getOrNull() ?: continue
+                    add(HistoryRow(rows.getString(0), work, rows.getLong(2)))
+                }
+            }
         }
-    }
+
+    fun works(): List<Work> = historyRows().map(HistoryRow::work)
 
     fun stats(): ReadingStats {
         val db = readableDatabase
@@ -127,6 +168,9 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
         }
         val uniquePages = db.rawQuery("SELECT COUNT(*) FROM (SELECT chapter,page FROM pages GROUP BY chapter,page)", null)
             .use { if (it.moveToFirst()) it.getInt(0) else 0 }
-        return ReadingStats(works(), days, genres.values.sortedByDescending { it.second }, days.sumOf { it.pages }, completed, uniquePages)
+        val history = historyRows()
+        return ReadingStats(history.map(HistoryRow::work), days, genres.values.sortedByDescending { it.second },
+            days.sumOf { it.pages }, completed, uniquePages,
+            history.asReversed().associate { ReadingLanguages.editionKey(it.work) to it.seen })
     }
 }

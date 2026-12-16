@@ -47,12 +47,11 @@ internal fun readSearchHistory(prefs: SharedPreferences, key: String): List<Stri
 }.getOrDefault(emptyList())
 
 @Composable
-internal fun SearchLauncher(backdrop: PageBackdrop, placeholder: String, open: () -> Unit,
-    modifier: Modifier = Modifier, live: Boolean = true) {
+internal fun SearchLauncher(backdrop: PageBackdrop, placeholder: String, open: () -> Unit, modifier: Modifier = Modifier) {
     val theme = LocalReaderTheme.current
     Box(modifier.fillMaxWidth().padding(vertical = 7.dp)
         .height(54.dp).clip(RoundedCornerShape(28.dp)).clickable(onClick = open)) {
-        BlurredPage(backdrop, Modifier.matchParentSize(), tint = .55f, live = live)
+        BlurredPage(backdrop, Modifier.matchParentSize(), tint = .55f)
         Row(Modifier.fillMaxSize().padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Search, null, tint = theme.ink)
             Spacer(Modifier.width(12.dp))

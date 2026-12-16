@@ -43,6 +43,24 @@ class ReaderIndexRegressionTest {
         assertTrue(result.chapter?.pages?.last()?.endsWith("/p3.webp") == true)
     }
 
+    @Test fun spanishWebtoonResultsKeepOriginalsReturnedUnderALocalizedTitle() = runBlocking {
+        val source = Sources.all.single { it.name == "WEBTOON" }
+        val http = client { request ->
+            assertEquals("/es/search", request.url.encodedPath)
+            assertEquals("lookism", request.url.queryParameter("keyword"))
+            """
+                <a href="/es/drama/lookism/list?title_no=1930"><p class="subj">APARI3NCIAS</p></a>
+                <a href="/es/canvas/unrelated/list?title_no=1234"><p class="subj">Apariencias de la vida</p></a>
+            """
+        }
+        val result = PublicHtmlExtractor(source, http).localizedPage("lookism", null, "es")
+        val spanish = result.works.single()
+        assertEquals("APARI3NCIAS", spanish.title)
+        assertEquals("es", spanish.language)
+        val english = Work("Lookism", source.root + "en/drama/lookism/list?title_no=1049", source.name, language = "en")
+        assertTrue(EditionCompatibility.sameWork(english, spanish))
+    }
+
     @Test fun selectedIndexFollowsPublishedContinuationAfterFirstChapters() = runBlocking {
         val source = Sources.preferred.first()
         val url = source.root + "library/manga/42/example"

@@ -8,19 +8,67 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Public catalog metadata and published episode links only. No remote chapter media. */
-class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,"catalog-v1.db",null,2){
+class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,"catalog-v1.db",null,3){
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE works (id TEXT PRIMARY KEY, source TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE episodes (work_id TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY(work_id,id))")
         db.execSQL("CREATE TABLE source_state (source TEXT PRIMARY KEY, status TEXT NOT NULL, checked INTEGER NOT NULL, reason TEXT)")
         db.execSQL("CREATE INDEX episode_recent ON episodes(first_seen)")
         createFeed(db)
+        createEditionIndex(db)
     }
     private fun createFeed(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS rotating_feed (id TEXT PRIMARY KEY, source TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX IF NOT EXISTS rotating_feed_source ON rotating_feed(source)")
     }
-    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){if(oldVersion<2)createFeed(db)}
+    private fun createEditionIndex(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS edition_links (root TEXT NOT NULL, edition TEXT NOT NULL, PRIMARY KEY(root,edition))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS edition_links_reverse ON edition_links(edition)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS tracked_refresh (work TEXT PRIMARY KEY, checked INTEGER NOT NULL DEFAULT 0, discovered INTEGER NOT NULL DEFAULT 0)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createFeed(db)
+        if (oldVersion < 3) createEditionIndex(db)
+    }
+
+    internal fun rememberEdition(root: Work, edition: Work) {
+        if (!valid(root) || !valid(edition) || workKey(root) == workKey(edition)) return
+        val values = ContentValues().apply { put("root", workKey(root)); put("edition", workKey(edition)) }
+        writableDatabase.insertWithOnConflict("edition_links", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    internal fun linkedEditions(work: Work): List<Work> {
+        val key = workKey(work)
+        val sql = """SELECT payload FROM works WHERE id IN (
+            SELECT edition FROM edition_links WHERE root = ?
+            UNION SELECT root FROM edition_links WHERE edition = ?
+            UNION SELECT edition FROM edition_links WHERE root IN (SELECT root FROM edition_links WHERE edition = ?)
+        ) ORDER BY seen DESC"""
+        return readableDatabase.rawQuery(sql, arrayOf(key, key, key)).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val edition = runCatching { decodeWork(JSONObject(rows.getString(0))) }.getOrNull() ?: continue
+                    if (valid(edition) && workKey(edition) != key && !MangaDexSupport.hidden(edition)) add(edition)
+                }
+            }
+        }
+    }
+
+    internal fun refreshTimes(work: Work): Pair<Long, Long> =
+        readableDatabase.rawQuery("SELECT checked,discovered FROM tracked_refresh WHERE work=?", arrayOf(workKey(work)))
+            .use { if (it.moveToFirst()) it.getLong(0) to it.getLong(1) else 0L to 0L }
+
+    internal fun markRefreshed(work: Work, now: Long, discovered: Boolean) {
+        val db = writableDatabase
+        val key = workKey(work)
+        val row = ContentValues().apply { put("work", key); put("checked", 0L) }
+        db.insertWithOnConflict("tracked_refresh", null, row, SQLiteDatabase.CONFLICT_IGNORE)
+        db.update("tracked_refresh", ContentValues().apply {
+            put("checked", now)
+            if (discovered) put("discovered", now)
+        }, "work=?", arrayOf(key))
+    }
     // Separate temporary feed from persistent work/chapter/history records.
     fun hasFeed(source:Source):Boolean=readableDatabase.rawQuery("SELECT 1 FROM rotating_feed WHERE source=? LIMIT 1",arrayOf(source.name)).use{it.moveToFirst()}
     fun replaceFeed(source:Source,works:List<Work>):Boolean {

@@ -502,7 +502,10 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     a.attr("title"),img?.attr("alt"),a.text()).filterNotNull().map{it.trim()}
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
-                Work(name, url.substringBefore('#'), source.name, cover, ReadingLanguages.webtoonLanguage(url) ?: lang,genres=a.select(profile.tags).eachText().distinct())
+                val originalSlug = WorkReferences.webtoonSeries(url)?.substringAfter(':')?.replace('-', ' ')
+                val creators = if (source.name == "WEBTOON") a.select(".author, .author_name").eachText() else emptyList()
+                Work(name, url.substringBefore('#'), source.name, cover, ReadingLanguages.webtoonLanguage(url) ?: lang,
+                    aliases = listOfNotNull(originalSlug), genres = a.select(profile.tags).eachText().distinct(), artists = creators)
                     .takeIf { CatalogPolicy.matches(it, query) }
             })
         }
@@ -712,6 +715,7 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
         }
     }
     private val limit = Semaphore(3)
+    private val titleLookup = PublishedTitleLookup()
     private val inspectLimit = Semaphore(3)
     private val searchLimit = Semaphore(6)
     private val webtoonSearchLimit = Semaphore(4)
@@ -779,7 +783,9 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
     }
 
     internal suspend fun relatedEditions(source: Source, anchor: Work, language: String, publishedNames: List<String> = emptyList()): List<Work> {
-        val queries = (publishedNames.take(3) + anchor.title + anchor.aliases + EditionCompatibility.aliases(anchor)).filter(PublishedTitle::valid)
+        val officialSlug = WorkReferences.webtoonSeries(anchor.url)?.substringAfter(':')?.replace('-', ' ')
+        val queries = (listOfNotNull(officialSlug, anchor.title) + publishedNames.take(3) + anchor.aliases +
+            EditionCompatibility.aliases(anchor)).filter(PublishedTitle::valid)
             .distinctBy(CatalogPolicy::titleKey).take(4)
         for (query in queries) {
             val page = discoveryPage(source, query, null, if (source.name == "MangaDex") null else language)
@@ -788,6 +794,37 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
             if (matches.isNotEmpty()) return matches.take(3)
         }
         return emptyList()
+    }
+
+    /** Search each public catalog independently. A connection failure in one locale never prunes another. */
+    internal suspend fun discoverEditions(anchor: Work, preferred: String, known: List<Work>,
+        onMatches: suspend (List<Work>, Work) -> Unit) = supervisorScope {
+        val seeds = known.filter { EditionCompatibility.sameWork(anchor, it) }
+        val original = anchor.copy(aliases = (anchor.aliases + seeds.flatMap { listOf(it.title) + it.aliases }).distinct())
+        val lookup = async { withTimeoutOrNull(6_000) { titleLookup.names(original) } }
+        val prioritize = compareBy<Pair<Source, String>> { if (ReadingLanguages.same(it.second, preferred)) 0 else 1 }
+        val jobs = Sources.preferred.flatMap { source ->
+            ReadingLanguages.editionSearches(source, preferred).map { source to it }
+        }.sortedWith(prioritize)
+        jobs.map { (source, locale) -> launch {
+            val sameCatalog = (seeds + anchor).any {
+                val editionLanguage = if (source.name == "WEBTOON") ReadingLanguages.webtoonLanguage(it.url) else it.language
+                it.source == source.name && (source.name == "MangaDex" || ReadingLanguages.same(editionLanguage, locale))
+            }
+            if (sameCatalog) return@launch
+            val matches = withTimeoutOrNull(9_000) { relatedEditions(source, original, locale) }.orEmpty()
+            if (matches.isNotEmpty()) {
+                onMatches(matches, original)
+            } else {
+                val published = lookup.await()?.forLanguage(locale).orEmpty()
+                    .filterNot { CatalogPolicy.titleKey(it) in EditionCompatibility.titles(original) }.take(3)
+                if (published.isNotEmpty()) {
+                    val named = original.copy(aliases = (original.aliases + published).distinct())
+                    val editions = withTimeoutOrNull(8_000) { relatedEditions(source, named, locale, published) }.orEmpty()
+                    if (editions.isNotEmpty()) onMatches(editions, named)
+                }
+            }
+        } }.joinAll()
     }
 
     internal suspend fun publicRankings():List<Work> = supervisorScope{

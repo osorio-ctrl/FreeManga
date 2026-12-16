@@ -70,6 +70,13 @@ internal object ReadingLanguages {
 
     fun sources(language: String) = Sources.preferred.filter { sourceSupports(it, language) }
 
+    fun editionSearches(source: Source, preferred: String): List<String> = when (source.name) {
+        "MangaDex" -> listOf(base(preferred) ?: "en")
+        "WEBTOON" -> (listOfNotNull(base(preferred), "es", "en", "fr", "zh") + webtoonLocales.keys)
+            .distinct().filter { sourceSupports(source, it) }
+        else -> labels.keys.filter { sourceSupports(source, it) }
+    }
+
     fun forDiscovery(work: Work, language: String): Work? {
         val edition = when (work.source) {
             "MangaDex" -> work.translations.firstOrNull { it == language }

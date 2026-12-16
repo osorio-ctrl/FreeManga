@@ -38,16 +38,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -60,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
@@ -153,21 +151,32 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
             onDismiss()
         }
     }
-    Dialog(onDismissRequest = { closing = true }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { closing = true },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         DisposableEffect(view) {
             val window = (view.parent as? DialogWindowProvider)?.window
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            if (Build.VERSION.SDK_INT >= 31) {
-                window?.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window?.let { it.attributes = it.attributes.apply { setBlurBehindRadius(44) } }
+            window?.apply {
+                WindowCompat.setDecorFitsSystemWindows(this, false)
+                WindowCompat.getInsetsController(this, view).isAppearanceLightStatusBars = false
+                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                attributes = attributes.apply {
+                    dimAmount = .68f
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                    if (Build.VERSION.SDK_INT >= 31) setBlurBehindRadius(44)
+                }
+                if (Build.VERSION.SDK_INT >= 31) addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             }
-            onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND) }
+            onDispose { }
         }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = entrance * .74f))
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = entrance * .16f))
             .pointerInput(Unit) { detectTapGestures { closing = true } },
             contentAlignment = Alignment.Center) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).heightIn(max = 730.dp)
+            Column(Modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 22.dp).heightIn(max = 730.dp)
                 .verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.fillMaxWidth(.73f).widthIn(max = 275.dp).aspectRatio(.70f)
@@ -246,23 +255,11 @@ private fun MangoRecipeCard(recipe: MangoRecipe, tier: Int, progress: Int, modif
         .background(Brush.verticalGradient(listOf(paper, foil, paper)))
         .then(if (open != null) Modifier.onGloballyPositioned { position = it.boundsInWindow() }
             .clickable(role = Role.Button) { open(position) } else Modifier)) {
-        // The full illustration is blended into the paper, under both text fields.
         AsyncImage(recipeArt[recipe.id - 1], null,
-            Modifier.align(Alignment.Center).fillMaxWidth(.97f).aspectRatio(1f)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-                    drawContent()
-                    drawRect(Brush.verticalGradient(0f to Color.Transparent, .12f to Color.White,
-                        .79f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-                }, contentScale = ContentScale.Fit, alpha = if (inactive) .66f else 1f,
+            Modifier.align(Alignment.Center).fillMaxWidth(.91f).aspectRatio(1f),
+            contentScale = ContentScale.Fit, alpha = if (inactive) .66f else 1f,
             colorFilter = if (inactive) dimmed else null)
         Canvas(Modifier.matchParentSize()) {
-            val c = foil.copy(alpha = if (tier == 0) .56f else .85f)
-            val y = size.height * .67f
-            val ray = Path().apply {
-                moveTo(0f, y); lineTo(size.width * .32f, y - 9.dp.toPx()); lineTo(size.width, y - 8.dp.toPx())
-                lineTo(size.width, y - 5.dp.toPx()); lineTo(size.width * .34f, y - 6.dp.toPx()); close()
-            }
-            drawPath(ray, c)
             drawLine(ink.copy(alpha = .29f), Offset(size.width * .07f, size.height * .88f),
                 Offset(size.width * .93f, size.height * .88f), 1.dp.toPx())
         }

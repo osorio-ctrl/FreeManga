@@ -62,9 +62,9 @@ internal class PageBackdrop(private val layer: GraphicsLayer) {
 
 /** Draws the recorded page at the same screen coordinates underneath this control. */
 @Composable
-internal fun BlurredPage(backdrop: PageBackdrop, modifier: Modifier = Modifier, tint: Float = 0f, live: Boolean = true) {
+internal fun BlurredPage(backdrop: PageBackdrop, modifier: Modifier = Modifier, tint: Float = 0f) {
     val background = LocalReaderTheme.current.background
-    if (live && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         var position by remember { mutableStateOf(Offset.Zero) }
         Canvas(modifier.onGloballyPositioned { position = it.positionInRoot() }.blur(18.dp)) {
             backdrop.draw(this, position)
@@ -83,24 +83,16 @@ internal fun PageTabs(
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    live: Boolean = true,
 ) {
-    val background = LocalReaderTheme.current.background
     Box(modifier.fillMaxWidth()) {
-        if (live) {
-            Box(Modifier.matchParentSize().graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
-            }.drawWithContent {
-                drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.White, .50f to Color.White,
-                    .83f to Color.White.copy(alpha = .40f), 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-            }) {
-                BlurredPage(backdrop, Modifier.fillMaxSize(), tint = .14f)
-            }
-        } else {
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                0f to background.copy(alpha = .84f), .65f to background.copy(alpha = .35f),
-                1f to Color.Transparent)))
+        Box(Modifier.matchParentSize().graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }.drawWithContent {
+            drawContent()
+            drawRect(Brush.verticalGradient(0f to Color.White, .50f to Color.White,
+                .83f to Color.White.copy(alpha = .40f), 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+        }) {
+            BlurredPage(backdrop, Modifier.fillMaxSize(), tint = .14f)
         }
         Row(Modifier.statusBarsPadding().fillMaxWidth().height(60.dp).selectableGroup(),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -120,7 +112,6 @@ internal fun MenuBubble(
     onSelect: (Int) -> Unit,
     onStep: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    live: Boolean = true,
 ) {
     val step by rememberUpdatedState(onStep)
     Box(modifier.padding(end = 5.dp).clip(RoundedCornerShape(28.dp))
@@ -133,7 +124,7 @@ internal fun MenuBubble(
                 distance += amount
             }
         }) {
-        BlurredPage(backdrop, Modifier.matchParentSize(), live = live)
+        BlurredPage(backdrop, Modifier.matchParentSize())
         Column(Modifier.selectableGroup().padding(vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             labels.forEachIndexed { index, label ->

@@ -77,14 +77,14 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun LocalComicReader(
     pages: List<Uri>, progressKey: String? = null, referer: String? = null,
-    title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
+    title: String = "", chapter: ChapterLink? = null, chapterChoices: List<ChapterChoice> = emptyList(),
     sources: List<String> = emptyList(), readerLanguage: String? = null, searchingChapters: Boolean = false,
     incompleteIndex: Boolean = false, onRefreshIndex: () -> Unit = {},
     loading: Boolean = false, error: String? = null, onChapter: (ChapterLink) -> Unit = {},
     onLanguage: (String) -> Unit = {}, onSource: (String) -> Unit = {}, onRetry: () -> Unit = {},
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
     fallbackPages: List<Uri> = emptyList(), work: Work? = null, discussionEditions: List<Work> = emptyList(),
-    availableLanguages: List<String> = emptyList(), onPublisher: (() -> Unit)? = null,
+    availableLanguages: List<String> = emptyList(), episodeCounts: Map<String, Int> = emptyMap(), onPublisher: (() -> Unit)? = null,
     onRefreshPages: (() -> Unit)? = null, onAlternateCopy: (() -> Unit)? = null, onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -107,9 +107,13 @@ internal fun LocalComicReader(
     val changeMenu by rememberUpdatedState(if (menuOpen) closeMenu else openMenu)
     val layer = rememberGraphicsLayer()
     val backdrop = remember(layer) { PageBackdrop(layer) }
-    val chapterIndex = remember(chapter, chapters) { chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1 }
-    val previous = if (chapterIndex > 0) chapters[chapterIndex - 1] else null
-    val next = if (chapterIndex in 0 until chapters.lastIndex) chapters[chapterIndex + 1] else null
+    val chapterIndex = remember(chapter, chapterChoices) { chapterChoices.indexOfFirst { it.contains(chapter) } }
+    val previous = chapterChoices.getOrNull(chapterIndex - 1)
+    val next = if (chapterIndex >= 0) chapterChoices.getOrNull(chapterIndex + 1) else null
+    val turnChapter: (ChapterLink) -> Unit = { target ->
+        val choice = chapterChoices.firstOrNull { it.contains(target) }
+        if (choice?.preferred == null) openMenu() else onChapter(choice.preferred)
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         DisposableEffect(view) {
@@ -192,7 +196,8 @@ internal fun LocalComicReader(
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"), color = Color.White)
                     else -> key(progressKey ?: pages) {
                         ReaderPages(pages, referer, progressKey, mode, !menuOpen, onReadStarted, onPageRead,
-                            fallbackPages, chapter?.source == "MangaDex", refreshManifest, onAlternateCopy, previous, next, onChapter)
+                            fallbackPages, chapter?.source == "MangaDex", refreshManifest, onAlternateCopy,
+                            previous?.displayed, next?.displayed, turnChapter)
                     }
                 }
             }
@@ -203,8 +208,8 @@ internal fun LocalComicReader(
                         Color.Black.copy(alpha = .80f), Color.Black.copy(alpha = .62f), Color.Black.copy(alpha = .38f)
                     ))))
                     CompositionLocalProvider(LocalContentColor provides Color.White) {
-                        ReaderMenu(title, work, mode, chapter, chapters, sources, readerLanguage, availableLanguages,
-                            searchingChapters, incompleteIndex, onRefreshIndex, commentsOpen, { commentsOpen = it }, discussionEditions, {
+                        ReaderMenu(title, work, mode, chapter, chapterChoices, sources, readerLanguage, availableLanguages,
+                            episodeCounts, searchingChapters, incompleteIndex, onRefreshIndex, commentsOpen, { commentsOpen = it }, discussionEditions, {
                                 mode = it
                                 prefs.edit().putString("view-mode", it).apply()
                                 menuOpen = false
@@ -441,15 +446,16 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun ReaderMenu(
-    title: String, work: Work?, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
-    sources: List<String>, language: String?, availableLanguages: List<String>, searching: Boolean,
+    title: String, work: Work?, mode: String, chapter: ChapterLink?, chapters: List<ChapterChoice>,
+    sources: List<String>, language: String?, availableLanguages: List<String>, episodeCounts: Map<String, Int>, searching: Boolean,
     incompleteIndex: Boolean, onRefreshIndex: () -> Unit, comments: Boolean, onComments: (Boolean) -> Unit, editions: List<Work>, onMode: (String) -> Unit,
     onChapter: (ChapterLink) -> Unit, onLanguage: (String) -> Unit,
     onSource: (String) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit,
 ) {
     val list = rememberLazyListState()
-    val index = remember(chapter, chapters) { chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1 }
+    val index = remember(chapter, chapters) { chapters.indexOfFirst { it.contains(chapter) } }
     LaunchedEffect(chapter, language, comments) {
         if (index >= 0 && !comments) list.scrollToItem(index)
     }
@@ -491,12 +497,15 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
             if (language != null) LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 items((ReadingLanguages.labels.keys + availableLanguages).distinct()) { code ->
                     val flag = ReadingLanguages.flag(code)
-                    Box(Modifier.size(45.dp, 44.dp).selectable(ReadingLanguages.same(language, code), role = Role.Tab,
+                    Column(Modifier.size(45.dp, 60.dp).selectable(ReadingLanguages.same(language, code), role = Role.Tab,
                         onClick = { onLanguage(code) }).semantics {
                         contentDescription = ReadingLanguages.label(code)
-                    }, contentAlignment = Alignment.Center) {
+                    }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Text(flag, color = Color.White.copy(alpha = if (ReadingLanguages.same(language, code)) 1f else .60f),
                             style = MaterialTheme.typography.titleLarge)
+                        ReadingLanguages.base(code)?.let(episodeCounts::get)?.let { count ->
+                            Text(count.toString(), color = Color.White.copy(alpha = .7f), style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }
@@ -518,11 +527,29 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
                 Text(tr("Lista parcial · Actualizar capítulos"), color = Color.White)
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
-                items(chapters, key = CatalogPolicy::chapterKey) { item ->
-                    TextButton(onClick = { onChapter(item) }, modifier = Modifier.fillMaxWidth()) {
-                        val name = item.title.ifBlank { tr("Capítulo") + " " + item.number.orEmpty() }
-                        Text("$name · ${item.source}" + if (item == chapter) "  ✓" else "",
-                            color = Color.White, modifier = Modifier.weight(1f))
+                items(chapters, key = ChapterChoice::key) { row ->
+                    val item = row.displayed
+                    val name = item.title.ifBlank { tr("Capítulo") + " " + item.number.orEmpty() }
+                    if (row.preferred != null) {
+                        TextButton(onClick = { onChapter(row.preferred) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("$name · ${item.source}" + if (row.contains(chapter)) "  ✓" else "",
+                                color = Color.White, modifier = Modifier.weight(1f))
+                        }
+                    } else {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)) {
+                            Text("⚠  $name" + if (row.contains(chapter)) "  ✓" else "",
+                                color = Color(0xFFFFC66D), style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.semantics { contentDescription = tr("Disponible en otros idiomas") + " · $name" })
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                row.translations.forEach { alternative ->
+                                    val lang = alternative.language
+                                    TextButton(onClick = { onChapter(alternative) }) {
+                                        Text(if (lang == null) tr("Idioma sin identificar") else
+                                            ReadingLanguages.flag(lang) + " " + ReadingLanguages.label(lang), color = Color.White)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if (chapters.isEmpty() && !searching && language != null) item { EndOfResults(color = Color.White) }

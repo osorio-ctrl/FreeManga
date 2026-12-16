@@ -24,11 +24,11 @@ internal object WorkReferences {
         }
     }
 
-    private fun webtoonSeries(url: String): String? {
+    internal fun webtoonSeries(url: String): String? {
         val webtoon = url.toHttpUrlOrNull()?.takeIf { Sources.match(url)?.name == "WEBTOON" } ?: return null
         val path = webtoon.pathSegments
-        if (path.size != 4 || path[1] in setOf("canvas", "challenge") || path.last() != "list" ||
-            EpisodeIndex.workId(url) == null) return null
+        val valid = (path.size == 4 && path.last() == "list") || (path.size == 5 && path.last() == "viewer")
+        if (!valid || path[1] in setOf("canvas", "challenge") || EpisodeIndex.workId(url) == null) return null
         return path[2].takeIf(id::matches)?.let { "wt-original:$it" }
     }
 

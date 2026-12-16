@@ -15,10 +15,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.concurrent.TimeUnit
 
-internal fun trackedWorks(context: Context): List<Work> {
+internal fun favoriteWorks(context: Context): List<Work> {
     val favorites = context.getSharedPreferences("library", 0).getString("remote", "[]").orEmpty()
-    val saved = runCatching { JSONArray(favorites).objects().map(CatalogStore::decodeWork) }.getOrDefault(emptyList())
-    return CatalogPolicy.unique(saved + ReadingLog(context).use { it.works() })
+    return runCatching { JSONArray(favorites).objects().map(CatalogStore::decodeWork) }.getOrDefault(emptyList())
+}
+
+internal fun trackedWorks(context: Context): List<Work> {
+    val favorites = favoriteWorks(context)
+    return CatalogPolicy.unique(favorites + ReadingLog(context).use { it.works() })
 }
 
 class ReadingNotifications(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -32,14 +36,12 @@ class ReadingNotifications(context: Context, params: WorkerParameters) : Corouti
         val notices = mutableListOf<String>()
         if (preferences.getBoolean("chapters", false)) {
             CatalogStore(context).use { store ->
-                val wrapper = WrapperExtractor()
                 val start = Math.floorMod(preferences.getInt("offset", 0), saved.size)
                 val batch = (0 until minOf(8, saved.size)).map { saved[(start + it) % saved.size] }
                 for (work in batch) {
-                    val fresh = wrapper.chapters(work)
-                    if (fresh.status != Status.OK || fresh.chapters.isEmpty()) continue
-                    store.saveChapters(work, fresh)
-                    val latest = fresh.chapters.mapNotNull { it.number?.toBigDecimalOrNull() }.maxOrNull() ?: continue
+                    val chapters = store.chapters(work) + store.linkedEditions(work).flatMap(store::chapters)
+                    val latest = chapters.filter { it.publishedNumber }
+                        .mapNotNull { it.number?.toBigDecimalOrNull() }.maxOrNull() ?: continue
                     val key = "latest:" + CatalogStore.workKey(work)
                     val previous = preferences.getString(key, null)?.toBigDecimalOrNull()
                     if (previous != null && latest > previous) notices.add("${work.title} · capítulo $latest")

@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("open_news", false)) newsIntent++
         CoverCache.install(applicationContext)
         CatalogSyncWorker.schedule(applicationContext)
+        TrackedChapterSync.schedule(applicationContext)
         NewPipeBridge.install(OkHttpClient())
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
@@ -460,6 +461,7 @@ class MainActivity : ComponentActivity() {
     fun toggleWork(w: Work) {
         if (remote.any { sameSavedEdition(it, w) }) remote.removeAll { sameSavedEdition(it, w) } else remote.add(w)
         persistRemote()
+        TrackedChapterSync.kick(context)
     }
     LaunchedEffect(catalogRevision,language){
         val cached = withContext(Dispatchers.IO) {
@@ -520,7 +522,28 @@ class MainActivity : ComponentActivity() {
     val readingLog = remember { ReadingLog(context.applicationContext) }
     var readingStats by remember { mutableStateOf(ReadingStats()) }
     var readingRevision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() } }
+    val archivedRevision by TrackedChapterSync.historyRevision.collectAsState()
+    val retentionStarted = remember { readingLog.retentionStarted() }
+    val historyNow by produceState(System.currentTimeMillis(), pager.settledPage == 4) {
+        if (pager.settledPage == 4) while (true) {
+            value = System.currentTimeMillis()
+            delay(60_000)
+        }
+    }
+    LaunchedEffect(readingRevision, archivedRevision, savedWorks, historyNow) {
+        readingStats = withContext(Dispatchers.IO) {
+            readingLog.archiveExpired(favoriteWorks(context), historyNow)
+            readingLog.stats()
+        }
+    }
+    val historyWarnings = remember(readingStats.lastRead, savedWorks, retentionStarted, historyNow) {
+        readingStats.works.mapNotNull { work ->
+            val key = ReadingLanguages.editionKey(work)
+            if (HistoryRetention.isProtected(work, savedWorks)) null else readingStats.lastRead[key]?.let { whenSeen ->
+                HistoryRetention.warning(whenSeen, retentionStarted, historyNow)?.let { key to it }
+            }
+        }.toMap()
+    }
     val mangoPrefs = remember { context.getSharedPreferences("mango-recipes", 0) }
     var mango by remember {
         mutableStateOf(MangoProgress(mangoPrefs.getInt("harvested", 0), mangoPrefs.getInt("spent", 0),
@@ -558,7 +581,6 @@ class MainActivity : ComponentActivity() {
     var inspectedWork by remember { mutableStateOf<Work?>(null) }
     var readerLanguage by remember { mutableStateOf(language) }
     var preferredSource by remember { mutableStateOf("") }
-    var requestedReaderLanguage by remember { mutableStateOf(false) }
     var editionIndices by remember { mutableStateOf<Map<String, WorkInspection>>(emptyMap()) }
     var readingChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var actualChapter by remember { mutableStateOf<ChapterLink?>(null) }
@@ -575,7 +597,7 @@ class MainActivity : ComponentActivity() {
     val allChapters = remember(editionIndices) { editionIndices.values.flatMap { it.chapters.chapters } }
     val timeline = remember(allChapters, readerLanguage, preferredSource, actualChapter, readingChapter) {
         val current = actualChapter ?: readingChapter
-        ChapterTimeline.merge(allChapters + listOfNotNull(current), readerLanguage, preferredSource, current)
+        ChapterTimeline.choices(allChapters + listOfNotNull(current), readerLanguage, preferredSource, current)
     }
 
     val retiredSourceMessage = tr("Esta fuente ya no está disponible.")
@@ -600,8 +622,9 @@ class MainActivity : ComponentActivity() {
         editionIndices = emptyMap()
         actualChapter = null
         positionToMatch = null
-        readerLanguage = ReadingLanguages.base(chapter?.language ?: work.language) ?: language
-        requestedReaderLanguage = false
+        readerLanguage = ReadingLanguages.base(chapter?.language)
+            ?: ReadingLanguages.base(work.language).takeIf { pager.settledPage in 3..4 }
+            ?: language
         preferredSource = work.source
         indexLoading = true
         readerResult = null
@@ -624,44 +647,25 @@ class MainActivity : ComponentActivity() {
 
     fun changeReaderLanguage(next: String) {
         if (readerLanguage == next) return
-        requestedReaderLanguage = true
         positionToMatch = actualChapter ?: readingChapter ?: positionToMatch
         readerLanguage = next
         readerResult = null
         actualChapter = null
         readingChapter = null
         readerAttempt = 0
-        indexLoading = true
     }
 
-    LaunchedEffect(selectedWork, indexAttempt, readerLanguage) {
+    LaunchedEffect(selectedWork, indexAttempt) {
         val work = selectedWork ?: return@LaunchedEffect
         val currentLocale = readerLanguage
         val rootKey = CatalogStore.workKey(work)
-        val resumeKey = ReadingLanguages.editionKey(work.copy(language = currentLocale))
-        val previous = lastChapter.getString(resumeKey, null)
-        val legacy = lastChapter.getString(rootKey, null)
         val checked = mutableSetOf<String>()
         val rootMetadata = kotlinx.coroutines.CompletableDeferred<Work>()
         indexLoading = true
 
-        fun openAvailable(waitForPosition: Boolean) {
-            if (readingChapter != null) return
-            val published = editionIndices.values.flatMap { it.chapters.chapters }
-            val chapters = ChapterTimeline.merge(published, currentLocale, preferredSource)
-            val saved = published.firstOrNull {
-                CatalogPolicy.chapterKey(it) in listOfNotNull(previous, legacy) && ReadingLanguages.same(it.language, currentLocale)
-            }
-            val corresponding = (positionToMatch ?: saved)?.let { ChapterTimeline.corresponding(it, chapters) }
-            if (waitForPosition && corresponding == null && (positionToMatch != null || (saved == null && previous != null))) return
-            val initial = (if (positionToMatch != null) corresponding ?: saved else saved) ?: chapters.firstOrNull()
-            initial?.let(::readChapter)
-        }
-
         fun publish(original: Work, result: WorkInspection) {
             editionIndices = editionIndices + (CatalogStore.workKey(original) to result)
             if (CatalogStore.workKey(original) == rootKey) inspectedWork = result.work
-            openAvailable(waitForPosition = true)
         }
 
         suspend fun collect(edition: Work, anchor: Work? = null) {
@@ -699,82 +703,48 @@ class MainActivity : ComponentActivity() {
                 val correction = if (key == rootKey) CatalogPolicy.mergeMetadata(work, result.work) else result.work
                 correctedMetadata = (correctedMetadata + (key to correction)).entries.toList().takeLast(200).associate { it.toPair() }
             }
-            withContext(Dispatchers.IO) { store.saveInspection(edition, result) }
+            withContext(Dispatchers.IO) {
+                store.saveInspection(edition, result)
+                if (key != rootKey && result.chapters.chapters.isNotEmpty()) store.rememberEdition(work, result.work)
+            }
         }
 
-        // Let a published or cached chapter open while discovery and index refresh keep running.
-        openAvailable(waitForPosition = true)
+        val remembered = withContext(Dispatchers.IO) { store.linkedEditions(work) }
         val snapshot = homeIndex.identity.editions(work) + searchIndex.identity.editions(work) +
             starterSearch.identity.editions(work) + savedWorks + readingStats.works
         val known = withContext(Dispatchers.Default) {
             val related = snapshot.filter { EditionCompatibility.possibleWork(work, it) }
-            WorkIdentity(listOf(work) + related, currentLocale).editions(work)
-                .filter { CatalogStore.valid(it) && !MangaDexSupport.hidden(it) }
+            (remembered + WorkIdentity(listOf(work) + related, currentLocale).editions(work))
+                .distinctBy(CatalogStore::workKey).filter { CatalogStore.valid(it) && !MangaDexSupport.hidden(it) }
         }
-        coroutineScope {
-            launch { collect(work) }
-            known.filter { it.source == "MangaDex" || ReadingLanguages.same(it.language, currentLocale) }
-                .filter { CatalogStore.workKey(it) != rootKey }.take(12).forEach { edition -> launch { collect(edition, work) } }
-
-            val candidates = ReadingLanguages.sources(currentLocale)
-            val seed = work.copy(aliases = (work.aliases + known.filter { EditionCompatibility.sameWork(work, it) }
-                .flatMap { listOf(it.title) + it.aliases }).distinct())
-            val languageChange = requestedReaderLanguage ||
-                (ReadingLanguages.code(seed.language) != null && !ReadingLanguages.same(seed.language, currentLocale))
-            val lookup = async {
-                if (languageChange || candidates.any { source -> known.none {
-                    it.source == source.name && ReadingLanguages.same(it.language, currentLocale)
-                } }) {
-                    titleLookup.names(inspectedWork ?: seed).forLanguage(currentLocale)
-                } else emptyList()
-            }
-            fun withNames(names: List<String>): Work = seed.copy(aliases = (names + seed.aliases).distinct())
-            candidates.forEach { source ->
-                if (source.name == "MangaDex" && seed.source == source.name) return@forEach
-                if (known.any { it.source == source.name && ReadingLanguages.same(it.language, currentLocale) }) return@forEach
-                launch {
-                    val publishedNames = if (languageChange) lookup.await() else emptyList()
-                    val first = withNames(publishedNames)
-                    val direct = withTimeoutOrNull(10_000) {
-                        wrapper.relatedEditions(source, first, currentLocale, publishedNames)
-                    }.orEmpty()
-                    direct.forEach { launch { collect(it, first) } }
-                    if (!languageChange && direct.isEmpty()) {
-                        val published = lookup.await().filter { CatalogPolicy.titleKey(it) !in EditionCompatibility.titles(seed) }
-                        if (published.isNotEmpty()) {
-                            val named = withNames(published)
-                            val editions = withTimeoutOrNull(8_000) { wrapper.relatedEditions(source, named, currentLocale, published) }.orEmpty()
-                            editions.forEach { launch { collect(it, named) } }
-                        }
-                    }
-                }
-            }
-        }
-        openAvailable(waitForPosition = false)
-        if (readingChapter == null && editionIndices.values.none { it.chapters.chapters.isNotEmpty() }) {
-            // Reader recovery also checks the other active providers when the requested language gives no pages.
-            val seed = inspectedWork ?: work
-            val remaining = Sources.preferred.filterNot { it in ReadingLanguages.sources(currentLocale) }
+        try {
             coroutineScope {
-                remaining.forEach { source -> launch {
-                    val locale = ReadingLanguages.labels.keys.firstOrNull { ReadingLanguages.sourceSupports(source, it) }
-                        ?: return@launch
-                    val editions = withTimeoutOrNull(10_000) { wrapper.relatedEditions(source, seed, locale) }.orEmpty()
-                    editions.forEach { launch { collect(it, seed) } }
-                } }
-            }
-        }
-        if (readingChapter == null && !requestedReaderLanguage) {
-            val fallback = editionIndices.values.flatMap { it.chapters.chapters }
-            val firstLanguage = fallback.firstNotNullOfOrNull { ReadingLanguages.base(it.language) }
-            if (firstLanguage != null && firstLanguage != currentLocale) {
-                ChapterTimeline.merge(fallback, firstLanguage, preferredSource).firstOrNull()?.let { chapter ->
-                    readChapter(chapter)
-                    readerLanguage = firstLanguage
+                launch { collect(work) }
+                val trusted = remembered.mapTo(hashSetOf(), CatalogStore::workKey)
+                known.filter { CatalogStore.workKey(it) != rootKey }.forEach { edition ->
+                    launch { collect(edition, work.takeUnless { CatalogStore.workKey(edition) in trusted }) }
+                }
+                wrapper.discoverEditions(work, currentLocale, known) { editions, anchor ->
+                    coroutineScope { editions.forEach { edition -> launch { collect(edition, anchor) } } }
                 }
             }
+        } finally {
+            indexLoading = false
         }
-        indexLoading = false
+    }
+
+    LaunchedEffect(selectedWork, readerLanguage, allChapters, indexLoading) {
+        val work = selectedWork ?: return@LaunchedEffect
+        if (readingChapter != null) return@LaunchedEffect
+        val preferred = ChapterTimeline.merge(allChapters, readerLanguage, preferredSource)
+        val savedKey = lastChapter.getString(ReadingLanguages.editionKey(work.copy(language = readerLanguage)), null)
+            ?: lastChapter.getString(CatalogStore.workKey(work), null)
+        val saved = preferred.firstOrNull { CatalogPolicy.chapterKey(it) == savedKey }
+        val position = positionToMatch
+        val corresponding = position?.let { ChapterTimeline.corresponding(it, preferred) }
+        if (indexLoading && corresponding == null && (position != null || (savedKey != null && saved == null)))
+            return@LaunchedEffect
+        (corresponding ?: saved ?: preferred.firstOrNull())?.let(::readChapter)
     }
 
     LaunchedEffect(readingChapter, readerAttempt) {
@@ -866,11 +836,10 @@ class MainActivity : ComponentActivity() {
     ) {
         Box(Modifier.fillMaxSize().background(Cream)) {
             val searchOpen = search && showSearchBar
-            val liveGlass = !navigating && selectedWork == null && localPages.isEmpty()
+            val feedMotion = !navigating && selectedWork == null && localPages.isEmpty()
             HorizontalPager(state = pager,
-                modifier = backdrop.source(Modifier.fillMaxSize(), frozen = searchOpen, capture = liveGlass).graphicsLayer {
+                modifier = backdrop.source(Modifier.fillMaxSize(), frozen = searchOpen).graphicsLayer {
                     val movement = menuTransition.value
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
                     translationY = size.height * movement
                     alpha = 1f - kotlin.math.abs(movement) / .24f
                 }, beyondViewportPageCount = 0, userScrollEnabled = !searchOpen,
@@ -894,7 +863,7 @@ class MainActivity : ComponentActivity() {
                             official = officialByKey, enabledContent = enabledContent, pagesRead = readingStats.uniquePages,
                             harvested = mango.harvested, showHarvest = mango.harvested > shownHarvest,
                             onHarvestShown = { shownHarvest = mango.harvested },
-                            activePage = pager.settledPage == page && liveGlass && !searchOpen,
+                            activePage = pager.settledPage == page && feedMotion && !searchOpen,
                             genre = mangaGenre, kind = mangaKind, onGenre = { mangaGenre = it },
                             onKind = { mangaKind = it }, onBrowseGenre = ::browseGenre)
                         2->NewsScreen(filteredNews, newsLoading, animeNews, mangaNews,
@@ -918,7 +887,8 @@ class MainActivity : ComponentActivity() {
                                     WorkIdentity(entries + entries.flatMap(homeIndex.identity::editions), language).libraryEditions(entries)
                                 }
                             }
-                            LibraryBooks(books, history, topSpace, bottomSpace, ::isSaved, { selectBook(it) }, ::toggleWork) { book ->
+                            LibraryBooks(books, history, topSpace, bottomSpace, ::isSaved, { selectBook(it) }, ::toggleWork,
+                                warnings = if (history) historyWarnings else emptyMap()) { book ->
                                 val editions = readingStats.works.filter { sameSavedEdition(it, book) }
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
@@ -954,7 +924,7 @@ class MainActivity : ComponentActivity() {
             if (!searchOpen) {
                 val first = NavigationPages.starts[tab]
                 PageTabs(backdrop, NavigationPages.labels[tab], pageIcons[tab], pager.currentPage - first,
-                    onSelect = { navigate(first + it) }, modifier = Modifier.align(Alignment.TopCenter), live = liveGlass)
+                    onSelect = { navigate(first + it) }, modifier = Modifier.align(Alignment.TopCenter))
                 MenuBubble(backdrop, names, tabs, tab, onSelect = { group ->
                     if (group != tab) { clearSearch(); search = false }
                     navigate(NavigationPages.starts[group], vertical = true)
@@ -965,9 +935,9 @@ class MainActivity : ComponentActivity() {
                         search = false
                         navigate(destination, vertical = true)
                     }
-                }, modifier = Modifier.align(Alignment.CenterEnd), live = liveGlass)
+                }, modifier = Modifier.align(Alignment.CenterEnd))
                 if (showSearchBar) SearchLauncher(backdrop, if (groupSearch) "Buscar grupo" else "Buscar por título o género",
-                    { search = true }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), live = liveGlass)
+                    { search = true }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
             }
             AnimatedVisibility(searchOpen, Modifier.fillMaxSize(),
                 enter = fadeIn(tween(245)) + slideInVertically(tween(255, easing = FastOutSlowInEasing)) { it / 8 },
@@ -1029,12 +999,12 @@ class MainActivity : ComponentActivity() {
         val discussionEditions = remember(editionIndices) { editionIndices.values.map(WorkInspection::work) }
         val availableLanguages = remember(allChapters) { allChapters.mapNotNull { ReadingLanguages.base(it.language) }.distinct() }
         LocalComicReader(imageUris, chapter?.let(CatalogPolicy::chapterKey), book?.referer,
-            title = (inspectedWork ?: work).title, chapter = chapter, chapters = timeline,
+            title = (inspectedWork ?: work).title, chapter = chapter, chapterChoices = timeline,
             sources = sourceOptions, readerLanguage = readerLanguage, searchingChapters = indexLoading,
             incompleteIndex = incomplete, onRefreshIndex = { indexAttempt++ },
             loading = (chapter == null && indexLoading) || (chapter != null && readerResult == null),
             error = readerResult?.reason ?: if (chapter == null && !indexLoading) tr(when {
-                !noChapters -> "No hay capítulos de esta obra en este idioma."
+                !noChapters -> "Elige un capítulo en otro idioma."
                 official != null -> "La fuente muestra la ficha, pero la lectura está en la página oficial."
                 unavailable -> "Algunas fuentes no respondieron. Puedes volver a intentar."
                 else -> "Las fuentes consultadas no tienen capítulos públicos de esta obra."
@@ -1042,6 +1012,10 @@ class MainActivity : ComponentActivity() {
             fallbackPages = fallbackUris, work = inspectedWork ?: work,
             discussionEditions = discussionEditions,
             availableLanguages = availableLanguages,
+            episodeCounts = remember(allChapters) { allChapters.mapNotNull(ChapterLink::language)
+                .mapNotNull(ReadingLanguages::base).distinct().associateWith { value ->
+                    ChapterTimeline.merge(allChapters, value, preferredSource).size
+                } },
             onPublisher = official?.let { url -> {
                 runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
                 Unit
@@ -1060,6 +1034,7 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     withContext(Dispatchers.IO) { readingLog.started(edition) }
                     readingRevision++
+                    TrackedChapterSync.kick(context)
                 }
             },
             onPageRead = { page, total ->
