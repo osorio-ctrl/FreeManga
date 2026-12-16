@@ -1,4 +1,4 @@
-name: Verify the mango release and title search
+name: Verify regional catalogs and collectible previews
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -35,7 +35,24 @@ jobs:
                   ids=set(re.findall(r'episode_no=(\d+)',html))
                   assert len(ids) >= 6,(title,len(ids))
                   print(title,':',len(ids),'distinct episode links on the first official page.',flush=True)
-          with concurrent.futures.ThreadPoolExecutor() as pool: list(pool.map(verify,urls))
+          def regional(item):
+              name,url,pattern,minimum=item
+              matches=re.findall(pattern,get(url),re.IGNORECASE)
+              assert len(matches)>=minimum,(name,len(matches))
+              print(name,len(matches),"published references",flush=True)
+          endpoints=[
+              ('Fliptru episodes','https://fliptru.com.br/comic/multiverso-fliptru',r'class="chapter-list-item"',8),
+              ('Fliptru reader','https://fliptru.com.br/comic/multiverso-fliptru/001',r'class="comic_page_image ',2),
+              ('NAVER series','https://m.comic.naver.com/webtoon/list?titleId=726214',r'href="/webtoon/detail\?titleId=726214',4),
+              ('NAVER reader','https://m.comic.naver.com/webtoon/detail?titleId=726214&no=1',r'data-src="https://image-comic.pstatic.net/mobilewebimg/',6),
+              ('Jump+ public feed','https://shonenjumpplus.com/rss/series/9253191257982297919?free_only=1',r'<item>',1),
+              ('Jump+ episode','https://shonenjumpplus.com/episode/9253191257982513673',r'id="episode-json"',1),
+              ('CANVAS French','https://www.webtoons.com/fr/canvas',r'/fr/canvas/[^"]+/list\?title_no=',6),
+              ('CANVAS Chinese','https://www.webtoons.com/zh-hant/canvas',r'/zh-hant/canvas/[^"]+/list\?title_no=',6),
+          ]
+          with concurrent.futures.ThreadPoolExecutor() as pool:
+              list(pool.map(verify,urls))
+              list(pool.map(regional,endpoints))
           PY
   android:
     runs-on: ubuntu-24.04
@@ -44,7 +61,7 @@ jobs:
       - name: Prepare the upgrade and Android interactions
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-162/FreeManga.apk -o /tmp/previous.apk
+          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-163/FreeManga.apk -o /tmp/previous.apk
           cat >/tmp/mango-ui.py <<'PY'
           import re, subprocess, time, xml.etree.ElementTree as ET
           def adb(*args):
@@ -89,7 +106,20 @@ jobs:
           pick("Mango recipes","Recetas de mango")
           tap("View all","Ver todas")
           pick("Parfait de mango")
-          print("The mango collection opens from Profile.",flush=True)
+          tap("Parfait de mango")
+          pick("Card requirements","Requisitos de la carta")
+          buy=pick("Buy with mangoes","Comprar con mangos")
+          assert buy.get("enabled")=="false",buy.attrib
+          card=pick("Parfait de mango")
+          a,b,c,d=map(int,re.findall(r"\d+",card.get("bounds")))
+          x=(a+c)//2
+          y=(b+d)//2+48
+          adb("shell","input","swipe",str(x),str(y),str(x+74),str(y+52),"360")
+          pick("Card requirements","Requisitos de la carta")
+          adb("shell","input","tap","7",str(y))
+          pick("Close","Cerrar")
+          assert not any(n.get("text") in {"Card requirements","Requisitos de la carta"} for n in nodes())
+          print("A locked card opens, the purchase stays disabled, and tapping outside returns to the collection.",flush=True)
           PY
       - name: Verify search and recipe cards on Android
         uses: reactivecircus/android-emulator-runner@v2
@@ -104,9 +134,9 @@ jobs:
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 570 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-163/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 570 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-164/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=163'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=164'
             adb shell am force-stop com.osorio.freemanga
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
