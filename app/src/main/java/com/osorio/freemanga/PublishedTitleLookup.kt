@@ -91,10 +91,10 @@ internal class PublishedTitleLookup {
                 .toString().toRequestBody("application/json".toMediaType())
             val request = Request.Builder().url("https://graphql.anilist.co").post(body)
                 .header("User-Agent", "FreeManga/0.2 (public metadata client)").build()
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext LocalizedNames()
-                val data = JSONObject(response.peekBody(500_000L).string()).optJSONObject("data") ?: return@withContext LocalizedNames()
-                if (id != null) return@withContext data.optJSONObject("Media")?.let(::namesFromAni) ?: LocalizedNames()
+            http.newCall(request).readPublic { response ->
+                if (!response.isSuccessful) return@readPublic LocalizedNames()
+                val data = JSONObject(response.peekBody(500_000L).string()).optJSONObject("data") ?: return@readPublic LocalizedNames()
+                if (id != null) return@readPublic data.optJSONObject("Media")?.let(::namesFromAni) ?: LocalizedNames()
                 val keys = exact.map(CatalogPolicy::titleKey).filter(String::isNotBlank).toSet()
                 val candidates = data.optJSONObject("Page")?.optJSONArray("media")?.objects().orEmpty()
                 val matches = candidates.mapNotNull { item ->

@@ -60,7 +60,7 @@ internal object ReadingLanguages {
     fun sourceSupports(source: Source, language: String) = when (source.name) {
         "MangaDex" -> true
         "WEBTOON" -> webtoonLocale(language) != null
-        "ZonaTMO", "Uchuujin Mangas" -> base(language) == "es"
+        "ZonaTMO", "Uchuujin Mangas", "AnimeBbg" -> base(language) == "es"
         "MGeko" -> base(language) == "en"
         "Fliptru" -> base(language) == "pt"
         "NAVER WEBTOON" -> base(language) == "ko"
@@ -76,7 +76,7 @@ internal object ReadingLanguages {
                 ?: work.translations.firstOrNull { same(it, language) }
                 ?: work.language?.takeIf { work.translations.isEmpty() && same(it, language) }
             "WEBTOON" -> webtoonLanguage(work.url) ?: code(work.language)
-            "ZonaTMO", "Uchuujin Mangas" -> code(work.language) ?: "es"
+            "ZonaTMO", "Uchuujin Mangas", "AnimeBbg" -> code(work.language) ?: "es"
             "MGeko" -> code(work.language) ?: "en"
             else -> code(work.language)
         } ?: return null

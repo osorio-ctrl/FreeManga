@@ -111,13 +111,16 @@ internal object PublishedImages {
         if (selector.isBlank()) return Manifest(emptyList(), 0, chapter.expectedPages, "Reader layout not supported")
         val elements = doc.select(selector)
         val zona = chapter.source == "ZonaTMO"
+        val animeBbg = chapter.source == "AnimeBbg"
         val numbered = if (zona) elements.map {
             Regex("""(?i)^página\s+(\d+)$""").matchEntire(it.attr("alt"))?.groupValues?.get(1)?.toIntOrNull()
-        } else emptyList()
+        } else if (animeBbg) elements.map { it.closest("[data-page-num]")?.attr("data-page-num")?.toIntOrNull() }
+        else emptyList()
         val publishedNumbers = numbered.takeIf { it.isNotEmpty() && it.all { number -> number != null && number in 1..1000 } }
         val expected = chapter.expectedPages ?: doc.selectFirst("[data-page-count], [data-total-pages]")?.let {
             it.attr("data-page-count").ifBlank { it.attr("data-total-pages") }.toIntOrNull()?.takeIf { n -> n in 1..1000 }
-        } ?: publishedNumbers?.filterNotNull()?.maxOrNull()
+        } ?: if (animeBbg) doc.selectFirst(".abbgReader-pageNum")?.text()?.substringAfter('/')?.trim()
+            ?.toIntOrNull()?.takeIf { it in 1..1000 } else publishedNumbers?.filterNotNull()?.maxOrNull()
         val attributes = if (zona) listOf("src", "data-src", "data-original", "data-lazy-src", "data-url")
             else listOf("data-url", "data-original", "data-lazy-src", "data-src", "src")
         var rejected=0
@@ -125,21 +128,25 @@ internal object PublishedImages {
         for(element in elements){
             val value=attributes.asSequence()
                 .map{element.absUrl(it).trim()}.firstOrNull{
-                    validUrl(it)&&!it.toHttpUrlOrNull()!!.encodedPath.substringAfterLast('/').matches(
+                    validUrl(it) && (!animeBbg || it.toHttpUrlOrNull()?.let { img ->
+                        img.host.endsWith(".animebbg.net") && img.encodedPath.startsWith("/pub/")
+                    } == true) && !it.toHttpUrlOrNull()!!.encodedPath.substringAfterLast('/').matches(
                         Regex("(?i)(?:blank|spacer|loading|transparent|pixel|placeholder|no-image)(?:[-_][^.]*)?\\.[a-z0-9]+"))
                 }
             if(value==null)rejected++ else found.add(value)
         }
+        val publicSinglePage = chapter.source in setOf("WEBTOON", "NAVER WEBTOON", "Fliptru", "MGeko") &&
+            elements.size == 1 && found.size == 1
         val reason=when{
             found.isEmpty()->"No published reader pages"
             rejected>0->"Reader contains unresolved page images"
             publishedNumbers != null && publishedNumbers.withIndex().any { it.index + 1 != it.value } ->
                 "Reader page numbers are missing or out of order"
             expected!=null&&found.size!=expected->"Expected $expected pages; found "+found.size
-            expected==null&&found.size==1->"Single image without published page count; chapter completeness unknown"
+            expected==null&&found.size==1&&!publicSinglePage->"Single image without published page count; chapter completeness unknown"
             found.size>1000->"Reader manifest exceeds supported size"
             else->null
         }
-        return Manifest(found,rejected,expected,reason)
+        return Manifest(found,rejected,expected ?: if (publicSinglePage) 1 else null,reason)
     }
 }

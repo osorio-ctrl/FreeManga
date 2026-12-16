@@ -40,14 +40,19 @@ internal class PageBackdrop(private val layer: GraphicsLayer) {
 
     private var recorded = false
 
-    fun source(modifier: Modifier, frozen: Boolean = false) = modifier
+    fun source(modifier: Modifier, frozen: Boolean = false, capture: Boolean = true) = modifier
         .onGloballyPositioned { origin = it.positionInRoot() }
         .drawWithContent {
-            if (!frozen || !recorded) {
-                layer.record { this@drawWithContent.drawContent() }
-                recorded = true
+            if (!capture) {
+                recorded = false
+                drawContent()
+            } else {
+                if (!frozen || !recorded) {
+                    layer.record { this@drawWithContent.drawContent() }
+                    recorded = true
+                }
+                drawLayer(layer)
             }
-            drawLayer(layer)
         }
 
     fun draw(scope: androidx.compose.ui.graphics.drawscope.DrawScope, position: Offset) = with(scope) {

@@ -4,6 +4,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,6 +29,7 @@ object Sources {
         Source("ZonaTMO", "https://zonatmo.org/"),
         Source("WEBTOON", "https://www.webtoons.com/"),
         Source("MGeko", "https://www.mgeko.cc/"),
+        Source("AnimeBbg", "https://animebbg.net/"),
         Source("Fliptru", "https://fliptru.com.br/"),
         Source("NAVER WEBTOON", "https://m.comic.naver.com/"),
         Source("Shōnen Jump+", "https://shonenjumpplus.com/"),
@@ -176,6 +180,23 @@ object CatalogPolicy {
 }
 internal data class Fetch(val status: Status, val body: String = "", val reason: String? = null,
     val finalUrl:String?=null)
+internal suspend fun <T> Call.readPublic(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWith(Result.failure(e))
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            if (!continuation.isActive) {
+                response.close()
+                return
+            }
+            continuation.resumeWith(runCatching { response.use(read) })
+        }
+    })
+}
+
 internal suspend fun fetchPublic(client:OkHttpClient,url:String,accept:String,maxBytes:Long=2_000_000L,
     sameHostRedirects:Boolean=false):Fetch=withContext(Dispatchers.IO){
     val origin=Sources.host(url)?:return@withContext Fetch(Status.ERROR,reason="Invalid HTTPS URL")
@@ -190,21 +211,21 @@ internal suspend fun fetchPublic(client:OkHttpClient,url:String,accept:String,ma
             var next:String?=null
             val result=transport.newCall(Request.Builder().url(current)
                 .header("User-Agent","FreeManga/0.2 (public catalog client)")
-                .header("Accept",accept).build()).execute().use{r->
+                .header("Accept",accept).build()).readPublic{r->
                 val challenge=r.header("cf-mitigated").equals("challenge",true)
                 val code=r.code
                 val server=if(r.header("server")?.contains("cloudflare",true)==true)" (Cloudflare response)" else ""
-                if(challenge)return@use Fetch(Status.BLOCKED,reason="HTTP $code: Cloudflare challenge",finalUrl=current)
+                if(challenge)return@readPublic Fetch(Status.BLOCKED,reason="HTTP $code: Cloudflare challenge",finalUrl=current)
                 if(code in setOf(301,302,303,307,308)){
                     val target=r.header("Location")?.let{r.request.url.resolve(it)?.toString()}
                     if(sameHostRedirects&&target!=null&&Sources.host(target)==origin&&hop<4){
                         next=target
-                        return@use Fetch(Status.ERROR,reason="Redirect pending")
+                        return@readPublic Fetch(Status.ERROR,reason="Redirect pending")
                     }
-                    return@use Fetch(Status.ERROR,reason="HTTP $code: redirect not permitted or limit reached",finalUrl=current)
+                    return@readPublic Fetch(Status.ERROR,reason="HTTP $code: redirect not permitted or limit reached",finalUrl=current)
                 }
                 if(code in setOf(401,402,403,407,429,451))
-                    return@use Fetch(Status.BLOCKED,reason="HTTP $code$server",finalUrl=current)
+                    return@readPublic Fetch(Status.BLOCKED,reason="HTTP $code$server",finalUrl=current)
                 val bytes=r.peekBody(maxBytes+1).bytes()
                 val body=bytes.toString(Charsets.UTF_8)
                 val status=CatalogPolicy.status(code,body,false)
@@ -238,6 +259,7 @@ internal interface CatalogExtractor {
     suspend fun metadata(work:Work):CatalogResult=CatalogResult(source,emptyList(),Status.EMPTY,"No metadata adapter")
     suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
     suspend fun inspect(work: Work): WorkInspection = WorkInspection(work, chapters(work))
+    suspend fun inspect(work: Work, preview: suspend (WorkInspection) -> Unit): WorkInspection = inspect(work)
     suspend fun chapters(work: Work): ChapterResult =
         ChapterResult(emptyList(), Status.EMPTY, false, "Chapter index not supported")
 }
@@ -389,13 +411,18 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
 
     override suspend fun chapters(work: Work) = inspect(work).chapters
 
-    override suspend fun inspect(work: Work): WorkInspection {
+    override suspend fun inspect(work: Work) = inspect(work) {}
+
+    override suspend fun inspect(work: Work, preview: suspend (WorkInspection) -> Unit): WorkInspection {
         if (Sources.match(work.url) != source) return WorkInspection(work, ChapterResult(emptyList(), Status.ERROR, false, "Invalid source"))
         val response = fetchPublic(client, work.url, "text/html",12_000_000L)
         if(response.status != Status.OK) return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
-        val doc = Jsoup.parse(response.body, work.url)
-        val rows = EpisodeIndex.parse(response.body, work, source).toMutableList()
-        val latestEpisode = if (source.name == "WEBTOON") rows.maxByOrNull {
+        val doc = Jsoup.parse(response.body, response.finalUrl ?: work.url)
+        val rows = EpisodeIndex.parse(doc, work, source).toMutableList()
+        val first = ChapterOrder.sorted(rows)
+        if (first.isNotEmpty()) preview(WorkInspection(work, ChapterResult(first, Status.OK, false)))
+        val firstNext = CatalogNavigation.next(doc, source, work.url)
+        val latestEpisode = if (source.name == "WEBTOON" && firstNext != null) rows.maxByOrNull {
             EpisodeIndex.webtoonEpisode(it.url) ?: 0
         } else null
         // The official viewer menu can provide the full published index in one request.
@@ -404,22 +431,24 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
             if (viewer.status == Status.OK) rows += EpisodeIndex.parse(viewer.body, work, source)
         }
         val episodeIds = rows.mapNotNull { EpisodeIndex.webtoonEpisode(it.url) }.toSet()
-        val viewerComplete = latestEpisode != null && episodeIds.isNotEmpty() && episodeIds.min() == 1 &&
-            episodeIds.max() == episodeIds.size
+        val highest = latestEpisode?.let { EpisodeIndex.webtoonEpisode(it.url) }
+        val viewerComplete = highest != null && episodeIds.size == highest && episodeIds.minOrNull() == 1 &&
+            episodeIds.maxOrNull() == highest
         val visited = mutableSetOf(work.url)
         val workPath = work.url.toHttpUrlOrNull()?.encodedPath
-        var next = if (viewerComplete) null else CatalogNavigation.next(doc,source,work.url)
+        var next = if (viewerComplete) null else firstNext
         var pagesRead=1
         var partialReason:String?=null
         while (next != null && workPath == next.toHttpUrlOrNull()?.encodedPath &&
             Sources.match(next) == source && visited.add(next) && pagesRead<100) {
             val page = fetchPublic(client, next, "text/html",12_000_000L)
             if (page.status != Status.OK){partialReason=page.reason;break}
-            rows += EpisodeIndex.parse(page.body, work, source)
-            val current=next
-            next = CatalogNavigation.next(Jsoup.parse(page.body,current),source,current)
+            val current = next
+            val pageDoc = Jsoup.parse(page.body, page.finalUrl ?: current)
+            rows += EpisodeIndex.parse(pageDoc, work, source)
+            next = CatalogNavigation.next(pageDoc, source, current)
             pagesRead++
-            if (next != null) delay(1000)
+            if (next != null) delay(250)
         }
         if(next!=null&&partialReason==null)partialReason="Chapter index continuation remains"
         val declaredTotal=doc.selectFirst("[data-total-chapters], [data-chapter-count]")?.let{
@@ -584,7 +613,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val a
 
     override suspend fun inspect(work: Work) = inspect(work) {}
 
-    suspend fun inspect(work: Work, onPreview: suspend (WorkInspection) -> Unit): WorkInspection {
+    override suspend fun inspect(work: Work, onPreview: suspend (WorkInspection) -> Unit): WorkInspection {
         val updated = metadata(work).works.firstOrNull()?.let { CatalogPolicy.mergeMetadata(work, it) } ?: work
         if (MangaDexSupport.hidden(updated)) {
             return WorkInspection(updated, ChapterResult(emptyList(), Status.EMPTY, true, MangaDexSupport.externalReaderReason))
@@ -660,11 +689,13 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
         when (it.name) {
             "MangaDex" -> MangaDexExtractor(client, allowAdult)
             "ZonaTMO" -> TmoExtractor(it, client)
+            "AnimeBbg" -> AnimeBbgExtractor(it, client)
             in RegionalCatalog.names -> RegionalCatalog(it, client)
             else -> PublicHtmlExtractor(it, client)
         }
     }
     private val limit = Semaphore(3)
+    private val inspectLimit = Semaphore(3)
     private val searchLimit = Semaphore(6)
     private val webtoonSearchLimit = Semaphore(4)
     private val lastGood = object : LinkedHashMap<String, List<Work>>(64, .75f, true) {
@@ -695,7 +726,7 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
             else -> searchLimit
         }
         return permits.withPermit {
-            try {
+            withContext(Dispatchers.Default) { try {
                 val page = when {
                     language != null && !ReadingLanguages.sourceSupports(source, language) ->
                         CatalogResult(source, emptyList(), Status.EMPTY)
@@ -709,6 +740,7 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
             }
             catch(e:CancellationException){throw e}
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
+            }
         }
     }
     internal suspend fun searchDiscovery(source: Source, query: String?, cursor: String?, locale: String): CatalogResult {
@@ -756,8 +788,11 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
     internal suspend fun inspect(work: Work, onPreview: suspend (WorkInspection) -> Unit = {}): WorkInspection {
         val adapter=adapters.firstOrNull{it.source.name==work.source && Sources.match(work.url)?.name==work.source}
             ?: return WorkInspection(work, ChapterResult(emptyList(),Status.ERROR,false,"Invalid source"))
-        return limit.withPermit {
-            if (adapter is MangaDexExtractor) adapter.inspect(work, onPreview) else adapter.inspect(work)
+        val caller = currentCoroutineContext().minusKey(Job)
+        return inspectLimit.withPermit {
+            withContext(Dispatchers.Default) {
+                adapter.inspect(work) { result -> withContext(caller) { onPreview(result) } }
+            }
         }
     }
     internal suspend fun firstChapters(work: Work): List<ChapterLink> {

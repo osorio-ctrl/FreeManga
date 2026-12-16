@@ -1,6 +1,8 @@
 package com.osorio.freemanga
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -56,7 +58,19 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
         if (!MangaDexSupport.uuid.matches(id))
             return@withContext ReaderResult(reason="Identificador de capítulo inválido.")
         try{
-            val metadata=json("https://api.mangadex.org/chapter/$id?includes%5B%5D=scanlation_group").getJSONObject("data")
+            val metadataUrl = "https://api.mangadex.org/chapter/$id?includes%5B%5D=scanlation_group"
+            val manifestUrl = "https://api.mangadex.org/at-home/server/$id?forcePort443=true"
+            val (metadata, publishedManifest) = coroutineScope {
+                val metadataRequest = async { json(metadataUrl).getJSONObject("data") }
+                val publicManifest = chapter.expectedPages?.takeIf { it > 0 }?.let {
+                    async {
+                        try { Result.success(json(manifestUrl)) }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: MangaDexResponseException) { Result.failure(e) }
+                    }
+                }
+                metadataRequest.await() to publicManifest?.await()
+            }
             val attrs=metadata.getJSONObject("attributes")
             val external = attrs.optString("externalUrl").takeUnless { attrs.isNull("externalUrl") || it.isBlank() }
             if (external != null) {
@@ -74,7 +88,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
                     if(name.isNotBlank())groups.add(name) else groups.add("Grupo "+r.optString("id"))
                 }
             }
-            val data=json("https://api.mangadex.org/at-home/server/$id?forcePort443=true")
+            val data = publishedManifest?.getOrThrow() ?: json(manifestUrl)
             val root=data.getString("baseUrl").toHttpUrlOrNull()?:error("Invalid server")
             require(MangaDexSupport.delivery(root) && root.query == null && root.fragment == null) {
                 "Servidor de lectura no compatible"

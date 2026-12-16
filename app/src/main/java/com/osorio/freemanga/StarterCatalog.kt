@@ -15,6 +15,11 @@ internal object StarterCatalog {
         ranks = mapOf("publisher:zona-audience" to 1, "publisher:zona-genres" to 1))
     val works=listOf(
         frieren,
+        Work("Quiero matar a mi esposa en la mazmorra",
+            "https://animebbg.net/obras/quiero-matar-a-mi-esposa-en-la-mazmorra.5057/", "AnimeBbg",
+            "https://data.animebbg.net/abbg_catalog/covers/5/5057.jpg", "es",
+            aliases = listOf("Yome wo Dungeon de Koroshitai", "嫁をダンジョンで殺したい", "I want to kill my wife in a dungeon"),
+            category = "Manga", references = listOf("manga-one:28639")),
         item("Goblin Inc.", "/en/action/goblin-inc/list?title_no=11544",
             "/20261110_5/1794282133512PvPCW_PNG/3Goblin_Inc__Landing_Page_Character.png"),
         item("The Otherworldly Family Man", "/en/fantasy/the-otherworldly-family-man/list?title_no=10750",

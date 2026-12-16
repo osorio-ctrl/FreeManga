@@ -102,9 +102,11 @@ internal fun LocalComicReader(
         }
     }
     val openMenu = { commentsOpen = false; menuOpen = true }
+    val closeMenu = { commentsOpen = false; menuOpen = false }
+    val changeMenu by rememberUpdatedState(if (menuOpen) closeMenu else openMenu)
     val layer = rememberGraphicsLayer()
     val backdrop = remember(layer) { PageBackdrop(layer) }
-    val chapterIndex = chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1
+    val chapterIndex = remember(chapter, chapters) { chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1 }
     val previous = if (chapterIndex > 0) chapters[chapterIndex - 1] else null
     val next = if (chapterIndex in 0 until chapters.lastIndex) chapters[chapterIndex + 1] else null
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -147,29 +149,31 @@ internal fun LocalComicReader(
         BackHandler(menuOpen) {
             if (commentsOpen) commentsOpen = false else menuOpen = false
         }
-        Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
-            val reading = Modifier.fillMaxSize()
-                .then(if (menuOpen) Modifier else Modifier.pointerInput(mode) {
-                    awaitEachGesture {
-                        val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val threshold = if (mode == "vertical") 56.dp.toPx() else size.width * .43f
-                        do {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == first.id } ?: break
-                            val dx = change.position.x - first.position.x
-                            val dy = change.position.y - first.position.y
-                            val opens = dx >= threshold && dx > abs(dy) * 1.55f
-                            if (opens) change.consume()
-                            if (!change.pressed) {
-                                if (opens) openMenu()
-                                break
-                            }
-                        } while (true)
+        val readerGesture = Modifier.pointerInput(mode, menuOpen) {
+            awaitEachGesture {
+                val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val threshold = if (menuOpen) (size.width * .28f).coerceAtLeast(56.dp.toPx())
+                    else if (mode == "vertical") 56.dp.toPx() else size.width * .43f
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == first.id } ?: break
+                    val dx = (change.position.x - first.position.x) * if (menuOpen) -1 else 1
+                    val dy = change.position.y - first.position.y
+                    val accepted = dx >= threshold && dx > abs(dy) * 1.55f
+                    if (accepted) change.consume()
+                    if (!change.pressed) {
+                        if (accepted) changeMenu()
+                        break
                     }
-                }).semantics {
-                    customActions = listOf(CustomAccessibilityAction("Abrir menú de lectura") { openMenu(); true })
-                }
-            Box(backdrop.source(reading), contentAlignment = Alignment.Center) {
+                } while (true)
+            }
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds().then(readerGesture).semantics {
+            customActions = listOf(CustomAccessibilityAction(
+                if (menuOpen) "Cerrar menú de lectura" else "Abrir menú de lectura") { changeMenu(); true })
+        }) {
+            Box(backdrop.source(Modifier.fillMaxSize(), frozen = true, capture = menuOpen),
+                contentAlignment = Alignment.Center) {
                 when {
                     loading -> CircularProgressIndicator()
                     error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
@@ -206,7 +210,7 @@ internal fun LocalComicReader(
                             }, {
                                 onChapter(it)
                                 menuOpen = false
-                            }, onLanguage, onSource, { menuOpen = false }, onClose)
+                            }, onLanguage, onSource, closeMenu, onClose)
                     }
                 }
             }
@@ -444,8 +448,8 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
     onSource: (String) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit,
 ) {
     val list = rememberLazyListState()
-    val index = chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1
-    LaunchedEffect(chapter, language, index, comments) {
+    val index = remember(chapter, chapters) { chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1 }
+    LaunchedEffect(chapter, language, comments) {
         if (index >= 0 && !comments) list.scrollToItem(index)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 18.dp, vertical = 10.dp),

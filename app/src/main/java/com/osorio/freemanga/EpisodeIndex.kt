@@ -24,9 +24,11 @@ object EpisodeIndex {
             else -> false
         }
     }
-    fun parse(html:String, work:Work, source:Source):List<ChapterLink>{
-        if(Sources.match(work.url)!=source)return emptyList()
-        val doc=Jsoup.parse(html,work.url)
+    fun parse(html: String, work: Work, source: Source): List<ChapterLink> =
+        parse(Jsoup.parse(html, work.url), work, source)
+
+    internal fun parse(doc: org.jsoup.nodes.Document, work: Work, source: Source): List<ChapterLink> {
+        if (Sources.match(work.url) != source) return emptyList()
         doc.select("script,iframe,object,embed,aside,[role=advertisement]").remove()
         val pageLang=ReadingLanguages.webtoonLanguage(work.url)?:doc.selectFirst("html")?.attr("lang")?.takeIf{it.isNotBlank()}?:work.language
         val root=work.url.toHttpUrlOrNull()?:return emptyList()
@@ -104,6 +106,7 @@ internal object ContentProfiles{
         "WEBTOON" to ContentProfile("#_listUl, #_episodeList",".subj, h1","#_imageList img._images"),
         "NAVER WEBTOON" to ContentProfile("", "h1, .title_bx", "img.toon_image"),
         "Shōnen Jump+" to ContentProfile("", "h1", ""),
+        "AnimeBbg" to ContentProfile(".abbgChList", "h1", ".abbgReader-page img.abbgReader-img"),
         "Fliptru" to ContentProfile(".chapter-list-item", "h1", ".comic_page_image img"),
         "MGeko" to ContentProfile("#chapterlist, .chapter-list, #c_list","h1, .novel-title","img.mgr-page"),
     )

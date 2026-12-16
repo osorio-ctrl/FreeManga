@@ -31,7 +31,7 @@ internal object EditionCompatibility {
         val right = b.groupBy { it.substringBefore(':') }
         // One provider's unique work ID must not be bridged by a similar title.
         return left.keys.intersect(right.keys).any { namespace ->
-            namespace in setOf("md", "mal", "al", "mu") && left.getValue(namespace).none { it in right.getValue(namespace) }
+            namespace in setOf("md", "mal", "al", "mu", "manga-one") && left.getValue(namespace).none { it in right.getValue(namespace) }
         }
     }
 

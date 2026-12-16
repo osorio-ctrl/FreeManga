@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
     val menuTransition = remember { Animatable(0f) }
     fun navigate(page:Int, vertical: Boolean = false){
         val target=page.coerceIn(0,NavigationPages.count-1)
+        if (target == navigationDestination || (target == pager.settledPage && navigationDestination == null && !pager.isScrollInProgress)) return
         navigationJob?.cancel()
         navigationDestination=target
         navigationJob=navigationScope.launch{
@@ -235,7 +236,7 @@ class MainActivity : ComponentActivity() {
         navigate(1)
     }
     LaunchedEffect(newsIntent) { if(newsIntent>0)navigate(2) }
-    LaunchedEffect(pager.settledPage){if(pager.settledPage !in 0..1)search=false}
+    LaunchedEffect(pager.settledPage) { if (pager.settledPage !in 0..1 && pager.settledPage != 6) search = false }
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -336,7 +337,8 @@ class MainActivity : ComponentActivity() {
             genreNext = result.next?.toIntOrNull()
         } finally { genreLoading = false }
     }
-    val homeIndex by produceState(CatalogLocalIndex(localized(StarterCatalog.works), language),
+    val initialHomeIndex = remember(language) { CatalogLocalIndex(localized(StarterCatalog.works), language) }
+    val homeIndex by produceState(initialHomeIndex,
         feedSeed, feedBatch.works, language, correctedMetadata, zonaMetadata) {
         value = withContext(Dispatchers.Default) {
             CatalogLocalIndex(localized(feedSeed + feedBatch.works), language).also { it.shelves }
@@ -393,7 +395,8 @@ class MainActivity : ComponentActivity() {
             }.sortedBy(CatalogPolicy::popularityRank).take(20)
         }
     }
-    val starterSearch by produceState(CatalogLocalIndex(StarterCatalog.works, language), feedSeed, language) {
+    val initialStarterIndex = remember(language) { CatalogLocalIndex(StarterCatalog.works, language) }
+    val starterSearch by produceState(initialStarterIndex, feedSeed, language) {
         value = withContext(Dispatchers.Default) { CatalogLocalIndex(StarterCatalog.combine(feedSeed), language) }
     }
     val indexedSearch by produceState(emptyList<String>() to emptySearchIndex,
@@ -412,12 +415,15 @@ class MainActivity : ComponentActivity() {
     val results by produceState(emptyList<Work>(), searchIndex, queries) {
         value = withContext(Dispatchers.Default) { searchIndex.findRanked(queries) }
     }
-    val rankedResults = remember(results, enabledContent, zonaMetadata, correctedMetadata, searchIndex) {
-        results.filter { visible(it, searchIndex.identity) }
+    val filteredSearch by produceState(emptyList<Work>() to false, results, enabledContent, zonaMetadata,
+        correctedMetadata, searchIndex) {
+        value = withContext(Dispatchers.Default) {
+            results.filter { visible(it, searchIndex.identity) } to results.any {
+                !enabledContent.containsAll(ContentPreferences.restrictions(applyCorrection(it)))
+            }
+        }
     }
-    val hiddenSearch = remember(results, enabledContent, zonaMetadata, correctedMetadata) {
-        results.any { !enabledContent.containsAll(ContentPreferences.restrictions(applyCorrection(it))) }
-    }
+    val (rankedResults, hiddenSearch) = filteredSearch
     val directResults by rememberUpdatedState(results.isNotEmpty())
     LaunchedEffect(searchSession) {
         val requested = queries.singleOrNull()?.takeUnless { genreSearch } ?: return@LaunchedEffect
@@ -434,9 +440,23 @@ class MainActivity : ComponentActivity() {
     }
     fun sameSavedEdition(a: Work, b: Work) = ReadingLanguages.code(a.language) == ReadingLanguages.code(b.language) &&
         (homeIndex.identity.same(a, b) || searchIndex.identity.same(a, b) || EditionCompatibility.sameWork(a, b))
-    fun isSaved(w: Work) = remote.any { sameSavedEdition(it, w) }
+    val savedWorks = remote.toList()
+    val savedLookup = remember(savedWorks, homeIndex, searchIndex) {
+        savedWorks.groupBy { ReadingLanguages.code(it.language) }.mapValues { (_, editions) ->
+            val keys = editions.flatMap { homeIndex.identity.editions(it) + searchIndex.identity.editions(it) }
+                .mapTo(hashSetOf(), CatalogStore::workKey)
+            keys to editions
+        }
+    }
+    val favoriteCache = remember(savedLookup, homeIndex, searchIndex) { mutableMapOf<Pair<String, String?>, Boolean>() }
+    fun isSaved(w: Work): Boolean {
+        val locale = ReadingLanguages.code(w.language)
+        val (keys, equivalents) = savedLookup[locale] ?: return false
+        val key = CatalogStore.workKey(w)
+        return key in keys || favoriteCache.getOrPut(key to locale) { equivalents.any { sameSavedEdition(it, w) } }
+    }
     fun toggleWork(w: Work) {
-        if (isSaved(w)) remote.removeAll { sameSavedEdition(it, w) } else remote.add(w)
+        if (remote.any { sameSavedEdition(it, w) }) remote.removeAll { sameSavedEdition(it, w) } else remote.add(w)
         persistRemote()
     }
     LaunchedEffect(catalogRevision,language){
@@ -682,9 +702,11 @@ class MainActivity : ComponentActivity() {
 
         // Let a published or cached chapter open while discovery and index refresh keep running.
         openAvailable(waitForPosition = true)
-        val snapshot = feedSeed + feedBatch.works + searchBatch.works + remote.toList() + readingStats.works
+        val snapshot = homeIndex.identity.editions(work) + searchIndex.identity.editions(work) +
+            starterSearch.identity.editions(work) + savedWorks + readingStats.works
         val known = withContext(Dispatchers.Default) {
-            WorkIdentity(snapshot + work, currentLocale).editions(work)
+            val related = snapshot.filter { EditionCompatibility.possibleWork(work, it) }
+            WorkIdentity(listOf(work) + related, currentLocale).editions(work)
                 .filter { CatalogStore.valid(it) && !MangaDexSupport.hidden(it) }
         }
         coroutineScope {
@@ -778,7 +800,7 @@ class MainActivity : ComponentActivity() {
     }
 
     val displayedChapter = actualChapter ?: readingChapter
-    val actualEdition = selectedWork?.let { work ->
+    val actualEdition = remember(selectedWork, displayedChapter, editionIndices, inspectedWork) { selectedWork?.let { work ->
         val chapter = displayedChapter ?: return@let work
         val owningEdition = editionIndices.values.firstOrNull { index ->
             index.work.source == chapter.source && index.chapters.chapters.any {
@@ -786,7 +808,7 @@ class MainActivity : ComponentActivity() {
             }
         }?.work ?: inspectedWork ?: work
         owningEdition.copy(language = ReadingLanguages.code(chapter.language) ?: owningEdition.language)
-    }
+    } }
     LaunchedEffect(selectedWork, displayedChapter, readerResult?.chapter) {
         val origin = selectedWork ?: return@LaunchedEffect
         val chapter = displayedChapter ?: return@LaunchedEffect
@@ -884,10 +906,13 @@ class MainActivity : ComponentActivity() {
                         }
                         3,4 -> {
                             val history = page == 4
-                            val entries = (if (history) readingStats.works else remote.toList())
-                                .map(::applyCorrection).filter { visible(it, homeIndex.identity) }
-                            val books = remember(entries, homeIndex, language) {
-                                WorkIdentity(entries + entries.flatMap(homeIndex.identity::editions), language).libraryEditions(entries)
+                            val records = if (history) readingStats.works else savedWorks
+                            val books by produceState(emptyList<Work>(), records, homeIndex, language, enabledContent,
+                                correctedMetadata, zonaMetadata) {
+                                value = withContext(Dispatchers.Default) {
+                                    val entries = records.map(::applyCorrection).filter { visible(it, homeIndex.identity) }
+                                    WorkIdentity(entries + entries.flatMap(homeIndex.identity::editions), language).libraryEditions(entries)
+                                }
                             }
                             LibraryBooks(books, history, topSpace, bottomSpace, ::isSaved, { selectBook(it) }, ::toggleWork) { book ->
                                 val editions = readingStats.works.filter { sameSavedEdition(it, book) }
@@ -985,9 +1010,11 @@ class MainActivity : ComponentActivity() {
         }
         val edition = actualEdition ?: work
         val official = MangaDexSupport.officialReader(inspectedWork ?: work)
-        val alternateCopy = chapter?.let { ChapterTimeline.alternatives(it, allChapters).firstOrNull() }
+        val alternateCopy = remember(chapter, allChapters) { chapter?.let { ChapterTimeline.alternatives(it, allChapters).firstOrNull() } }
         val noChapters = allChapters.isEmpty()
         val unavailable = editionIndices.values.any { it.chapters.status in setOf(Status.ERROR, Status.BLOCKED) }
+        val discussionEditions = remember(editionIndices) { editionIndices.values.map(WorkInspection::work) }
+        val availableLanguages = remember(allChapters) { allChapters.mapNotNull { ReadingLanguages.base(it.language) }.distinct() }
         LocalComicReader(imageUris, chapter?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork ?: work).title, chapter = chapter, chapters = timeline,
             sources = sourceOptions, readerLanguage = readerLanguage, searchingChapters = indexLoading,
@@ -999,8 +1026,8 @@ class MainActivity : ComponentActivity() {
                 else -> "Las fuentes consultadas no tienen capítulos públicos de esta obra."
             }) else null,
             fallbackPages = fallbackUris, work = inspectedWork ?: work,
-            discussionEditions = editionIndices.values.map(WorkInspection::work),
-            availableLanguages = allChapters.mapNotNull { ReadingLanguages.base(it.language) }.distinct(),
+            discussionEditions = discussionEditions,
+            availableLanguages = availableLanguages,
             onPublisher = official?.let { url -> {
                 runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
                 Unit

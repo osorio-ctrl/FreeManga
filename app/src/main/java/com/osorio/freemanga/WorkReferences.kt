@@ -14,6 +14,7 @@ internal object WorkReferences {
         fun ref(name: String, value: String?) = value?.takeIf(id::matches)?.let { "$name:$it" }
         return when (url.host.removePrefix("www.")) {
             "mangadex.org" -> path.getOrNull(1)?.takeIf { path.first() in setOf("title", "manga") && MangaDexSupport.uuid.matches(it) }?.let { "md:$it" }
+            "manga-one.com" -> if (path.first() == "manga") ref("manga-one", path.getOrNull(1)?.takeIf { it.all(Char::isDigit) }) else null
             "myanimelist.net" -> if (path.first() == "manga") ref("mal", path.getOrNull(1)) else null
             "anilist.co" -> if (path.first() == "manga") ref("al", path.getOrNull(1)) else null
             "mangaupdates.com" -> if (path.first() == "series") ref("mu", path.getOrNull(1)) else null

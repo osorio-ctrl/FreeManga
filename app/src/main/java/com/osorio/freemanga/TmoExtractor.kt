@@ -1,5 +1,6 @@
 package com.osorio.freemanga
 
+import kotlinx.coroutines.delay
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -81,20 +82,46 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
 
     override suspend fun chapters(work: Work): ChapterResult = inspect(work).chapters
 
-    override suspend fun inspect(work: Work): WorkInspection {
-        if(Sources.match(work.url)!=source||work.source!=source.name)
-            return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Work/source identity mismatch"))
-        val response = fetchPublic(client, work.url, "text/html", 12_000_000L,sameHostRedirects=true)
+    override suspend fun inspect(work: Work) = inspect(work) {}
+
+    override suspend fun inspect(work: Work, preview: suspend (WorkInspection) -> Unit): WorkInspection {
+        if (Sources.match(work.url) != source || work.source != source.name)
+            return WorkInspection(work, ChapterResult(emptyList(), Status.ERROR, false, "Work/source identity mismatch"))
+        val response = fetchPublic(client, work.url, "text/html", 12_000_000L, sameHostRedirects = true)
         if (response.status != Status.OK)
             return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
-        return inspectPublished(work,response.body,response.finalUrl?:work.url)
+        val url = response.finalUrl ?: work.url
+        val doc = Jsoup.parse(response.body, url)
+        val first = inspectDocument(work, doc)
+        if (first.chapters.complete) return first
+        var next = CatalogNavigation.next(doc, source, url)
+        if (next == null) return first
+        if (first.chapters.chapters.isNotEmpty()) preview(first)
+        val rows = first.chapters.chapters.toMutableList()
+        val path = url.toHttpUrlOrNull()?.encodedPath
+        val visited = hashSetOf(url)
+        var warning = first.chapters.reason
+        while (next != null && next.toHttpUrlOrNull()?.encodedPath == path && visited.size < 35 && visited.add(next)) {
+            val responsePage = fetchPublic(client, next, "text/html", 12_000_000L, sameHostRedirects = true)
+            if (responsePage.status != Status.OK) { warning = responsePage.reason; break }
+            val page = Jsoup.parse(responsePage.body, responsePage.finalUrl ?: next)
+            rows += publishedChapters(page)
+            next = CatalogNavigation.next(page, source, next)
+            if (next != null) delay(300)
+        }
+        val combined = inspection(first.work, rows, declaredChapterCount(doc), uniqueNumbers = true)
+        return if (combined.chapters.complete) combined else combined.copy(chapters = combined.chapters.copy(
+            reason = warning ?: combined.chapters.reason))
     }
 
     /** One public series document yields both metadata and an index under the same work URL. */
     internal fun inspectPublished(work:Work,html:String,baseUrl:String=work.url):WorkInspection {
         if(Sources.match(work.url)!=source||work.source!=source.name)
             return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Work/source identity mismatch"))
-        val doc=Jsoup.parse(html,baseUrl)
+        return inspectDocument(work, Jsoup.parse(html,baseUrl))
+    }
+
+    private fun inspectDocument(work: Work, doc: Document): WorkInspection {
         val pageTitle=sequenceOf(
             doc.selectFirst("h1.zt-hd__title")?.text(),
             doc.selectFirst("meta[property=og:title]")?.attr("content")
@@ -115,7 +142,12 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             aliases=(work.aliases+work.title+WorkReferences.aliases(doc)).filter{it!=pageTitle}.distinct(),
             references=(work.references+WorkReferences.fromDocument(doc)).distinct())
         val declared=declaredChapterCount(doc)
-        val chapters = doc.select("li[data-chapter-number] a[href], a.zt-hd__btn--primary[href]").mapNotNull { link ->
+        val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists})
+        return inspection(result, publishedChapters(doc), declared, uniqueNumbers = true)
+    }
+
+    private fun publishedChapters(doc: Document): List<ChapterLink> =
+        doc.select("li[data-chapter-number] a[href], a.zt-hd__btn--primary[href]").mapNotNull { link ->
             val url = link.absUrl("href")
             val path = url.toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null
             if (Sources.match(url) != source || !zonaUpload.matches(path)) return@mapNotNull null
@@ -124,9 +156,6 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 ?: return@mapNotNull null
             ChapterLink(path.trimEnd('/').substringAfterLast('/'), "Capítulo $number", number, null, "es", url, source.name)
         }.distinctBy(CatalogPolicy::chapterKey)
-        val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists})
-        return inspection(result,chapters,declared,uniqueNumbers=true)
-    }
 
     private fun declaredChapterCount(doc:Document):Int?{
         return doc.select(".zt-hd__stats li").firstOrNull{it.select("span").text().contains("Capítulo",true)}

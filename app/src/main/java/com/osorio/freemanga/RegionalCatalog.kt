@@ -88,12 +88,14 @@ internal class RegionalCatalog(override val source: Source, private val client: 
             category = category)
     }
 
-    override suspend fun inspect(work: Work): WorkInspection {
+    override suspend fun inspect(work: Work) = inspect(work) {}
+
+    override suspend fun inspect(work: Work, preview: suspend (WorkInspection) -> Unit): WorkInspection {
         if (Sources.match(work.url) != source) return inspection(work, emptyList(), Status.ERROR, false, "Invalid source")
         val reply = fetch(work.url)
         if (reply.status != Status.OK) return inspection(work, emptyList(), reply.status, false, reply.reason)
         val doc = Jsoup.parse(reply.body, reply.finalUrl ?: work.url)
-        if (language == "ja") return jumpIndex(work, doc)
+        if (language == "ja") return jumpIndex(work, doc, preview)
         val root = work.url.toHttpUrl()
         val seriesId = root.queryParameter("titleId")
         val title = doc.selectFirst(if (language == "pt") "meta[property=og:title]" else ".title_bx h2, .title_bx h1")
@@ -132,6 +134,7 @@ internal class RegionalCatalog(override val source: Source, private val client: 
             if (sameSeries && number != null) number to url.toString() else null
         }.minByOrNull { it.first }
         var next = next(doc, 1)
+        if (next != null && found.isNotEmpty()) preview(inspection(updated, found, Status.OK, false))
         var failure: String? = null
         while (next != null && visited.size < 20 && visited.add(next.second)) {
             val (number, url) = next
@@ -146,7 +149,7 @@ internal class RegionalCatalog(override val source: Source, private val client: 
         return inspection(updated, found, Status.OK, next == null && failure == null, failure)
     }
 
-    private suspend fun jumpIndex(work: Work, doc: Document): WorkInspection {
+    private suspend fun jumpIndex(work: Work, doc: Document, preview: suspend (WorkInspection) -> Unit): WorkInspection {
         val product = jumpProduct(doc) ?: return inspection(work, emptyList(), Status.EMPTY, false, "No public episode metadata")
         val series = product.optJSONObject("series")
         val seriesId = series?.optString("id")?.takeIf { it.matches(Regex("[0-9]+")) }
@@ -160,13 +163,16 @@ internal class RegionalCatalog(override val source: Source, private val client: 
             it.absUrl("href").toHttpUrlOrNull()
         }.firstOrNull { Sources.match(it.toString()) == source && it.encodedPath == "/rss/series/$seriesId" &&
             it.queryParameter("free_only") == "1" }
+        if (feedUrl != null && known.isNotEmpty()) preview(inspection(updated, known, Status.OK, false))
         val feed = feedUrl?.let { fetch(it.toString(), "application/rss+xml") }
         if (feed == null || feed.status != Status.OK) return inspection(updated, known, Status.OK, false, feed?.reason)
         val publicRows = Jsoup.parse(feed.body, feedUrl.toString(), Parser.xmlParser()).select("item").mapNotNull { item ->
             val url = item.selectFirst("link")?.text()?.toHttpUrlOrNull() ?: return@mapNotNull null
             if (Sources.match(url.toString()) != source || !url.encodedPath.matches(jumpEpisode)) return@mapNotNull null
             val name = item.selectFirst("title")?.text().orEmpty()
-            chapter(url.toString(), name, episodeNumber(name, ""))
+            val label = item.selectFirst("description")?.text().orEmpty()
+            chapter(url.newBuilder().query(null).fragment(null).build().toString(), name,
+                episodeNumber(name, "") ?: episodeNumber(label, ""))
         }
         return inspection(updated, known + publicRows, Status.OK, false)
     }

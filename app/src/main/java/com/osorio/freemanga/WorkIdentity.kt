@@ -41,11 +41,11 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
         val groups=originals.indices.groupBy{root(it)}.values
         works=groups.map{ids->
             val editions=ids.map{originals[it]}
-            val best=editions.sortedWith(compareByDescending<Work>{it.verified}
+            val best=editions.minWith(compareByDescending<Work>{it.verified}
                 .thenByDescending { ReadingLanguages.same(it.language, preferredLanguage) }
                 .thenByDescending { it.source == "ZonaTMO" }
                 .thenByDescending{it.cover!=null}
-                .thenByDescending{CatalogPolicy.popularityRank(it) != null}).first()
+                .thenByDescending{CatalogPolicy.popularityRank(it) != null})
             val display=best.copy(
                 aliases=editions.flatMap{listOf(it.title)+it.aliases}.filter{it!=best.title}.distinct(),
                 genres=editions.flatMap{it.genres}.distinct(),
@@ -55,8 +55,11 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
         }
     }
     fun editions(w:Work):List<Work> = byUrl[CatalogPolicy.canonical(w.url)] ?: listOf(w)
-    fun same(a:Work,b:Work):Boolean = CatalogPolicy.canonical(a.url)==CatalogPolicy.canonical(b.url) ||
-        editions(a).any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(b.url)}
+    fun same(a: Work, b: Work): Boolean {
+        val left = CatalogPolicy.canonical(a.url)
+        val right = CatalogPolicy.canonical(b.url)
+        return left == right || (byUrl[left]?.let { it === byUrl[right] } == true)
+    }
     fun distinct(works:List<Work>):List<Work> = works.distinctBy{w->editions(w).map{CatalogPolicy.canonical(it.url)}.minOrNull()?:CatalogPolicy.canonical(w.url)}
     fun libraryEditions(input: List<Work>): List<Work> = input.distinctBy { work ->
         val group = editions(work).minOf { CatalogPolicy.canonical(it.url) }
