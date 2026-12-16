@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8a7653b5762d795eff15231aee11caeed2c7d854
+          ref: 9f4bd7d57280f55f4e52ba31aff8492a005354f2
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -72,7 +72,7 @@ jobs:
                       val special = reports.flatten().first { "[sample]" in it && "animebbg.net/obras/quiero-" in it }
                       assertTrue(special, "index=OK" in special && "chapters=2" in special && "1,2" in special && "2:OK/36" in special)
             val mg = reports.flatten().first { "[sample]" in it && "mgeko.cc/manga/solo-leveling-mg1" in it }
-            assertTrue(mg, "chapters=205" in mg && "200.5:OK" in mg)
+            assertTrue(mg, "chapters=205" in mg && "readers=[0:OK/8" in mg)
                   }
               }
           
@@ -152,6 +152,13 @@ jobs:
               for _ in range(limit):
                   try:
                       last = nodes()
+                  if any("Update available" in names(node) or "Actualización disponible" in names(node) for node in last):
+                      close = next((node for node in last if "Later" in names(node) or "Más tarde" in names(node)), None)
+                      if close is not None:
+                          x,y = center(close)
+                          adb("shell","input","tap",str(x),str(y))
+                          time.sleep(.5)
+                          last = nodes()
                       for node in last:
                           if any(any(label.startswith(word) if prefix else label == word for word in expected) for label in names(node)):
                               return node
@@ -221,7 +228,7 @@ jobs:
           if sys.argv[1] == "old":
               benchmark("166")
           else:
-              benchmark("169")
+              benchmark("171")
               verify_reader()
           PY
       - name: Measure all eight tabs and verify the Spanish chapter and back swipe
@@ -237,9 +244,9 @@ jobs:
           script: |
             adb install /tmp/old.apk
             python /tmp/nav-reader.py old
-            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-169/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
+            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-171/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
             adb install -r /tmp/new.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=169'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=171'
             adb logcat -c
             python /tmp/nav-reader.py new || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
