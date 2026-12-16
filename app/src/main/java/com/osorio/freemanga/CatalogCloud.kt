@@ -31,7 +31,11 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         // Build a reserve for every language, not just the first global window.
         val window=DiscoveryRanking.combine(listOf("es","en","pt").flatMap{lang->
             val pool=works.filter{DiscoveryLanguage.discoveryProject(it,lang)!=null}
-            DiscoveryRanking.window(pool,emptyList(),cycle,limit=300,previous=previous)
+            val priority=DiscoveryRanking.window(pool,emptyList(),cycle,limit=300,previous=previous)
+            // The ranking rotation intentionally reserves some popular records. The
+            // local preload can still retain enough of them to fill its language quota.
+            val keys=priority.map(CatalogStore::workKey).toHashSet()
+            priority+DiscoveryRanking.ordered(pool.filter{CatalogStore.workKey(it) !in keys}).take((300-priority.size).coerceAtLeast(0))
         })
         store.save(CatalogResult(source,works,Status.OK))
         if(seed&&store.hasFeed(source))return true
