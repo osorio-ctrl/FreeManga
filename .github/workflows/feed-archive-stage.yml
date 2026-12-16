@@ -48,6 +48,6 @@ jobs:
             sleep 20
             timeout 24 adb shell uiautomator dump /sdcard/feed-stage.xml
             adb pull /sdcard/feed-stage.xml /tmp/feed-stage.xml
-            python -c 'import re,xml.etree.ElementTree as e; nodes=list(e.parse("/tmp/feed-stage.xml").iter("node")); labels=[n.get("text","") for n in nodes]; print(labels); m=next((re.search(r"All works.*?(\\d+)",label,re.I) for label in labels if "all works" in label.lower()),None); assert m and int(m[1])>=100,labels'
+            python -c 'import re,xml.etree.ElementTree as e; nodes=list(e.parse("/tmp/feed-stage.xml").iter("node")); labels=[n.get("text","") for n in nodes]; print(labels); m=next((re.search(r"All works.*?([0-9]+)",label,re.I) for label in labels if "all works" in label.lower()),None); assert m and int(m[1])>=100,labels'
             adb shell pidof com.osorio.freemanga
             adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
