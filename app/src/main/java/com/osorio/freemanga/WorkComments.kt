@@ -43,7 +43,6 @@ internal data class WorkDiscussion(val source:String,val url:String,val comments
 internal object WorkCommentsRepository{
     private val client=OkHttpClient.Builder().callTimeout(15,TimeUnit.SECONDS).followRedirects(false).build()
     private val permits=Semaphore(3)
-    private val wrapper=WrapperExtractor()
     private suspend fun get(url:String,accept:String="text/html")=permits.withPermit{
         fetchPublic(client,url,accept,5_000_000L,sameHostRedirects=true)
     }
@@ -111,17 +110,17 @@ internal object WorkCommentsRepository{
         }
         return page(w.source,w.url)
     }
-    suspend fun load(work:Work,known:List<Work>,onResult:(WorkDiscussion)->Unit)=supervisorScope{
-        val initial=CatalogPolicy.unique(listOf(work)+known.filter{EditionCompatibility.sameWork(work,it)||DiscoveryLanguage.samePublishedTitle(work,it)})
-        // Read existing editions immediately, then search every source independently.
-        val visited=mutableSetOf<String>()
-        suspend fun read(rows:List<Work>){
-            val fresh=rows.filter{visited.add(CatalogPolicy.canonical(it.url))}
-            fresh.map{w->async{forEdition(w)}}.awaitAll().forEach(onResult)
-        }
-        read(initial)
-        val more=withTimeoutOrNull(45_000){wrapper.matchingEditions(work,known)}.orEmpty()
-        read(more)
+    suspend fun load(work: Work, known: List<Work>, onResult: (WorkDiscussion) -> Unit) = supervisorScope {
+        val editions = CatalogPolicy.unique(listOf(work) + known.filter {
+            EditionCompatibility.sameWork(work, it) || DiscoveryLanguage.samePublishedTitle(work, it)
+        }).take(6)
+        // Emit each discussion as it finishes. Opening the tab does not start a new catalog search.
+        editions.map { edition -> launch {
+            val result = try { withTimeoutOrNull(12_000) { forEdition(edition) } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            onResult(result ?: WorkDiscussion(edition.source, edition.url, emptyList(), Status.ERROR))
+        } }.joinAll()
     }
     suspend fun more(discussion:WorkDiscussion):WorkDiscussion?=
         discussion.next?.let{page(discussion.source,it,discussion.reportedCount)}

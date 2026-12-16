@@ -99,7 +99,7 @@ internal class SearchHistory(context:Context){
     val theme=LocalReaderTheme.current
     val requester=remember{FocusRequester()}
     val keyboard=LocalSoftwareKeyboardController.current
-    LaunchedEffect(active){if(active){delay(100);requester.requestFocus();keyboard?.show()}}
+    LaunchedEffect(active){if(active){delay(100);runCatching{requester.requestFocus()}.onSuccess{keyboard?.show()}}}
     var task by remember{mutableStateOf<Job?>(null)}
     var pendingFile by remember{mutableStateOf<File?>(null)}
     val latestArchive by rememberUpdatedState(archive)
@@ -149,7 +149,7 @@ internal class SearchHistory(context:Context){
         if (CatalogPolicy.titleKey(query).length < 3) return@LaunchedEffect
         delay(400)
         state.queryGroups = GroupsRepository.groups(language, null, name = query.trim().take(100)).items
-            .map { it.copy(banner = null, avatar = null, works = emptyList()) }
+            .filter(state.allowGroup).map { it.copy(banner = null, avatar = null, works = emptyList()) }
     }
     val vertical=rememberLazyListState()
     val latestMore by rememberUpdatedState(onMore)

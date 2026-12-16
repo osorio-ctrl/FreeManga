@@ -247,7 +247,8 @@ class MainActivity : ComponentActivity() {
     val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
         value=withContext(Dispatchers.Default){
             val blockedKeys=searchArchive.filter(PublishedExternalReader::excluded).map{CatalogPolicy.canonical(it.url)}.toHashSet()
-            val visible = applyCorrections(feedSeed + feedBatch.works)
+            val archiveFallback = if (feedSeed.size + feedBatch.works.size < 80) searchArchive.take(300) else emptyList()
+            val visible = applyCorrections(feedSeed + feedBatch.works + archiveFallback)
                 .filter { it.source != "MangaVault" && CatalogPolicy.canonical(it.url) !in blockedKeys }
             val localized = visible.mapNotNull { DiscoveryLanguage.discoveryProject(it, language) }
             val fallback = if (localized.size < 24) DiscoveryRanking.ordered(visible.filterNot(PublishedExternalReader::excluded)).take(120) else emptyList()
@@ -395,7 +396,7 @@ class MainActivity : ComponentActivity() {
         val result=try{wrapper.inspect(edition,onPartial)}catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:Exception){WorkInspection(edition,ChapterResult(emptyList(),Status.ERROR,false,"Index unavailable"))}
         if(result.chapters.status==Status.OK)editionIndices[key]=result
-        withContext(Dispatchers.IO){store.saveInspection(edition,result)}
+        withContext(Dispatchers.IO) { runCatching { store.saveInspection(edition, result) } }
         return result
     }
     var actualChapter by remember { mutableStateOf<ChapterLink?>(null) }

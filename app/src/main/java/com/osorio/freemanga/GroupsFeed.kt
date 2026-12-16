@@ -65,6 +65,7 @@ internal class CommunitySearchState{
     var posts by mutableStateOf<List<CommunityPost>>(emptyList())
     var loading by mutableStateOf(false)
     var queryGroups by mutableStateOf<List<CommunityGroup>>(emptyList())
+    var allowGroup: (CommunityGroup) -> Boolean = { false }
     var hasMore by mutableStateOf(false)
     var requestMore:()->Unit={}
     var openGroup:(CommunityGroup)->Unit={}
@@ -368,6 +369,7 @@ internal object GroupsRepository {
     }
     SideEffect{
         communitySearch?.let{state->
+            state.allowGroup = { ContentVisibility.groupAllowed(it.name + " " + it.description, enabledContent) }
             state.groups = (groups + followed).distinctBy { it.url }
                 .filter { ContentVisibility.groupAllowed(it.name + " " + it.description, enabledContent) }
                 .map { group -> if (CommunityVisibility.allows(hydrated[group.url] ?: group, enabledContent)) group

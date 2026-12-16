@@ -40,6 +40,18 @@ class LiveCatalogSessionTest{
             assertFalse(job.isCompleted)
         }finally{gate.complete(Unit);job.join()}
     }
+    @Test fun vaultIsSkippedWhenARegularSourceFindsTheTitle() = runBlocking {
+        val primary = Sources.all.first { it.name == "ZonaTMO" }
+        val vault = Sources.all.first { it.name == "MangaVault" }
+        val calls = mutableListOf<String>()
+        val session = LiveCatalogSession(listOf(vault, primary), "Dragon", { source, _, _ ->
+            synchronized(calls) { calls.add(source.name) }
+            CatalogResult(source, listOf(Work("Dragon Tale", source.root + "library/manhua/1/dragon", source.name)), Status.OK)
+        })
+        assertEquals(listOf("ZonaTMO"), session.next().works.map(Work::source))
+        assertFalse(session.next().hasMore)
+        assertEquals(listOf("ZonaTMO"), calls)
+    }
     @Test fun blockedSourceIsNotRetried()=runBlocking{
         val s=Sources.all.first()
         var calls=0
