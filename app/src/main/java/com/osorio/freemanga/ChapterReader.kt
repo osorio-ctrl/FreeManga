@@ -50,7 +50,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             val manifest=PublishedImages.manifest(response.body,chapter.copy(url=response.finalUrl?:chapter.url))
             return@withContext if(manifest.reason!=null)
                 ReaderResult(reason=chapter.source+": "+manifest.reason,status=manifest.status)
-            else ReaderResult(ReadableChapter(manifest.urls,chapter.source,Sources.match(chapter.url)?.root),status=Status.OK)
+            else ReaderResult(ReadableChapter(manifest.urls,chapter.source,response.finalUrl ?: chapter.url),status=Status.OK)
         }
         val id=chapter.id
         if (!MangaDexSupport.uuid.matches(id))

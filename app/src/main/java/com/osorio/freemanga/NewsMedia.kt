@@ -30,9 +30,26 @@ internal object NewsMediaParser {
         }?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{11}"))}?:return null
         return "https://www.youtube.com/watch?v=$id"
     }
+    fun embedUrl(url: String): String? {
+        youtube(url)?.let { return "https://www.youtube.com/embed/" + it.substringAfter("v=") }
+        val link = url.toHttpUrlOrNull()?.takeIf { safe(url) } ?: return null
+        val host = link.host.removePrefix("www.")
+        val id = link.pathSegments.lastOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{2,40}")) } ?: return null
+        return when {
+            host in setOf("player.vimeo.com", "vimeo.com") && id.all(Char::isDigit) ->
+                "https://player.vimeo.com/video/$id" + link.queryParameter("h")
+                    ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,40}")) }?.let { "?h=$it" }.orEmpty()
+            host in setOf("dailymotion.com", "geo.dailymotion.com") &&
+                (link.encodedPath.contains("/video/") || link.encodedPath.startsWith("/player/")) ->
+                "https://www.dailymotion.com/embed/video/$id"
+            else -> null
+        }
+    }
+
     fun reference(url:String,label:String="",mime:String="",poster:String?=null,hint:NewsMediaKind?=null):NewsMedia?{
         if(!safe(url))return null
         youtube(url)?.let{return NewsMedia(NewsMediaKind.YOUTUBE,it,label.take(160),poster?.takeIf(::safe))}
+        embedUrl(url)?.let { return NewsMedia(NewsMediaKind.EMBED, url, label.take(160), poster?.takeIf(::safe)) }
         val ext=extension(url)
         val type=mime.substringBefore(';').trim().lowercase()
         val kind=when{
@@ -45,7 +62,7 @@ internal object NewsMediaParser {
         }
         return NewsMedia(kind,url,label.trim().take(160),poster?.takeIf(::safe),type.ifBlank{null})
     }
-    private fun refs(root:Element):List<NewsMedia>{
+    internal fun refs(root:Element):List<NewsMedia>{
         val out=mutableListOf<NewsMedia>()
         for(e in root.select("img, video, audio, iframe, a[href], source")){
             if(e.parents().any{it.tagName() in setOf("nav","aside","footer","script")||it.classNames().any{c->c in setOf("ads","advertisement","related","social","share")}})continue
@@ -59,13 +76,12 @@ internal object NewsMediaParser {
                 }
                 "video","audio"->{
                     val child=e.select("source[src]").firstOrNull{safe(it.absUrl("src"))}
-                    val url=e.absUrl("src").ifBlank{child?.absUrl("src").orEmpty()}
+                    val url=e.absUrl("src").ifBlank{e.absUrl("data-src")}.ifBlank{child?.absUrl("src").orEmpty()}
                     reference(url,label,e.attr("type").ifBlank{child?.attr("type").orEmpty()},e.absUrl("poster"),if(tag=="video")NewsMediaKind.VIDEO else NewsMediaKind.AUDIO)
                 }
                 "iframe"->{
                     val url=e.absUrl("src").ifBlank{e.absUrl("data-src")}
-                    val host=url.toHttpUrlOrNull()?.host.orEmpty()
-                    if(youtube(url)!=null||host in setOf("player.vimeo.com","www.dailymotion.com","geo.dailymotion.com"))
+                    if (embedUrl(url) != null)
                         reference(url,label,hint=NewsMediaKind.EMBED) else null
                 }
                 "a"->reference(e.absUrl("href"),label,e.attr("type"))

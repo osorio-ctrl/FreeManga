@@ -72,7 +72,7 @@ private val names = listOf("Inicio", "Biblioteca", "Cuenta")
 private val pageIcons = listOf(
     listOf(Icons.Outlined.DynamicFeed, Icons.Outlined.MenuBook, Icons.Outlined.Newspaper),
     listOf(Icons.Outlined.FavoriteBorder, Icons.Outlined.History),
-    listOf(Icons.Outlined.Person, Icons.Outlined.Groups),
+    listOf(Icons.Outlined.Person, Icons.Outlined.Groups, Icons.Outlined.Settings),
 )
 
 class MainActivity : ComponentActivity() {
@@ -206,7 +206,15 @@ class MainActivity : ComponentActivity() {
         }
     }
     var insights by rememberSaveable { mutableIntStateOf(-1) }
-    var settings by rememberSaveable { mutableStateOf(false) }
+    var mangaGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    var mangaKind by rememberSaveable { mutableStateOf<String?>(null) }
+    fun browseGenre(genre: String) {
+        clearSearch()
+        search = false
+        mangaGenre = genre.takeUnless { it == "@all" }
+        mangaKind = null
+        navigate(1)
+    }
     LaunchedEffect(newsIntent) { if(newsIntent>0)navigate(2) }
     LaunchedEffect(pager.settledPage){if(pager.settledPage !in 0..1)search=false}
     val context = LocalContext.current
@@ -217,7 +225,8 @@ class MainActivity : ComponentActivity() {
     fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(CatalogStore.encodeWork(it)) }; prefs.edit().putString("remote",a.toString()).apply() }
     fun open(url: String) {
         val host = Sources.host(url)
-        if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null && !CommunityFeed.isClubLink(url))) return
+        if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null &&
+                !CommunityFeed.isClubLink(url) && !CommunityBoards.canOpen(url))) return
         val uri=Uri.parse(url)
         runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context,uri) }
             .recoverCatching { context.startActivity(Intent(Intent.ACTION_VIEW,uri)) }
@@ -226,7 +235,12 @@ class MainActivity : ComponentActivity() {
     val pickLocalPages=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
         localPages=uris.filter{it.scheme=="content"}.distinct().take(1000)
     }
-    val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
+    val contentPrefs = remember { context.getSharedPreferences("content-visibility", 0) }
+    var enabledContent by remember {
+        mutableStateOf(contentPrefs.getStringSet("enabled", ContentPreferences.defaults)?.toSet() ?: ContentPreferences.defaults)
+    }
+    val allowAdult = "adult" in enabledContent
+    val wrapper = remember(allowAdult) { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http"), allowAdult) }
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
@@ -235,15 +249,16 @@ class MainActivity : ComponentActivity() {
     fun applyCorrections(works:List<Work>)=works.map{w->correctedMetadata[CatalogPolicy.canonical(w.url)]?:w}
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
-    fun localized(works: List<Work>) = applyCorrections(works).mapNotNull { ReadingLanguages.forDiscovery(it, language) }
+    fun localized(works: List<Work>) = applyCorrections(works).asSequence()
+        .filter { ContentPreferences.allows(it, enabledContent) }.mapNotNull { ReadingLanguages.forDiscovery(it, language) }.toList()
     val discoverySources = remember(language) { ReadingLanguages.sources(language) }
     var retryCatalog by remember { mutableIntStateOf(0) }
-    val feedSession = remember(catalogRevision, language, retryCatalog) {
+    val feedSession = remember(catalogRevision, language, retryCatalog, wrapper) {
         LiveCatalogSession(discoverySources, null, { source, query, cursor -> wrapper.discoveryPage(source, query, cursor, language) })
     }
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
-    val homeIndex by produceState(CatalogLocalIndex(localized(StarterCatalog.works),language),feedSeed,feedBatch.works,language,correctedMetadata){
+    val homeIndex by produceState(CatalogLocalIndex(localized(StarterCatalog.works),language),feedSeed,feedBatch.works,language,correctedMetadata,enabledContent){
         value=withContext(Dispatchers.Default){CatalogLocalIndex(localized(feedSeed+feedBatch.works),language)}
     }
     val queries = if (search && !groupSearch && showSearchBar) imageQueries.ifEmpty { arrayListOf(query.trim()) }
@@ -251,7 +266,7 @@ class MainActivity : ComponentActivity() {
     val groupQueries = if (search && groupSearch) groupImages.ifEmpty { arrayListOf(groupQuery.trim()) }
         .filter(String::isNotBlank) else emptyList()
     val searchingCatalog = queries.isNotEmpty()
-    val searchSession = remember(queries, language, retryCatalog) {
+    val searchSession = remember(queries, language, retryCatalog, wrapper) {
         CatalogSearchBatch(queries) { title ->
             LiveCatalogSession(discoverySources, title, { source, requested, cursor ->
                 wrapper.discoveryPage(source, requested, cursor, language)
@@ -259,9 +274,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
-    var searchingSources by remember(searchSession){mutableStateOf(false)}
+    var searchingSources by remember(searchSession){mutableStateOf(searchingCatalog)}
     val emptySearchIndex = remember(language) { CatalogLocalIndex(emptyList(), language) }
-    val indexedSearch by produceState(emptyList<String>() to emptySearchIndex, homeIndex, searchBatch.works, language, queries) {
+    val indexedSearch by produceState(emptyList<String>() to emptySearchIndex, homeIndex, searchBatch.works, language, queries, enabledContent) {
         value = if (!searchingCatalog) queries to homeIndex else withContext(Dispatchers.Default) {
             queries to CatalogLocalIndex(localized(feedSeed + feedBatch.works + searchBatch.works).filter { work ->
                 queries.any { CatalogPolicy.titleMatches(work, it) }
@@ -556,8 +571,10 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(readingChapter, readerAttempt) {
         val chapter = readingChapter ?: return@LaunchedEffect
         val result = chapterReader.loadCached(chapter, force = readerAttempt > 0)
-        actualChapter = result.redirected ?: chapter
-        readerResult = result
+        if (result.chapter != null || readerResult?.chapter == null) {
+            actualChapter = result.redirected ?: chapter
+            readerResult = result
+        }
     }
 
     val copies = remember(readingChapter, allChapters) {
@@ -653,24 +670,29 @@ class MainActivity : ComponentActivity() {
                             topSpace = topSpace, bottomSpace = bottomSpace, isSaved=::isSaved,
                             onOpen=::selectBook,onSave=::toggleWork,
                             articles=if(page==0)filteredNews else emptyList(),onArticle={selectedArticle=it},
-                            mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page)
+                            mixed=page==0,popularWorks=if(page==0)popularWorks.filter { ContentPreferences.allows(it, enabledContent) } else emptyList(),
+                            activePage=pager.settledPage==page && selectedWork == null,
+                            genre = mangaGenre, kind = mangaKind, onGenre = { mangaGenre = it },
+                            onKind = { mangaKind = it }, onBrowseGenre = ::browseGenre)
                         2->NewsScreen(filteredNews, newsLoading, animeNews, mangaNews,
                             onAnime = { animeNews = !animeNews }, onManga = { mangaNews = !mangaNews },
                             onArticle = { selectedArticle = it }, topSpace=topSpace, bottomSpace=bottomSpace)
-                        6->ClubsScreen(::open, groupQueries, topSpace, bottomSpace, onSettings = { settings = true })
+                        6->ClubsScreen(::open, groupQueries, topSpace, bottomSpace,
+                            onOpenWork = { selectBook(it) }, isSaved = ::isSaved, onSave = ::toggleWork,
+                            enabledContent = enabledContent, known = homeIndex.identity)
+                        7->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            .padding(start=16.dp,end=16.dp,top=topSpace,bottom=bottomSpace)) {
+                            ReadingSettingsPage(onLocal = { pickLocalPages.launch(arrayOf("image/*")) },
+                                onUpdates = { updateSettings = true }, onLanguage = onLanguage, onThemes = onThemes)
+                        }
                         else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                             .padding(start=16.dp,end=16.dp,top=topSpace,bottom=bottomSpace),
                             verticalArrangement=Arrangement.spacedBy(14.dp)){
                             Spacer(Modifier.height(4.dp))
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                val menu=NavigationPages.menu(page)
-                                Icon(tabs[menu],tr(names[menu]),tint=Ink,modifier=Modifier.size(27.dp))
-                                Spacer(Modifier.weight(1f))
-                                if(page==5)Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
-                            }
                             when(page){
                                 3,4->{
-                            val entries = if (page == 3) remote.toList() else readingStats.works
+                            val entries = (if (page == 3) remote.toList() else readingStats.works)
+                                .filter { ContentPreferences.allows(it, enabledContent) }
                             val books = remember(entries, homeIndex) {
                                 WorkIdentity(entries + entries.flatMap(homeIndex.identity::editions), language).libraryEditions(entries)
                             }
@@ -699,16 +721,12 @@ class MainActivity : ComponentActivity() {
                             Box(Modifier.fillMaxWidth().height(168.dp), contentAlignment = Alignment.Center) {
                                 CozyArt(9, Modifier.width(210.dp).height(166.dp))
                             }
+                            ProfileContentToggles(enabledContent) { category ->
+                                enabledContent = if (category in enabledContent) enabledContent - category else enabledContent + category
+                                contentPrefs.edit().putStringSet("enabled", enabledContent).apply()
+                            }
                             ReadingCalendar(readingStats)
                             ReadingBadges(readingStats)
-                            Panel {
-                                TextButton(onClick = onThemes) {
-                                    Icon(Icons.Outlined.Palette, null)
-                                    Spacer(Modifier.width(9.dp))
-                                    Text(tr("Temas"))
-                                }
-                            }
-                    
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -782,6 +800,7 @@ class MainActivity : ComponentActivity() {
                     .firstOrNull { it.source == source }?.let(::readChapter)
             },
             onRetry = { if (chapter == null) { indexLoading = true; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
+            onRefreshPages = { readerAttempt++ },
             onReadStarted = {
                 scope.launch {
                     withContext(Dispatchers.IO) { readingLog.started(edition) }
@@ -796,12 +815,6 @@ class MainActivity : ComponentActivity() {
             }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
     }
     if (insights >= 0) InsightsDialog(insights, readingStats) { insights = -1 }
-    if (settings) ReadingSettingsDialog(
-        onClose = { settings = false },
-        onLocal = { settings = false; pickLocalPages.launch(arrayOf("image/*")) },
-        onUpdates = { settings = false; updateSettings = true },
-        onLanguage = { settings = false; onLanguage() }
-    )
     if (updateSettings) UpdatesDialog(
         automatic = automatic, status = updateStatus, installed = installedVersion,
         onAutomatic = {
@@ -833,9 +846,9 @@ class MainActivity : ComponentActivity() {
     val color by animateColorAsState(if(selected)Sage else Color.Transparent,tween(200),label="selection")
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
-@Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true, showLanguage: Boolean = false){
+@Composable internal fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true, showLanguage: Boolean = false, imageSize: Pair<Int, Int>? = null){
     // No per-work detail request on browsing. Only published cover URLs are displayed.
-    val cover=coverModel(w,w.cover)
+    val cover = coverModel(w, imageSize)
     val context = LocalContext.current
     val loader = remember(context, w.source) {
         if (w.source == "MangaDex") CoverCache.mangaDexImages(context) else context.imageLoader
@@ -872,15 +885,17 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         } else null
 
 
-@Composable private fun coverModel(work: Work, coverUrl: String? = work.cover): Any? {
+internal fun workCoverRequest(context: android.content.Context, work: Work, size: Pair<Int, Int>? = null): coil.request.ImageRequest? {
+    val source = Sources.match(work.url)?.takeIf { it.name == work.source } ?: return null
+    val model = bundledCover(work) ?: work.cover ?: return null
+    return coil.request.ImageRequest.Builder(context).data(model)
+        .setHeader("Referer", source.root)
+        .apply { size?.let { size(it.first, it.second) } }.build()
+}
+
+@Composable private fun coverModel(work: Work, size: Pair<Int, Int>?): Any? {
     val context = LocalContext.current
-    return remember(work, coverUrl) {
-        val source = Sources.match(work.url)?.takeIf { it.name == work.source }
-        if (source == null) null else bundledCover(work) ?: coverUrl?.let { url ->
-            coil.request.ImageRequest.Builder(context).data(url)
-                .setHeader("Referer", source.root).build()
-        }
-    }
+    return remember(work.url, work.cover, size) { workCoverRequest(context, work, size) }
 }
 
 @Composable private fun HomeCatalog(
@@ -889,23 +904,19 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles: List<Article>, onArticle: (Article) -> Unit,
     mixed: Boolean, popularWorks: List<Work>, activePage: Boolean,
+    genre: String?, kind: String?, onGenre: (String?) -> Unit, onKind: (String?) -> Unit, onBrowseGenre: (String) -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    var genre by rememberSaveable { mutableStateOf<String?>(null) }
-    var kind by rememberSaveable { mutableStateOf<String?>(null) }
     val language = LocalAppLanguage.current
     val shelves = index.shelves
     val shelfScroll = rememberLazyListState()
     val gridScroll = rememberLazyGridState()
     val searching = queries.isNotEmpty()
-    val flat = !mixed || searching || expanded != null
-    val entries = remember(index, expanded, genre, kind, mixed, searching) {
-        val works = if (expanded != null) shelves[expanded].orEmpty() else index.works
-        val selectedGenre = genre
-        val selectedKind = kind
-        works.filter { work ->
-            (mixed || searching || selectedGenre == null || selectedGenre in GenreTags.keys(work.genres)) &&
-                (mixed || searching || selectedKind == null || selectedKind == workKind(work))
+    val flat = !mixed || searching
+    val entries = remember(index, genre, kind, mixed, searching) {
+        index.works.filter { work ->
+            val workGenres = GenreTags.keys(work.genres)
+            (mixed || searching || genre == null || (genre == "@unknown" && workGenres.isEmpty()) || genre in workGenres) &&
+                (mixed || searching || kind == null || kind == workKind(work))
         }
     }
     val allLabel = tr("Todas las obras")
@@ -916,10 +927,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         else -> GenreTags.label(key, language)
     }
     LaunchedEffect(queries, genre, kind) {
-        if (searching) expanded = null
         gridScroll.scrollToItem(0)
     }
-    BackHandler(activePage && expanded != null) { expanded = null }
 
     if (flat) {
         AutoPage(activePage, hasMore && !refreshing, entries.size, { gridScroll.nearEnd() }, onMore)
@@ -928,23 +937,18 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             horizontalArrangement = Arrangement.spacedBy(9.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace)) {
-            if (expanded != null || searching || !mixed) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                val selected = expanded
-                when {
-                    selected != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Symbol(Icons.Outlined.ArrowBack, tr("Volver")) { expanded = null }
-                        Text(label(selected), style = MaterialTheme.typography.titleMedium)
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                if (searching) {
+                    if (queries.size > 1) Text(queries.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val options = remember(shelves, genre) {
+                        (shelves.keys.filterNot { it == "@all" } + listOfNotNull(genre)).distinct()
                     }
-                    searching -> {
-                        if (queries.size > 1) Text(queries.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                    }
-                    else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                        val options = remember(shelves) { shelves.keys.filterNot { it.startsWith("@") } }
-                        CatalogFilter(tr("Géneros"), genre, options, { label(it) }, { genre = it })
-                        val types = listOf("Manga", "Manhwa", "Manhua", "Webtoon", "Cómic")
-                        val translated = types.associateWith { tr(it) }
-                        CatalogFilter(tr("Tipo de obra"), kind, types, { translated[it] ?: it }, { kind = it })
-                    }
+                    CatalogFilter(tr("Géneros"), genre, options, ::label, onGenre)
+                    val types = listOf("Manga", "Manhwa", "Manhua", "Webtoon", "Cómic")
+                    val translated = types.associateWith { tr(it) }
+                    CatalogFilter(tr("Tipo de obra"), kind, types, { translated[it] ?: it }, onKind)
                 }
             }
             gridItems(entries, key = CatalogStore::workKey) { work ->
@@ -971,8 +975,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                             .sortedBy { CatalogPolicy.popularityRank(it) }.take(20)
                     }
                 }
-                CozyArt(8, Modifier.fillMaxWidth().height(205.dp))
-                if (ranked.isNotEmpty()) PopularCoverFlow(ranked, isSaved, onOpen, onSave)
+                val featuredVisible by remember { derivedStateOf {
+                    shelfScroll.layoutInfo.visibleItemsInfo.any { it.key == "featured" }
+                } }
+                FeaturedWorks(ranked, activePage && featuredVisible, isSaved, onOpen, onSave)
             }
             val rows = shelves.entries.toList()
             val headlines = articles.take(newsWindow)
@@ -985,7 +991,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(label(row.key), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                            IconButton(onClick = { expanded = row.key }) {
+                            IconButton(onClick = { onBrowseGenre(row.key) }) {
                                 Icon(Icons.Outlined.MoreVert, tr("Ver todas"), tint = Ink)
                             }
                         }
@@ -1035,33 +1041,4 @@ private fun CatalogFilter(title: String, selected: String?, options: List<String
             }
         }
     }
-}
-
-/** Centered cover-flow with depth and rotation derived from the continuous swipe offset. */
-@Composable private fun PopularCoverFlow(works:List<Work>,isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit){
-    val state=rememberPagerState(initialPage=0){works.size}
-    BoxWithConstraints(Modifier.fillMaxWidth().height(230.dp)){
-        val cardWidth=(maxWidth*.48f).coerceIn(110.dp,174.dp)
-        val side=((maxWidth-cardWidth)/2).coerceAtLeast(0.dp)
-        HorizontalPager(state=state,pageSize=PageSize.Fixed(cardWidth),contentPadding=PaddingValues(horizontal=side),
-            pageSpacing=(-18).dp,beyondViewportPageCount=2,verticalAlignment=Alignment.CenterVertically,
-            modifier=Modifier.fillMaxSize(),key={works.getOrNull(it)?.let(CatalogStore::workKey) ?: "pending:$it"}){page->
-            val offset=(page-state.currentPage)-state.currentPageOffsetFraction
-            val distance=kotlin.math.abs(offset).coerceIn(0f,1f)
-            val w = works.getOrNull(page) ?: return@HorizontalPager
-            Box(Modifier.fillMaxWidth().height(205.dp).zIndex(1f-distance).graphicsLayer{
-                scaleX=1f-.23f*distance
-                scaleY=1f-.23f*distance
-                rotationZ=offset.coerceIn(-1f,1f)*8f
-                rotationY=-offset.coerceIn(-1f,1f)*22f
-                cameraDistance=12f*density
-                translationY=12.dp.toPx()*distance
-                alpha=1f-.10f*distance
-            }){
-                WorkCover(w,Modifier.fillMaxSize(),isSaved(w),{onOpen(w)},{onSave(w)})
-            }
-        }
-    }
-    Text("${state.currentPage+1} / ${works.size}",style=MaterialTheme.typography.labelSmall,color=Ink,
-        modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
 }

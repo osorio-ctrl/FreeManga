@@ -1,0 +1,44 @@
+package com.osorio.freemanga
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class GrandChangesTwoTest {
+    @Test fun popularPagesWrapInBothDirections() {
+        assertEquals(0, PopularLoop.index(PopularLoop.midpoint, 20))
+        assertEquals(19, PopularLoop.index(PopularLoop.midpoint - 1, 20))
+        assertEquals(0, PopularLoop.index(PopularLoop.midpoint + 20, 20))
+        assertEquals(4, PopularLoop.index(PopularLoop.center(4), 20))
+    }
+
+    @Test fun checksMultipleContentPreferencesIndependently() {
+        val work = Work("Public series", "https://zonatmo.org/library/manga/1/public", "ZonaTMO",
+            genres = listOf("horror", "Gore"), ranks = mapOf("publisher:adult" to 1))
+        assertFalse(ContentPreferences.allows(work, ContentPreferences.defaults))
+        assertTrue(ContentPreferences.allows(work, ContentPreferences.defaults + "adult"))
+        assertFalse(ContentPreferences.allows(work, setOf("adult", "horror")))
+    }
+
+    @Test fun readsPublishedForumImagesRepliesAndNextPage() {
+        val raw = """
+            {"props":{"posts":{"data":[
+              {"id":42,"content":"News","image_path":"https://storage.zonatmo.org/social/posts/example.webp",
+               "link_cards":[{"title":"A good manga","url":"https://zonatmo.org/library/manga/7/a-good-manga"}],
+               "comments":[{"id":4,"content":"First reply","user":{"name":"Anonymous"}}]}],
+             "next_page_url":"https://zonatmo.org/comunidad?page=2"}}}
+        """.trimIndent().replace("\"", "&quot;")
+        val page = CommunityBoards.parseForum("<div id='app' data-page='$raw'></div>", "https://zonatmo.org/comunidad")
+        val post = page.posts.single()
+        assertEquals("https://zonatmo.org/comunidad/posts/42", post.url)
+        assertEquals(NewsMediaKind.IMAGE, post.media.single().kind)
+        assertEquals("A good manga", post.works.single().title)
+        assertEquals("First reply", post.replies.single().body)
+        assertEquals("https://zonatmo.org/comunidad?page=2", page.next)
+    }
+
+    @Test fun restrictsEmbeddedPlayersToSupportedOrigins() {
+        assertEquals("https://www.youtube.com/embed/fJ9rUzIMcZQ", NewsMediaParser.embedUrl("https://youtu.be/fJ9rUzIMcZQ"))
+        assertEquals("https://player.vimeo.com/video/123456", NewsMediaParser.embedUrl("https://vimeo.com/123456"))
+        assertNull(NewsMediaParser.embedUrl("https://vimeo.com.example.org/video/123456"))
+    }
+}

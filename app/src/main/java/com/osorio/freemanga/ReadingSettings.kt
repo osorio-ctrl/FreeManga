@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
-@Composable internal fun ReadingSettingsDialog(onClose: () -> Unit, onLocal: () -> Unit, onUpdates: () -> Unit, onLanguage: () -> Unit) {
+@Composable internal fun ReadingSettingsPage(onLocal: () -> Unit, onUpdates: () -> Unit, onLanguage: () -> Unit, onThemes: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-alerts", 0) }
     var chapters by remember { mutableStateOf(prefs.getBoolean("chapters", false)) }
@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else set(key, enabled)
     }
-    AlertDialog(onDismissRequest = onClose, title = { Text(tr("Ajustes")) }, text = {
+    Panel {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("Nuevos capítulos de mi biblioteca"), Modifier.weight(1f))
@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
             TextButton(onClick = onLocal) { Text(tr("Abrir imágenes locales")) }
             TextButton(onClick = onLanguage) { Text(tr("Idioma de la aplicación")) }
             TextButton(onClick = onUpdates) { Text(tr("Actualizaciones de la APK")) }
+            TextButton(onClick = onThemes) { Text(tr("Temas")) }
         }
-    }, confirmButton = { TextButton(onClick = onClose) { Text(tr("Cerrar")) } })
+    }
 }

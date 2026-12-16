@@ -112,7 +112,7 @@ private object NewsPreview{
         return value
     }
 }
-private fun openPublished(context:Context,url:String):Boolean{
+internal fun openPublished(context:Context,url:String):Boolean{
     if(!PublishedImages.validUrl(url))return false
     return runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)));true}.getOrDefault(false)
 }
@@ -188,22 +188,14 @@ private fun openPublished(context:Context,url:String):Boolean{
                         }
                     }
                     if(loading)item("loading"){LinearProgressIndicator(Modifier.fillMaxWidth(),color=theme.accent)}
+                    items(media, key = NewsMedia::url) { entry ->
+                        PublishedMediaCard(entry, activeMedia == entry.url, {
+                            activeMedia = if (activeMedia == entry.url) null else entry.url
+                        }, { zoom = entry }, { open(entry.url) })
+                    }
                     items(details.paragraphs.size,key={"paragraph:$it"}){index->
                         Text(details.paragraphs[index],style=MaterialTheme.typography.bodyLarge,
                             lineHeight=MaterialTheme.typography.bodyLarge.fontSize*1.45f)
-                    }
-                    if(media.isNotEmpty())item("media-title"){Text(tr("Multimedia"),style=MaterialTheme.typography.titleMedium,color=theme.accent)}
-                    items(media,key=NewsMedia::url){entry->
-                        when(entry.kind){
-                            NewsMediaKind.IMAGE,NewsMediaKind.GIF->NewsPicture(entry){zoom=entry}
-                            NewsMediaKind.VIDEO,NewsMediaKind.AUDIO->MediaCard(entry,activeMedia==entry.url,{activeMedia=if(activeMedia==entry.url)null else entry.url},{open(entry.url)})
-                            NewsMediaKind.YOUTUBE,NewsMediaKind.EMBED->ExternalMediaCard(entry){open(entry.url)}
-                            NewsMediaKind.FILE->OutlinedButton(onClick={open(entry.url)},modifier=Modifier.fillMaxWidth()){
-                                Icon(Icons.Outlined.InsertDriveFile,null);Spacer(Modifier.width(8.dp))
-                                Text(entry.label.ifBlank{tr("Abrir archivo")},modifier=Modifier.weight(1f),maxLines=2)
-                                Icon(Icons.Outlined.OpenInNew,null)
-                            }
-                        }
                     }
                     if(!loading&&details.status!=Status.OK)item("status"){
                         Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
@@ -261,20 +253,69 @@ private fun openPublished(context:Context,url:String):Boolean{
         if(media.label.isNotBlank())Text(media.label,style=MaterialTheme.typography.labelSmall,maxLines=3)
     }
 }
-@Composable private fun ExternalMediaCard(media:NewsMedia,onOpen:()->Unit){
-    val theme=LocalReaderTheme.current
-    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=theme.accent.copy(alpha=.10f)){
-        Row(Modifier.clickable(onClick=onOpen).padding(16.dp),verticalAlignment=Alignment.CenterVertically){
-            Icon(Icons.Outlined.PlayCircleOutline,null,tint=theme.accent,modifier=Modifier.size(38.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)){
-                Text(if(media.kind==NewsMediaKind.YOUTUBE)"YouTube" else tr("Vídeo externo"),style=MaterialTheme.typography.titleSmall)
-                Text(media.label.ifBlank{tr("Abrir reproductor oficial")},style=MaterialTheme.typography.bodySmall,maxLines=2)
-            }
-            Icon(Icons.Outlined.OpenInNew,tr("Abrir reproductor oficial"))
+@Composable
+internal fun PublishedMediaCard(media: NewsMedia, playing: Boolean, onToggle: () -> Unit, onPicture: () -> Unit,
+    onExternal: () -> Unit) {
+    when (media.kind) {
+        NewsMediaKind.IMAGE, NewsMediaKind.GIF -> NewsPicture(media, onPicture)
+        NewsMediaKind.VIDEO, NewsMediaKind.AUDIO -> MediaCard(media, playing, onToggle, onExternal)
+        NewsMediaKind.YOUTUBE, NewsMediaKind.EMBED -> EmbeddedMediaCard(media, playing, onToggle, onExternal)
+        NewsMediaKind.FILE -> OutlinedButton(onClick = onExternal, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.InsertDriveFile, null)
+            Spacer(Modifier.width(8.dp))
+            Text(media.label.ifBlank { tr("Abrir archivo") }, modifier = Modifier.weight(1f), maxLines = 2)
+            Icon(Icons.Outlined.OpenInNew, null)
         }
     }
 }
+
+@Composable
+private fun EmbeddedMediaCard(media: NewsMedia, playing: Boolean, onToggle: () -> Unit, onExternal: () -> Unit) {
+    val url = remember(media.url) { NewsMediaParser.embedUrl(media.url) }
+    val context = LocalContext.current
+    var failed by remember(url, playing) { mutableStateOf(false) }
+    val label = media.label.ifBlank { if (media.kind == NewsMediaKind.YOUTUBE) "YouTube" else tr("Vídeo") }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (playing && url != null && !failed) {
+            val host = android.net.Uri.parse(url).host
+            key(url) {
+                AndroidView(factory = { viewContext ->
+                    android.webkit.WebView(viewContext).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mediaPlaybackRequiresUserGesture = true
+                        webViewClient = object : android.webkit.WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
+                                return request.isForMainFrame && (request.url.scheme != "https" || request.url.host != host)
+                            }
+                            override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest,
+                                error: android.webkit.WebResourceError) {
+                                if (request.isForMainFrame) failed = true
+                            }
+                            override fun onReceivedHttpError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest,
+                                response: android.webkit.WebResourceResponse) {
+                                if (request.isForMainFrame) failed = true
+                            }
+                        }
+                        loadUrl(url, mapOf("Referer" to "https://${context.packageName}/"))
+                    }
+                }, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
+                    onRelease = { view -> view.stopLoading(); view.destroy() }, update = {})
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.titleSmall)
+            if (url != null) IconButton(onClick = onToggle) {
+                Icon(if (playing) Icons.Outlined.StopCircle else Icons.Outlined.PlayCircleOutline,
+                    tr(if (playing) "Cerrar reproductor" else "Reproducir"))
+            }
+            IconButton(onClick = onExternal) { Icon(Icons.Outlined.OpenInNew, tr("Abrir reproductor oficial")) }
+        }
+    }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable private fun MediaCard(media:NewsMedia,playing:Boolean,onToggle:()->Unit,onExternal:()->Unit){
     val context=LocalContext.current

@@ -81,13 +81,24 @@ internal fun LocalComicReader(
     onLanguage: (String) -> Unit = {}, onSource: (String) -> Unit = {}, onRetry: () -> Unit = {},
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
     fallbackPages: List<Uri> = emptyList(), work: Work? = null, discussionEditions: List<Work> = emptyList(),
-    availableLanguages: List<String> = emptyList(), onPublisher: (() -> Unit)? = null, onClose: () -> Unit
+    availableLanguages: List<String> = emptyList(), onPublisher: (() -> Unit)? = null,
+    onRefreshPages: (() -> Unit)? = null, onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
     var menuOpen by remember { mutableStateOf(false) }
     var commentsOpen by remember { mutableStateOf(false) }
+    var lastManifestRefresh by remember(progressKey) { mutableLongStateOf(-30_000L) }
+    val refreshManifest = onRefreshPages?.let { refresh ->
+        {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastManifestRefresh > 25_000L) {
+                lastManifestRefresh = now
+                refresh()
+            }
+        }
+    }
     val openMenu = { commentsOpen = false; menuOpen = true }
     val layer = rememberGraphicsLayer()
     val backdrop = remember(layer) { PageBackdrop(layer) }
@@ -172,9 +183,9 @@ internal fun LocalComicReader(
                         TextButton(onClick = onClose) { Text(tr("Salir"), color = Color.White) }
                     }
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"), color = Color.White)
-                    else -> key(progressKey, pages) {
+                    else -> key(progressKey ?: pages) {
                         ReaderPages(pages, referer, progressKey, mode, !menuOpen, onReadStarted, onPageRead,
-                            fallbackPages, chapter?.source == "MangaDex", onRetry, previous, next, onChapter)
+                            fallbackPages, chapter?.source == "MangaDex", refreshManifest, previous, next, onChapter)
                     }
                 }
             }
@@ -205,7 +216,7 @@ internal fun LocalComicReader(
 @Composable private fun ReaderPages(
     pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
     onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri>,
-    isMangaDex: Boolean, onRefresh: () -> Unit, previous: ChapterLink?, next: ChapterLink?,
+    isMangaDex: Boolean, onRefresh: (() -> Unit)?, previous: ChapterLink?, next: ChapterLink?,
     onChapter: (ChapterLink) -> Unit,
 ) {
     val context = LocalContext.current
@@ -295,7 +306,7 @@ internal fun LocalComicReader(
                 LazyColumn(pulled.nestedScroll(nested), state = scroll, userScrollEnabled = qualify) {
                     itemsIndexed(pages) { index, uri ->
                         ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
-                            loader, fallbackPages.getOrNull(index), onRefresh.takeIf { isMangaDex }, onLoaded = { loaded[index] = it })
+                            loader, fallbackPages.getOrNull(index), onRefresh, onLoaded = { loaded[index] = it })
                     }
                 }
             }
@@ -312,7 +323,7 @@ internal fun LocalComicReader(
                     }
                 }) { index ->
                 ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(),
-                    loader, fallbackPages.getOrNull(index), onRefresh.takeIf { isMangaDex }, onLoaded = { loaded[index] = it })
+                    loader, fallbackPages.getOrNull(index), onRefresh, onLoaded = { loaded[index] = it })
             }
         }
         val hasTop = if (vertical) !scroll.canScrollBackward else pager.currentPage == 0
@@ -344,11 +355,22 @@ internal fun LocalComicReader(
     var attempt by remember(uri) { mutableIntStateOf(0) }
     var failed by remember(uri) { mutableStateOf(false) }
     var restricted by remember(uri) { mutableStateOf(false) }
+    var stale by remember(uri) { mutableStateOf(false) }
     var usingFallback by remember(uri, fallback) { mutableStateOf(false) }
     var loadingPage by remember(uri){mutableStateOf(true)}
     val selected = if (usingFallback) fallback ?: uri else uri
     val model = remember(selected, referer, width, attempt) {
         readerRequest(context, selected, referer, width, attempt)
+    }
+    LaunchedEffect(failed, restricted, attempt) {
+        if (failed && !restricted && attempt < 2) {
+            delay(if (attempt == 0) 450 else 950)
+            loadingPage = true
+            failed = false
+            attempt++
+        } else if (failed && !restricted && stale) {
+            refreshChapter?.invoke()
+        }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         AsyncImage(model, "Página ${index + 1}", loader, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
@@ -356,7 +378,8 @@ internal fun LocalComicReader(
             onError = {
                 val status = (it.result.throwable as? coil.network.HttpException)?.response?.code
                 restricted = status != null && CatalogPolicy.status(status) == Status.BLOCKED
-                if (!restricted && !usingFallback && fallback != null) usingFallback = true
+                stale = status == 404 || status == 410
+                if (!restricted && !usingFallback && fallback != null && fallback != uri) usingFallback = true
                 else { failed = true; loadingPage = false }
             }, onSuccess = {
                 failed = false
@@ -369,11 +392,13 @@ internal fun LocalComicReader(
             CircularProgressIndicator(Modifier.size(26.dp),color=Color.White,strokeWidth=2.dp)
             Text(tr("Cargando página")+" "+(index+1),color=Color.White)
         }
-        if (failed) {
-            if (restricted && refreshChapter != null) Text(tr("Página no disponible"), color = Color.White)
+        if (failed && (restricted || attempt >= 2)) {
+            if (restricted) Text(tr("Página no disponible"), color = Color.White)
             else TextButton(onClick = {
-                if (refreshChapter != null) refreshChapter()
-                else { failed = false; loadingPage = true; attempt++ }
+                if (stale) refreshChapter?.invoke()
+                failed = false
+                loadingPage = true
+                attempt++
             }) { Text(tr("Reintentar página")+" "+(index+1), color = Color.White) }
         }
     }

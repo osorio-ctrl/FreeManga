@@ -12,6 +12,7 @@ internal object MangaDexSupport {
     private const val kmanga = "publisher:kmanga"
     private const val externalOnly = "publisher:external-only"
     private const val officialLink = "publisher:official-link"
+    private const val adult = "publisher:adult"
     private const val version = 3
     const val externalReaderReason = "Esta edición solo está disponible en un lector externo."
     val uuid = Regex("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
@@ -29,6 +30,7 @@ internal object MangaDexSupport {
 
     fun flags(attrs: JSONObject): Map<String, Int> = buildMap {
         put(checked, version)
+        if (attrs.optString("contentRating") in setOf("erotica", "pornographic")) put(adult, 1)
         val host = attrs.optJSONObject("links")?.optString("engtl")?.toHttpUrlOrNull()?.host.orEmpty()
         if (host.isNotEmpty() && host != "mangadex.org") put(officialLink, 1)
         if (host == "viz.com" || host.endsWith(".viz.com") ||
@@ -38,7 +40,7 @@ internal object MangaDexSupport {
 
     fun mergeFlags(incoming: Map<String, Int>, merged: Map<String, Int>): Map<String, Int> =
         if ((incoming[checked] ?: 0) < version) merged
-        else (merged - viz - kmanga - officialLink) + incoming.filterKeys { it == viz || it == kmanga || it == officialLink }
+        else (merged - viz - kmanga - officialLink - adult) + incoming.filterKeys { it in setOf(viz, kmanga, officialLink, adult) }
     fun officialReference(value: String): String? {
         val url = value.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() } ?: return null
         if (url.host.removePrefix("www.") != "comic-walker.com" || !url.encodedPath.startsWith("/detail/")) return null

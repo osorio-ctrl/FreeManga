@@ -14,6 +14,8 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf { it in ReadingLanguages.labels } ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Obras populares" to ("Obras populares" to "Popular works"),
+    "Foro" to ("Fórum" to "Forum"),
     "Respuestas" to ("Respostas" to "Replies"),
     "Comentarios" to ("Comentários" to "Comments"),
     "Obra" to ("Obra" to "Series"),

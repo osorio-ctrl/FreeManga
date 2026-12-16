@@ -417,7 +417,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         }
     }
 }
-internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
+internal class MangaDexExtractor(private val client: OkHttpClient, private val allowAdult: Boolean = false) : CatalogExtractor {
     override val source = Sources.all.first { it.name == "MangaDex" }
     override suspend fun search(query: String) = page(query, 0)
     override suspend fun searchPage(query:String,cursor:String?)=page(query,cursor?.toIntOrNull()?:0).let{
@@ -425,6 +425,10 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
     }
     override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
     private val endpoint = "https://api.mangadex.org/manga".toHttpUrl()
+    private fun HttpUrl.Builder.contentRatings() = apply {
+        (listOf("safe", "suggestive") + if (allowAdult) listOf("erotica", "pornographic") else emptyList())
+            .forEach { addQueryParameter("contentRating[]", it) }
+    }
 
     private fun withMetadata(url: HttpUrl.Builder) = url.addQueryParameter("includes[]", "cover_art")
         .addQueryParameter("includes[]", "artist").addQueryParameter("includes[]", "author")
@@ -480,8 +484,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
 
     private suspend fun page(query: String, offset: Int, language: String? = null): CatalogResult {
         val url = withMetadata(endpoint.newBuilder()).addQueryParameter("limit", "100")
-            .addQueryParameter("offset", offset.toString()).addQueryParameter("contentRating[]", "safe")
-            .addQueryParameter("contentRating[]", "suggestive")
+            .addQueryParameter("offset", offset.toString()).contentRatings()
             .apply {
                 if (query.isNotBlank()) addQueryParameter("title", query.trim())
                 else addQueryParameter("order[createdAt]", if (language == null) "asc" else "desc")
@@ -518,9 +521,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
             val url = withMetadata(endpoint.newBuilder().addQueryParameter("limit", ids.size.toString()))
                 .apply {
                     ids.forEach { addQueryParameter("ids[]", it) }
-                    addQueryParameter("contentRating[]", "safe")
-                    addQueryParameter("contentRating[]", "suggestive")
-                }.build()
+                }.contentRatings().build()
             val fetch = fetchPublic(client, url.toString(), "application/json", 8_000_000L, sameHostRedirects = true)
             if (fetch.status != Status.OK) emptyList() else {
                 val rows = runCatching { JSONObject(fetch.body).getJSONArray("data").objects() }.getOrDefault(emptyList())
@@ -567,7 +568,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
                 .addQueryParameter("limit","100").addQueryParameter("offset",offset.toString())
                 .addQueryParameter("order[volume]","asc").addQueryParameter("order[chapter]","asc")
                 .addQueryParameter("includeExternalUrl", "1")
-                .addQueryParameter("contentRating[]","safe").addQueryParameter("contentRating[]","suggestive")
+                .contentRatings()
                 .build()
             val fetched=fetchPublic(client,url.toString(),"application/json",sameHostRedirects=true)
             if(fetched.status!=Status.OK) return ChapterResult(ChapterOrder.sorted(found),fetched.status,false,fetched.reason)
@@ -601,13 +602,13 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
         return ChapterResult(ChapterOrder.sorted(found),Status.OK,false,"Page budget reached")
     }
 }
-class WrapperExtractor(cacheDirectory: File? = null) {
+class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false) {
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
         .apply { cacheDirectory?.let { cache(Cache(it, 16L * 1024 * 1024)) } }.build()
     internal val adapters = Sources.preferred.map {
         when (it.name) {
-            "MangaDex" -> MangaDexExtractor(client)
+            "MangaDex" -> MangaDexExtractor(client, allowAdult)
             "ZonaTMO" -> TmoExtractor(it, client)
             else -> PublicHtmlExtractor(it, client)
         }

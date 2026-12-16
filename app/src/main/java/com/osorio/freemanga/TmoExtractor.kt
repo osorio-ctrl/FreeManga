@@ -51,7 +51,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
         val doc = Jsoup.parse(response.body, source.root)
         val rankings = listOf("Populares", "En tendencia")
             .zip(listOf("#pills-populars", "#pills-trending")).flatMap { (label, selector) ->
-                zonaWorks(doc, source, selector).mapIndexed { index, work -> work.copy(ranks = mapOf(label to index + 1)) }
+                zonaWorks(doc, source, selector).mapIndexed { index, work -> work.copy(ranks = work.ranks + (label to index + 1)) }
             }
         val merged = rankings.groupBy { CatalogPolicy.canonical(it.url) }.values.map { editions ->
             editions.first().copy(ranks = editions.flatMap { it.ranks.entries }.associate { it.toPair() })
@@ -127,7 +127,9 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 val title = link.selectFirst("h4")?.text().orEmpty()
                 val cover = link.selectFirst("img.cover-bg-img, img")?.let(PublishedImages::imageUrl)
                 if (Sources.match(url) != source || title.isBlank()) return@mapNotNull null
-                Work(title, url, source.name, cover, "es", category = match.groupValues[1])
+                Work(title, url, source.name, cover, "es", category = match.groupValues[1],
+                    ranks = if (link.closest("[data-zt-adult]")?.attr("data-zt-adult") == "1")
+                        mapOf("publisher:adult" to 1) else emptyMap())
             })
 
     }
