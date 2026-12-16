@@ -8,6 +8,39 @@ concurrency:
   group: freemanga-reader-search-verification
   cancel-in-progress: true
 jobs:
+  public-reader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify exact public feeds, manifests and image origins
+        run: |
+          python - <<'PY'
+          import concurrent.futures, json, urllib.request as u
+          a='https://api.mangadex.org'
+          def get(url, referer=None):
+              headers={'User-Agent':'FreeManga/0.2 (public catalog client)'}
+              if referer: headers['Referer']=referer
+              return u.urlopen(u.Request(url, headers=headers),timeout=18)
+          def native(title, manga, expected):
+              with get(f'{a}/manga/{manga}/feed?limit=100&order%5Bchapter%5D=asc') as r: feed=json.load(r)['data']
+              row=next(row for row in feed if row['attributes'].get('translatedLanguage')=='es-la' and row['attributes']['pages']==expected and not row['attributes'].get('externalUrl'))
+              with get(f"{a}/at-home/server/{row['id']}?forcePort443=true") as r: doc=json.load(r)
+              assert len(doc['chapter']['data'])==expected or len(doc['chapter']['dataSaver'])==expected
+              print(f'{title}: {expected} published Spanish image references')
+          def zone(key, count):
+              import re
+              link='https://zonatmo.org/view_uploads/'+key
+              with get(link) as r: body=r.read().decode()
+              images=re.findall(r'<img[^>]+src="(https://storage2?\.zonatmo\.org/chapters/[^"]+)"[^>]+class="reader-image"',body)
+              assert len(images)==count,(key,len(images))
+              for image in [images[0],images[1],images[-1]]:
+                  with get(image,link) as r: assert r.headers.get('Content-Type').startswith('image/') and r.read(12)
+              print(f'ZonaTMO {key}: {count} page references and first, second and final image responses')
+          with concurrent.futures.ThreadPoolExecutor() as pool:
+              jobs=[pool.submit(native,'Sutegoro Koukou Fuuki Iin','94bc7c14-d4e7-4fed-92c3-13d8e45a4aa4',57),
+                   pool.submit(zone,'1052541',76),pool.submit(zone,'1093828',34),pool.submit(zone,'1121732',21)]
+              for test in jobs: test.result()
+          PY
   upgrade:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -82,9 +115,9 @@ jobs:
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 550 bash -c 'until curl -fsSL --max-time 70 https://github.com/osorio-ctrl/FreeManga/releases/download/android-159/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 550 bash -c 'until curl -fsSL --max-time 70 https://github.com/osorio-ctrl/FreeManga/releases/download/android-160/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=159'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=160'
             adb shell am force-stop com.osorio.freemanga
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
