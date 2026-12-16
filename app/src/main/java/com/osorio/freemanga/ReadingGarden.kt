@@ -198,22 +198,29 @@ private fun DrawScope.drawTree(tree:TreeGeometry,species:TreeSpecies,growth:Floa
     val theme=LocalReaderTheme.current
     Box(modifier){
         Canvas(Modifier.fillMaxSize()){
-            // Full bleed horizon: transparent at the top, organic wave only at the bottom.
             val w=size.width;val h=size.height
-            val wave=Path().apply{
-                moveTo(0f,0f);lineTo(w,0f);lineTo(w,h*.73f)
-                cubicTo(w*.85f,h*.90f,w*.70f,h*.63f,w*.53f,h*.80f)
-                cubicTo(w*.32f,h*.98f,w*.17f,h*.76f,0f,h*.87f);close()
+            if(w<=0f||h<=0f)return@Canvas
+            // Full-bleed, transparent at both ends. The horizon has a soft organic
+            // profile rather than a clipped, solid wave or a rectangular panel.
+            drawRect(Brush.verticalGradient(0f to Color.Transparent,
+                .30f to theme.paper.copy(alpha=.16f),.55f to theme.accent.copy(alpha=.075f),
+                .82f to Color.Transparent,1f to Color.Transparent))
+            val tint=theme.accent
+            // Feather the contour across a broad vertical interval. Every layer is
+            // continuous across the width; the final layer is fully inside the canvas.
+            repeat(32){i->
+                val t=i/31f
+                val y=(t-.5f)*h*.36f
+                val contour=Path().apply{
+                    moveTo(0f,0f);lineTo(w,0f);lineTo(w,h*.73f+y)
+                    cubicTo(w*.85f,h*.90f+y,w*.70f,h*.63f+y,w*.53f,h*.80f+y)
+                    cubicTo(w*.32f,h*.98f+y,w*.17f,h*.76f+y,0f,h*.87f+y);close()
+                }
+                val a=.008f*(.45f+.55f*sin(PI.toFloat()*t))
+                drawPath(contour,Brush.verticalGradient(0f to Color.Transparent,
+                    .32f to Color.Transparent,.59f to tint.copy(alpha=a),
+                    .80f to tint.copy(alpha=a*.64f),1f to Color.Transparent))
             }
-            drawPath(wave,Brush.verticalGradient(0f to Color.Transparent,.40f to theme.paper.copy(alpha=.40f),
-                .76f to theme.accent.copy(alpha=.20f),1f to theme.accent.copy(alpha=.12f)))
-            val hill=Path().apply{
-                moveTo(0f,h*.68f);quadraticBezierTo(w*.21f,h*.48f,w*.48f,h*.72f)
-                quadraticBezierTo(w*.80f,h*.88f,w,h*.61f);lineTo(w,h*.73f)
-                cubicTo(w*.85f,h*.90f,w*.70f,h*.63f,w*.53f,h*.80f)
-                cubicTo(w*.32f,h*.98f,w*.17f,h*.76f,0f,h*.87f);close()
-            }
-            drawPath(hill,Brush.verticalGradient(listOf(Color.Transparent,theme.accent.copy(alpha=.14f)),startY=h*.43f,endY=h))
         }
         key(garden.grown){
             val growth by animateFloatAsState(garden.fraction,tween(900),label="procedural tree growth")

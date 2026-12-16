@@ -11,6 +11,7 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Suelta para continuar" to ("Solte para continuar" to "Release to continue"),
     "Abrir comunidad en la app" to ("Abrir comunidade no aplicativo" to "Open community in the app"),
     "Ver publicaciones" to ("Ver publicações" to "View posts"),
     "Comentar o reaccionar" to ("Comentar ou reagir" to "Comment or react"),

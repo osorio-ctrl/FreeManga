@@ -14,6 +14,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -284,17 +288,21 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
             }
     }
     if (vertical) {
-        // Only the unconsumed upward drag past the loaded last page fills the ring.
-        // A fling, an incomplete gesture or a menu interaction cannot change chapters.
+        // Track the real touch gesture. Filling the ring only arms the action.
+        // No navigation from nested scroll, inertia, or a cancelled gesture.
         val threshold=with(LocalDensity.current){136.dp.toPx()}
+        val maxStretch=with(LocalDensity.current){112.dp.toPx()}
         var pulled by remember(nextChapter){mutableFloatStateOf(0f)}
+        var touching by remember(nextChapter){mutableStateOf(false)}
+        var multiTouch by remember(nextChapter){mutableStateOf(false)}
         var dispatched by remember(nextChapter){mutableStateOf(false)}
         val canContinue by rememberUpdatedState(qualify&&lifecycleState.isAtLeast(Lifecycle.State.RESUMED)&&nextChapter!=null)
         val advance by rememberUpdatedState(onNext)
         val connection=remember(scroll,nextChapter,threshold){
             object:NestedScrollConnection{
                 override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
-                    if(source==NestedScrollSource.UserInput&&available.y>0f&&pulled>0f&&!dispatched){
+                    if(source!=NestedScrollSource.UserInput||!touching||dispatched||multiTouch)return Offset.Zero
+                    if(available.y>0f&&pulled>0f){
                         val back=minOf(available.y,pulled)
                         pulled-=back
                         return Offset(0f,back)
@@ -302,28 +310,56 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                     return Offset.Zero
                 }
                 override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
-                    if(source!=NestedScrollSource.UserInput||!canContinue||nextChapter==null||dispatched||
+                    if(source!=NestedScrollSource.UserInput||!touching||multiTouch||!canContinue||dispatched||
                         scroll.canScrollForward||pages.lastIndex !in loaded||available.y>=0f)return Offset.Zero
-                    val amount=minOf(-available.y,(threshold-pulled).coerceAtLeast(0f))
-                    pulled+=amount
-                    if(pulled>=threshold){
-                        dispatched=true
-                        advance(nextChapter)
-                    }
-                    return Offset(0f,-amount)
+                    // Resist further travel once armed, while allowing reversal before release.
+                    pulled=(pulled-available.y).coerceAtMost(threshold)
+                    return Offset(0f,available.y)
                 }
                 override suspend fun onPreFling(available:Velocity):Velocity{
-                    if(!dispatched)pulled=0f
-                    return Velocity.Zero
+                    // The finger-release observer owns confirmation; never commit on a fling.
+                    return if(pulled>0f||dispatched)Velocity(0f,available.y)else Velocity.Zero
                 }
             }
         }
-        LaunchedEffect(canContinue,scroll.isScrollInProgress){
-            if(!dispatched&&(!canContinue||!scroll.isScrollInProgress))pulled=0f
-        }
-        val fill by animateFloatAsState((pulled/threshold).coerceIn(0f,1f),tween(if(pulled==0f)160 else 55),label="next chapter pull")
-        Box(Modifier.fillMaxSize().nestedScroll(connection)){
-            LazyColumn(Modifier.fillMaxSize(), state = scroll) {
+        LaunchedEffect(canContinue){if(!canContinue){pulled=0f;touching=false}}
+        val fraction=(pulled/threshold).coerceIn(0f,1f)
+        val fill by animateFloatAsState(fraction,
+            if(touching)snap() else tween(160),label="next chapter pull")
+        // A damped edge stretch follows the finger, then springs back if the
+        // reader lets go before the ring is full. At other edges LazyColumn keeps
+        // its normal Android overscroll behavior.
+        val stretch by animateFloatAsState(maxStretch*(1f-(1f-fraction)*(1f-fraction)),
+            if(touching)snap() else spring(dampingRatio=Spring.DampingRatioNoBouncy,
+                stiffness=Spring.StiffnessMediumLow),label="reader edge stretch")
+        Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(connection)
+            .pointerInput(nextChapter,threshold){
+                try{
+                    awaitEachGesture{
+                        val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                        touching=true;multiTouch=false;pulled=0f
+                        do{
+                            val event=awaitPointerEvent(PointerEventPass.Final)
+                            if(event.changes.count{it.pressed||it.previousPressed}>1){
+                                multiTouch=true;pulled=0f
+                            }
+                            val finger=event.changes.firstOrNull{it.id==down.id}
+                            if(finger!=null&&finger.previousPressed&&!finger.pressed){
+                                val target=nextChapter
+                                val confirmed=!multiTouch&&canContinue&&!dispatched&&target!=null&&
+                                    !scroll.canScrollForward&&pages.lastIndex in loaded&&pulled>=threshold
+                                touching=false;pulled=0f
+                                if(confirmed&&target!=null){
+                                    dispatched=true
+                                    advance(target)
+                                }
+                            }
+                        }while(event.changes.any{it.pressed})
+                        touching=false;pulled=0f
+                    }
+                }finally{touching=false;pulled=0f}
+            }){
+            LazyColumn(Modifier.fillMaxSize().graphicsLayer{translationY=-stretch}, state = scroll) {
                 itemsIndexed(pages) { index, uri ->
                     ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
                         onLoaded = { loaded[index] = it })
@@ -340,7 +376,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                                 trackColor=Color.White.copy(alpha=.18f),strokeWidth=4.dp)
                             Icon(Icons.Outlined.KeyboardArrowDown,null,tint=Color.White)
                         }
-                        Text(tr("Siguiente capítulo"),color=Color.White,style=MaterialTheme.typography.labelLarge)
+                        Text(tr(if(fraction>=1f)"Suelta para continuar" else "Siguiente capítulo"),color=Color.White,style=MaterialTheme.typography.labelLarge)
                         Text(nextChapter.title.ifBlank{tr("Capítulo")+" "+nextChapter.number.orEmpty()},
                             color=Color.White.copy(alpha=.8f),style=MaterialTheme.typography.labelSmall,maxLines=1)
                     }
