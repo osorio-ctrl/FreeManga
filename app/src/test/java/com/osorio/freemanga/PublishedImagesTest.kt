@@ -17,8 +17,8 @@ class PublishedImagesTest {
     }
 
     @Test fun genericReaderExcludesAdsAndEmptyDocuments() {
-        val chapter = chapter("KuManga", "https://www.kumanga.com/chapter/1")
-        assertEquals(listOf("https://www.kumanga.com/p1.jpg"), PublishedImages.pages(
+        val chapter = chapter("Uchuujin Mangas", "https://uchuujinmangas.com/chapter/1")
+        assertEquals(listOf("https://uchuujinmangas.com/p1.jpg"), PublishedImages.pages(
             """<div class="reading-content"><aside><img src="/ad.jpg"></aside><img data-src="/p1.jpg"></div>""", chapter))
         assertEquals(emptyList<String>(), PublishedImages.pages("<img src='/logo.png'>", chapter))
     }

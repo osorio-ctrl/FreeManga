@@ -91,15 +91,11 @@ internal object ChapterOrder {
 internal data class ContentProfile(val rows:String,val title:String,val images:String)
 internal object ContentProfiles{
     private val profiles=mapOf(
-        "KuManga" to ContentProfile("#chapterlist, .chapter-list, .chapters","main h1, h1, .manga-title",".reading-content img, .chapter-images img, img.manga-page"),
-        "Manga Oni" to ContentProfile(".listing-chapters_wrap, .wp-manga-chapter, .chapter-list",".post-title h1, main h1, h1",".reading-content img, .page-break img"),
-        "MangaVault" to ContentProfile(".chapter-list, #chapterlist, .chapters","main h1, .series-title, h1",".chapter-content img, .reader-images img"),
         "MangaDex" to ContentProfile("","h1",""),
         "Uchuujin Mangas" to ContentProfile(".wp-manga-chapter, .chapter-list, #chapterlist",".post-title h1, h1","#readerarea noscript img, .reading-content img, .page-break img"),
         "ZonaTMO" to ContentProfile("li[data-chapter-number]","h1.zt-hd__title","img.reader-image"),
         "WEBTOON" to ContentProfile("#_listUl, #_episodeList",".subj, h1","#_imageList img._images"),
         "MGeko" to ContentProfile("#chapterlist, .chapter-list, #c_list","h1, .novel-title","img.mgr-page"),
-        "NovelCool" to ContentProfile("#chapterlist, .chapter-list, .chapter-list-wrapper","h1, .novel-title","#viewer img.mangaread-manga-pic"),
     )
     fun get(source:String)=profiles[source]
 }

@@ -5,9 +5,12 @@ import pathlib
 import urllib.request
 
 ENDPOINT = "https://vclpxaaxlmaienligjsb.supabase.co/functions/v1/freemanga-catalog"
-SOURCES = {0:"KuManga",1:"Manga Oni",2:"MangaVault",4:"MangaDex",5:"Uchuujin Mangas",11:"ZonaTMO",12:"WEBTOON",13:"MGeko",14:"NovelCool"}
+SOURCES = {4:"MangaDex",5:"Uchuujin Mangas",11:"ZonaTMO",12:"WEBTOON",13:"MGeko"}
 OUT = pathlib.Path("app/src/main/assets/catalog-seed")
 OUT.mkdir(parents=True, exist_ok=True)
+for path in OUT.glob("*.json"):
+    if path.stem.isdecimal() and int(path.stem) not in SOURCES:
+        path.unlink()
 
 def fetch(i):
     try:

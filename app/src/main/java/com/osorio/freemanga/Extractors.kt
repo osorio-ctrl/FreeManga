@@ -20,19 +20,15 @@ import java.util.concurrent.TimeUnit
 data class Source(val name: String, val root: String)
 object Sources {
     val all = listOf(
-        Source("KuManga", "https://www.kumanga.com/"),
-        Source("Manga Oni", "https://manga-oni.com/"),
-        Source("MangaVault", "https://mangavault.lat/"),
         Source("MangaDex", "https://mangadex.org/"),
         Source("Uchuujin Mangas", "https://uchuujinmangas.com/"),
         Source("ZonaTMO", "https://zonatmo.org/"),
         Source("WEBTOON", "https://www.webtoons.com/"),
         Source("MGeko", "https://www.mgeko.cc/"),
-        Source("NovelCool", "https://www.novelcool.com/"),
     )
     // Snapshot IDs are part of the server protocol, not array offsets. Never renumber.
-    private val slots=mapOf("KuManga" to 0,"Manga Oni" to 1,"MangaVault" to 2,"MangaDex" to 4,
-        "Uchuujin Mangas" to 5,"ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13,"NovelCool" to 14)
+    private val slots=mapOf("MangaDex" to 4,"Uchuujin Mangas" to 5,
+        "ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13)
     fun snapshotId(source:Source)=slots.getValue(source.name)
     val preferred=all.sortedBy{if(it.name=="ZonaTMO")0 else 1}
     fun host(url: String): String? = runCatching {
@@ -214,12 +210,8 @@ internal data class CatalogProfile(val title:String,val tags:String,val labels:S
 internal object CatalogProfiles{
     private fun p(title:String,tags:String,vararg labels:String)=CatalogProfile(title,tags,labels.toSet())
     private val profiles=mapOf(
-        "KuManga" to p(".manga-title, .title, h3, h4",".genres a, .genre","biblioteca","catalogo","mangas"),
-        "Manga Oni" to p(".post-title, .manga-title, h3, h4","[rel=tag], .genre","mangas","catalogo","biblioteca"),
-        "MangaVault" to p(".series-title, .manga-title, h3, h4",".genres a, .genre","catalogo","biblioteca","mangas"),
         "Uchuujin Mangas" to p(".post-title, .manga-title, h3, h4",".genres a, [rel=tag]","mangas","biblioteca","catalogo"),
         "MGeko" to p(".novel-title, .manga-title, h3, h4",".genres a, .genre","manga list","novels","manga","browse"),
-        "NovelCool" to p(".novel-title, .novel-item-title, h3, h4",".genres a, .genre","novels","novel list","browse"),
         "WEBTOON" to CatalogProfile(".subj, .title_name, .title, h3, h4",".genre, .genre_name, [itemprop=genre]",emptySet(),
             listOf("en","es","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
     )

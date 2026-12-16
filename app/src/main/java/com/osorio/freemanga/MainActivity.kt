@@ -1,6 +1,7 @@
 package com.osorio.freemanga
 
 import android.content.Intent
+import android.widget.Toast
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
@@ -253,7 +254,9 @@ class MainActivity : ComponentActivity() {
     var readingStats by remember { mutableStateOf(ReadingStats()) }
     var readingRevision by remember { mutableIntStateOf(0) }
     LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() } }
-    val tracked = remember(remote.toList(), readingStats.works) { CatalogPolicy.unique(remote.toList() + readingStats.works) }
+    val tracked = remember(remote.toList(), readingStats.works) {
+        CatalogPolicy.unique((remote.toList() + readingStats.works).filter(CatalogStore::valid))
+    }
     var recentChapters by remember { mutableStateOf<List<Pair<Work, ChapterLink>>>(emptyList()) }
     LaunchedEffect(tracked, tab) {
         if (tab != 0) return@LaunchedEffect
@@ -292,7 +295,12 @@ class MainActivity : ComponentActivity() {
     var readerAttempt by remember { mutableIntStateOf(0) }
     val chapterReader = remember { ChapterReader() }
     val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
+    val retiredSourceMessage = tr("Esta fuente ya no está disponible.")
     fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
+        if (!CatalogStore.valid(work)) {
+            Toast.makeText(context, retiredSourceMessage, Toast.LENGTH_SHORT).show()
+            return
+        }
         if (selectedWork == work && chapter == null) return
         targetNumber = number
         editionIndices.clear()
@@ -302,7 +310,7 @@ class MainActivity : ComponentActivity() {
         selectedEditions=CatalogPolicy.unique(listOf(work)+homeIndex.identity.editions(work)+searchIndex.identity.editions(work))
         chapterResult = null
         readerResult = null
-        readingChapter = chapter
+        readingChapter = chapter?.takeIf { Sources.match(it.url)?.name == it.source }
         selectedWork = work
     }
     fun readChapter(chapter: ChapterLink) {
@@ -362,7 +370,6 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(readingChapter, readerAttempt) {
         val chapter = readingChapter ?: return@LaunchedEffect
         val work = selectedWork ?: return@LaunchedEffect
-        if (isMangaVaultChapter(chapter)) return@LaunchedEffect
         var result=chapterReader.loadCached(chapter,force=readerAttempt>0)
         var resolved=chapter
         var replacementIndex:ChapterResult?=null
@@ -543,24 +550,8 @@ class MainActivity : ComponentActivity() {
                     (chapterResult?.reason?.let{"\n"+it}?:"")
                 else -> null
             },
-            onOpenPublishedReader = chapter?.takeIf {
-                it.source == "MangaVault" && Sources.match(it.url)?.name == "MangaVault"
-            }?.let { published -> { open(published.url) } },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
-            loadingContent = if (chapter != null && isMangaVaultChapter(chapter)) {
-                {
-                    key(chapter, readerAttempt) {
-                        MangaVaultPageResolver(chapter) { result ->
-                            actualChapter = chapter
-                            readerResult = result
-                            if (result.chapter != null) {
-                                lastChapter.edit().putString(CatalogStore.workKey(work), CatalogPolicy.chapterKey(chapter)).apply()
-                            }
-                        }
-                    }
-                }
-            } else null,
             onReadStarted = {
                 scope.launch {
                     withContext(Dispatchers.IO) { readingLog.started(work) }
@@ -647,10 +638,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 @Composable private fun coverModel(work: Work, coverUrl: String? = work.cover): Any? {
     val context = LocalContext.current
     return remember(work, coverUrl) {
-        bundledCover(work) ?: coverUrl?.let { url ->
-            coil.request.ImageRequest.Builder(context).data(url).apply {
-                Sources.match(work.url)?.let { setHeader("Referer", it.root) }
-            }.build()
+        val source = Sources.match(work.url)?.takeIf { it.name == work.source }
+        if (source == null) null else bundledCover(work) ?: coverUrl?.let { url ->
+            coil.request.ImageRequest.Builder(context).data(url)
+                .setHeader("Referer", source.root).build()
         }
     }
 }

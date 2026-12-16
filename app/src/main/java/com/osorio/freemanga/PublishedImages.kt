@@ -52,24 +52,6 @@ internal object PublishedImages {
     fun pages(html: String, chapter: ChapterLink): List<String> = manifest(html, chapter).urls
 
     private val uchuReaderCall = Regex("""(?:^|[;\s])ts_reader\.run\s*\(""")
-    private val vaultPage = Regex("""(?i)(?:página|page) [1-9][0-9]*""")
-    private val vaultMedia = Regex("""/manga/[a-fA-F0-9]+/ch-[^/]+/[^/]+""")
-
-    internal fun mangaVaultRenderedPages(raw: String, expected: Int?): List<String>? = runCatching {
-        val entries = org.json.JSONArray(raw)
-        val count = entries.length()
-        if (count !in 1..1000 || (expected != null && count != expected)) return null
-        val pages = (0 until count).map { index ->
-            val row = entries.getJSONArray(index)
-            val alt = row.getString(0)
-            if (!vaultPage.matches(alt) || alt.substringAfterLast(' ').toIntOrNull() != index + 1) return null
-            val value = row.getString(1)
-            val url = value.toHttpUrlOrNull() ?: return null
-            if (!validUrl(value) || url.host != "media.mangavault.lat" || !vaultMedia.matches(url.encodedPath)) return null
-            value
-        }
-        pages.takeIf { it.distinct().size == count }
-    }.getOrNull()
 
     private fun uchuPages(scripts: List<Element>, expected: Int?): Manifest? {
         val payload = scripts.firstNotNullOfOrNull { script ->
@@ -104,18 +86,10 @@ internal object PublishedImages {
         if (chapter.source == "Uchuujin Mangas") {
             uchuPages(doc.select("script:not([src])"), chapter.expectedPages)?.let { return it }
         }
-        val dynamicVault = chapter.source == "MangaVault" &&
-            doc.select("astro-island[component-url]").any { it.attr("component-url").substringAfterLast('/').startsWith("ReaderViewer.") }
         doc.select("aside,nav,footer,script,iframe,[role=advertisement],.ads,.advertisement").remove()
         val selector = ContentProfiles.get(chapter.source)?.images.orEmpty()
         if (selector.isBlank()) return Manifest(emptyList(), 0, chapter.expectedPages, "Reader layout not supported")
-        val elements = if (dynamicVault) {
-            doc.select("astro-island[component-url] img[alt]").filter { image ->
-                if (!vaultPage.matches(image.attr("alt"))) return@filter false
-                val url = imageUrl(image)?.toHttpUrlOrNull() ?: return@filter false
-                url.host == "media.mangavault.lat" && vaultMedia.matches(url.encodedPath)
-            }
-        } else doc.select(selector)
+        val elements = doc.select(selector)
         val expected=chapter.expectedPages?:doc.selectFirst("[data-page-count], [data-total-pages]")?.let{
             it.attr("data-page-count").ifBlank{it.attr("data-total-pages")}.toIntOrNull()?.takeIf{n->n in 1..1000}
         }
@@ -130,7 +104,6 @@ internal object PublishedImages {
             if(value==null)rejected++ else found.add(value)
         }
         val reason=when{
-            found.isEmpty() && dynamicVault -> "MangaVault carga estas páginas en su visor web."
             found.isEmpty()->"No published reader pages"
             rejected>0->"Reader contains unresolved page images"
             expected!=null&&found.size!=expected->"Expected $expected pages; found "+found.size

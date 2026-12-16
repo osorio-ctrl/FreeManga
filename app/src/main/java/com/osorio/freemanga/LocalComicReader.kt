@@ -59,8 +59,7 @@ internal fun LocalComicReader(
     pages: List<Uri>, credit: String = "", progressKey: String? = null, referer: String? = null,
     title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
     editions: List<ReaderEdition> = emptyList(), loading: Boolean = false, error: String? = null,
-    onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {}, onOpenPublishedReader: (() -> Unit)? = null,
-    loadingContent: (@Composable () -> Unit)? = null,
+    onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {},
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -132,7 +131,6 @@ internal fun LocalComicReader(
             }, contentAlignment = Alignment.Center) {
                 when {
                     loading -> {
-                        loadingContent?.invoke()
                         Box(Modifier.fillMaxSize().background(Color(0xFF171511)), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
@@ -141,9 +139,6 @@ internal fun LocalComicReader(
                         if(title.isNotBlank())Text(title,color=Color.White,style=MaterialTheme.typography.titleLarge)
                         Text(error, color = Color.White,modifier=Modifier.padding(vertical=12.dp))
                         if(editions.isNotEmpty()||chapters.isNotEmpty())TextButton(onClick=openMenu){Text(tr("Elegir fuente o capítulo"),color=Color.White)}
-                        if (onOpenPublishedReader != null) TextButton(onClick = onOpenPublishedReader) {
-                            Text("Abrir visor de MangaVault", color = Color.White)
-                        }
                         TextButton(onClick = onRetry) { Text(tr("Reintentar"), color = Color.White) }
                         TextButton(onClick = onClose) { Text(tr("Salir"), color = Color.White) }
                     }

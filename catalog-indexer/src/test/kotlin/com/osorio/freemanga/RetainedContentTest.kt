@@ -12,17 +12,13 @@ class RetainedContentTest{
         val (status,body)=reply(req)
         Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("fixture").body(body.toResponseBody()).build()
     }.build()
-    @Test fun allEightHtmlContentProfiles()=runBlocking{
+    @Test fun allRetainedHtmlContentProfiles()=runBlocking{
         val fixtures=mapOf(
-            "KuManga" to """<div class="reading-content"><img src="/p1.png"><img data-src="/p2.png"></div>""",
-            "Manga Oni" to """<div class="page-break"><img src="/p1.png"><img data-src="/p2.png"></div>""",
-            "MangaVault" to """<div class="chapter-content"><img src="/p1.png"><img data-src="/p2.png"></div>""",
             "Uchuujin Mangas" to """<div id="readerarea"><img src="/loading.svg"></div>
               <script>ts_reader.run({"protected":false,"defaultSource":"Servidor 1","sources":[{"source":"Servidor 1","images":["https://uchuujinmangas.com/p1.png","https://uchuujinmangas.com/p2.png"]}]});</script>""",
             "ZonaTMO" to """<img class="reader-image" src="/p1.png"><img class="reader-image" data-src="/p2.png">""",
             "WEBTOON" to """<div id="_imageList"><img class="_images" data-url="/p1.png"><img class="_images" data-url="/p2.png"></div>""",
-            "MGeko" to """<img class="mgr-page" src="/p1.png"><img class="mgr-page" data-src="/p2.png">""",
-            "NovelCool" to """<div id="viewer"><img class="mangaread-manga-pic" src="/p1.png"><img class="mangaread-manga-pic" data-src="/p2.png"></div>"""
+            "MGeko" to """<img class="mgr-page" src="/p1.png"><img class="mgr-page" data-src="/p2.png">"""
         )
         assertEquals(Sources.all.filter{it.name!="MangaDex"}.map{it.name}.toSet(),fixtures.keys)
         for(s in Sources.all.filter{it.name!="MangaDex"}){
@@ -75,29 +71,21 @@ class RetainedContentTest{
         assertNull(result.chapter)
     }
 
-    @Test fun mangaVaultUsesOnlyReaderMediaWhenPresent() = runBlocking {
-        val source = Sources.all.first { it.name == "MangaVault" }
-        val chapter = ChapterLink("1", "Chapter 1", "1", null, "es", source.root + "manga/fixture/1", source.name, 2)
-        val base = "https://media.mangavault.lat/manga/aabbcc/ch-1"
-        val html = """<astro-island component-url="/_astro/ReaderViewer.sample.js">
-            <img alt="Página 1" src="$base/0000.jpg"><img alt="Página 2" src="$base/0001.jpg">
-            <img alt="Volver" src="/logo.jpg"></astro-island>"""
-        assertEquals(listOf("$base/0000.jpg", "$base/0001.jpg"),
-            ChapterReader(client { 200 to html }).load(chapter).chapter?.pages)
-        val shell = """<astro-island component-url="/_astro/ReaderViewer.sample.js">Cargando páginas…</astro-island>"""
-        val result = ChapterReader(client { 200 to shell }).load(chapter)
-        assertEquals(Status.EMPTY, result.status)
-        assertNull(result.chapter)
-    }
-
-    @Test fun mangaVaultRenderedPagesRequireOrderedFirstPartyMedia() {
-        val base = "https://media.mangavault.lat/manga/aabbcc/ch-120"
-        val good = """[["Página 1","$base/0000.jpg"],["Página 2","$base/0001.jpg"]]"""
-        assertEquals(listOf("$base/0000.jpg", "$base/0001.jpg"), PublishedImages.mangaVaultRenderedPages(good, 2))
-        assertNull(PublishedImages.mangaVaultRenderedPages(good, 3))
-        assertNull(PublishedImages.mangaVaultRenderedPages(good.replace("Página 2", "Página 3"), null))
-        assertNull(PublishedImages.mangaVaultRenderedPages(good.replace("media.mangavault.lat", "other.org"), null))
-        assertNull(PublishedImages.mangaVaultRenderedPages(good.replace("0001.jpg", "0000.jpg"), null))
+    @Test fun retiredSourcesNeverReachTheReaderNetwork() = runBlocking {
+        val retired = mapOf(
+            "KuManga" to "www.kumanga.com",
+            "Manga Oni" to "manga-oni.com",
+            "MangaVault" to "mangavault.lat",
+            "NovelCool" to "www.novelcool.com",
+            "K MANGA" to "kmanga.kodansha.com",
+        )
+        val reader = ChapterReader(client { error("Retired chapter was requested from the network") })
+        for ((name, host) in retired) {
+            val url = "https://$host/chapter/1"
+            assertNull(Sources.match(url))
+            assertNull(ContentProfiles.get(name))
+            assertNull(reader.load(ChapterLink("1", "Chapter 1", "1", null, "es", url, name)).chapter)
+        }
     }
 
     @Test fun accessDenialNeverReturnsImages()=runBlocking{

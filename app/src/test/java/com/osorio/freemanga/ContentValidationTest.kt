@@ -2,7 +2,7 @@ package com.osorio.freemanga
 import org.junit.Assert.*
 import org.junit.Test
 class ContentValidationTest{
-    private fun row(n:String,lang:String="es",volume:String?=null)=ChapterLink(n,"",n,volume,lang,"https://www.kumanga.com/chapter/$n","KuManga")
+    private fun row(n:String,lang:String="es",volume:String?=null)=ChapterLink(n,"",n,volume,lang,"https://uchuujinmangas.com/chapter/$n","Uchuujin Mangas")
     @Test fun profileForEveryConfiguredSource(){
         assertTrue(Sources.all.all{ContentProfiles.get(it.name)!=null})
     }
@@ -26,8 +26,8 @@ class ContentValidationTest{
         assertNotNull(PublishedImages.manifest("""<div class="reading-content"><img src="/p1.jpg"></div>""",c.copy(expectedPages=null)).reason)
     }
     @Test fun refusesAmbiguousAutomaticEdition(){
-        val a=Work("Long work title","https://www.kumanga.com/manga/a","KuManga")
-        val b=Work(a.title,"https://manga-oni.com/manga/a","Manga Oni")
+        val a=Work("Long work title","https://uchuujinmangas.com/manga/a","Uchuujin Mangas")
+        val b=Work(a.title,"https://www.mgeko.cc/manga/a","MGeko")
         assertFalse(EditionCompatibility.sameWork(a,b))
         assertTrue(EditionCompatibility.sameWork(a.copy(artists=listOf("Author")),b.copy(artists=listOf("Author"))))
     }

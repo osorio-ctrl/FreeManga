@@ -124,6 +124,7 @@ private val messages=mapOf(
     "Comprobar" to ("Verificar" to "Check"),
     "Degradado" to ("Degradê" to "Gradient"),
     "Listo" to ("Pronto" to "Done"),
+    "Esta fuente ya no está disponible." to ("Esta fonte já não está disponível." to "This source is no longer available."),
     "No se encontraron capítulos accesibles." to ("Nenhum capítulo acessível encontrado." to "No accessible chapters found."),
     "Capítulo" to ("Capítulo" to "Chapter"),
     "Reintentar página" to ("Tentar página novamente" to "Retry page"),

@@ -15,8 +15,8 @@ class GenreIdentityTest {
         assertEquals("Girls' Love",GenreTags.label("girls love","en"))
     }
     @Test fun groupingAndSearchDeduplicateTags(){
-        val a=Work("Title A","https://www.kumanga.com/manga/a","KuManga",genres=listOf("Girls' Love","Girls Love","GL","Aventura"))
-        val b=Work("Title B","https://www.kumanga.com/manga/b","KuManga",genres=listOf("Yuri","Adventure"))
+        val a=Work("Title A","https://uchuujinmangas.com/manga/a","Uchuujin Mangas",genres=listOf("Girls' Love","Girls Love","GL","Aventura"))
+        val b=Work("Title B","https://uchuujinmangas.com/manga/b","Uchuujin Mangas",genres=listOf("Yuri","Adventure"))
         val groups=GenreTags.groups(listOf(a,b))
         assertEquals(setOf("girls love","adventure"),groups.keys)
         assertEquals(2,groups.getValue("girls love").size)
