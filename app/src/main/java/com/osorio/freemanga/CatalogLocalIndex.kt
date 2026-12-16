@@ -9,7 +9,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
             val key=CatalogPolicy.canonical(w.url)
             put(key,get(key)?.let{CatalogPolicy.mergeMetadata(it,w)}?:w)
         }
-    }.values.filter{PublishedTitle.valid(it.title)}
+    }.values.filter{PublishedTitle.valid(it.title)&&!MangaDexSupport.hidden(it)}
     val identity=WorkIdentity(merged,preferredLanguage)
     val works=identity.works
     val shelves:Map<String,List<Work>> = linkedMapOf<String,List<Work>>().apply{

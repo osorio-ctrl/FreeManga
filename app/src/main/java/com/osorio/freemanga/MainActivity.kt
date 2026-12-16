@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -224,9 +225,18 @@ class MainActivity : ComponentActivity() {
         persistRemote()
     }
     LaunchedEffect(catalogRevision,language){
-        feedSeed=withContext(Dispatchers.IO){
+        val cached = withContext(Dispatchers.IO) {
             CatalogCloud(context.applicationContext,store).seedBundled()
             StarterCatalog.combine(store.feedWorks())
+        }
+        feedSeed = cached
+        val refreshed = wrapper.refreshMangaDexMetadata(cached.filter(MangaDexSupport::needsCheck))
+        if (refreshed.isNotEmpty()) {
+            val byUrl = refreshed.associateBy(CatalogStore::workKey)
+            feedSeed = cached.map { work ->
+                byUrl[CatalogStore.workKey(work)]?.let { CatalogPolicy.mergeMetadata(work, it) } ?: work
+            }
+            withContext(Dispatchers.IO) { store.refreshMangaDexMetadata(refreshed) }
         }
     }
     LaunchedEffect(catalogRevision){
@@ -296,10 +306,19 @@ class MainActivity : ComponentActivity() {
     val chapterReader = remember { ChapterReader() }
     val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
     val retiredSourceMessage = tr("Esta fuente ya no está disponible.")
+    val externalReaderMessage = tr("Esta edición solo está disponible en un lector externo.")
     fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
         if (!CatalogStore.valid(work)) {
             Toast.makeText(context, retiredSourceMessage, Toast.LENGTH_SHORT).show()
             return
+        }
+        if (work.source == "MangaDex") {
+            val key = CatalogStore.workKey(work)
+            val latest = correctedMetadata[key] ?: feedSeed.firstOrNull { CatalogStore.workKey(it) == key } ?: work
+            if (MangaDexSupport.hidden(latest)) {
+                Toast.makeText(context, externalReaderMessage, Toast.LENGTH_SHORT).show()
+                return
+            }
         }
         if (selectedWork == work && chapter == null) return
         targetNumber = number
@@ -342,7 +361,7 @@ class MainActivity : ComponentActivity() {
         chapterResult=when{
             fresh.chapters.isNotEmpty()->fresh.copy(chapters=ChapterOrder.sorted(
                 if(fresh.complete)fresh.chapters else (fresh.chapters+cached)))
-            fresh.status==Status.ERROR&&cached.isNotEmpty()->ChapterResult(ChapterOrder.sorted(cached),Status.OK,false,fresh.reason)
+            !MangaDexSupport.hidden(inspection.work)&&fresh.status==Status.ERROR&&cached.isNotEmpty()->ChapterResult(ChapterOrder.sorted(cached),Status.OK,false,fresh.reason)
             else->fresh
         }
         start(chapterResult?.chapters.orEmpty())
@@ -541,6 +560,7 @@ class MainActivity : ComponentActivity() {
         val book = readerResult?.chapter
         val candidates = selectedEditions.map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
+        val fallbackUris = remember(book) { book?.fallbackPages.orEmpty().map(Uri::parse) }
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
@@ -550,6 +570,7 @@ class MainActivity : ComponentActivity() {
                     (chapterResult?.reason?.let{"\n"+it}?:"")
                 else -> null
             },
+            fallbackPages = fallbackUris,
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
             onReadStarted = {
@@ -607,10 +628,14 @@ class MainActivity : ComponentActivity() {
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
     // No per-work detail request on browsing. Only published cover URLs are displayed.
     val cover=coverModel(w,w.cover)
+    val context = LocalContext.current
+    val loader = remember(context, w.source) {
+        if (w.source == "MangaDex") CoverCache.mangaDexImages(context) else context.imageLoader
+    }
     var failed by remember(cover){mutableStateOf(false)}
     Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
         if(cover!=null&&!failed){
-            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
+            AsyncImage(cover,w.title,loader,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }
@@ -726,9 +751,9 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             if(mixed&&requested.isBlank())item("featured"){
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
                     value=withContext(Dispatchers.Default){
-                        val available=popularWorks+works.filter{it.ranks.isNotEmpty()}
-                        WorkIdentity(available,language).works.filter{it.ranks.isNotEmpty()&&it.cover!=null}
-                            .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
+                        val available=popularWorks+works.filter{CatalogPolicy.popularityRank(it) != null}
+                        WorkIdentity(available,language).works.filter{CatalogPolicy.popularityRank(it) != null&&it.cover!=null}
+                            .sortedBy{CatalogPolicy.popularityRank(it) ?: Int.MAX_VALUE}.take(20)
                     }
                 }
                 Column(verticalArrangement=Arrangement.spacedBy(5.dp)){

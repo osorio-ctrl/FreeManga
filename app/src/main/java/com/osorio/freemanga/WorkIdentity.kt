@@ -46,7 +46,7 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
                 .thenByDescending{it.source=="ZonaTMO"}
                 .thenByDescending{it.language?.substringBefore('-')==preferredLanguage}
                 .thenByDescending{it.cover!=null}
-                .thenByDescending{it.ranks.isNotEmpty()}).first()
+                .thenByDescending{CatalogPolicy.popularityRank(it) != null}).first()
             val display=best.copy(
                 aliases=editions.flatMap{listOf(it.title)+it.aliases}.filter{it!=best.title}.distinct(),
                 genres=editions.flatMap{it.genres}.distinct(),

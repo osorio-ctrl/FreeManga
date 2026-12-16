@@ -21,7 +21,7 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         if(rows.length()>30000)return false
         val works=(0 until rows.length()).mapNotNull { i->
             runCatching{CatalogStore.decodeWork(rows.getJSONObject(i))}.getOrNull()?.takeIf{
-                CatalogStore.valid(it)&&it.source==source.name&&it.title.isNotBlank()
+                CatalogStore.valid(it)&&it.source==source.name&&it.title.isNotBlank()&&!MangaDexSupport.hidden(it)
             }?.copy(verified=false)
         }
         if(works.isEmpty())return false

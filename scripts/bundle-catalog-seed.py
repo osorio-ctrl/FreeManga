@@ -25,6 +25,9 @@ def fetch(i):
         if not isinstance(rows, list):
             return 0
         # Prefer records with source-provided cover URLs; keep the APK seed small.
+        if SOURCES[i] == "MangaDex":
+            excluded = ("publisher:viz", "publisher:kmanga", "publisher:external-only")
+            rows = [w for w in rows if not any((w.get("ranks") or {}).get(key) == 1 for key in excluded)]
         data["works"] = sorted(rows, key=lambda w: not bool(w.get("cover")))[:125]
         while data["works"]:
             payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()

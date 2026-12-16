@@ -29,10 +29,24 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         val db=writableDatabase
         db.beginTransaction()
         try{
+            val previous = if (source.name == "MangaDex") {
+                val keys = rows.map(::workKey)
+                val parameters = keys.joinToString(",") { "?" }
+                db.rawQuery("SELECT id,payload FROM works WHERE id IN ($parameters)", keys.toTypedArray()).use { cursor ->
+                    buildMap {
+                        while (cursor.moveToNext()) {
+                            val work = runCatching { decodeWork(JSONObject(cursor.getString(1))) }.getOrNull()
+                            if (work != null) put(cursor.getString(0), work)
+                        }
+                    }
+                }
+            } else emptyMap()
             db.delete("rotating_feed","source=?",arrayOf(source.name))
             val now=System.currentTimeMillis()
             for(w in rows)db.insertOrThrow("rotating_feed",null,ContentValues().apply{
-                put("id",workKey(w));put("source",source.name);put("payload",encodeWork(w).toString());put("seen",now)
+                val key = workKey(w)
+                val metadata = previous[key]?.let { CatalogPolicy.mergeMetadata(it, w) } ?: w
+                put("id",key);put("source",source.name);put("payload",encodeWork(metadata).toString());put("seen",now)
             })
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -86,6 +100,30 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
+    private fun updateFeedMetadata(db: SQLiteDatabase, work: Work) {
+        val args = arrayOf(workKey(work), work.source)
+        val previous = db.rawQuery("SELECT payload FROM rotating_feed WHERE id=? AND source=?", args).use { cursor ->
+            if (cursor.moveToFirst()) runCatching { decodeWork(JSONObject(cursor.getString(0))) }.getOrNull() else null
+        } ?: return
+        db.update("rotating_feed", ContentValues().apply {
+            put("payload", encodeWork(CatalogPolicy.mergeMetadata(previous, work)).toString())
+        }, "id=? AND source=?", args)
+    }
+
+    internal fun refreshMangaDexMetadata(works: List<Work>) {
+        if (works.isEmpty()) return
+        val source = Sources.all.single { it.name == "MangaDex" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            save(CatalogResult(source, works, Status.OK))
+            works.filter { it.source == source.name && valid(it) }.forEach { updateFeedMetadata(db, it) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /** Persist a selected work's inspected metadata and index as one transaction.
      * Never change work identity or mark a failed inspection as successful. */
     internal fun saveInspection(requested:Work,inspection:WorkInspection){
@@ -97,6 +135,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         db.beginTransaction()
         try{
             save(CatalogResult(source,listOf(work),Status.OK))
+            if (work.source == "MangaDex") updateFeedMetadata(db, work)
             saveChapters(requested,inspection.chapters)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -182,7 +221,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
     }
     fun recent(saved: List<Work>, limit: Int = 25): List<Pair<Work, ChapterLink>> {
         if (saved.isEmpty()) return emptyList()
-        val byId = saved.associateBy(::workKey)
+        val byId = saved.filterNot(MangaDexSupport::hidden).associateBy(::workKey)
         val db = readableDatabase
         return byId.keys.chunked(200).flatMap { keys ->
             val parameters = keys.joinToString(",") { "?" }

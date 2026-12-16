@@ -60,7 +60,8 @@ internal fun LocalComicReader(
     title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
     editions: List<ReaderEdition> = emptyList(), loading: Boolean = false, error: String? = null,
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {},
-    onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
+    onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
+    fallbackPages: List<Uri> = emptyList(), onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
@@ -145,7 +146,8 @@ internal fun LocalComicReader(
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"),color=Color.White)
                     pages.isNotEmpty() -> key(progressKey, pages) {
                         Box(Modifier.fillMaxSize().blur(if (drawer.isOpen) 12.dp else 0.dp)) {
-                            ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onReadStarted, onPageRead)
+                            ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onReadStarted, onPageRead,
+                                fallbackPages, chapter?.source == "MangaDex", onRetry)
                         }
                     }
                 }
@@ -171,9 +173,14 @@ internal fun LocalComicReader(
 }
 
 @Composable private fun ReaderPages(
-    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean, onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit
+    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
+    onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri>,
+    isMangaDex: Boolean, onRefresh: () -> Unit,
 ) {
     val context = LocalContext.current
+    val loader = remember(context, isMangaDex) {
+        if (isMangaDex) CoverCache.mangaDexImages(context) else context.imageLoader
+    }
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     val initial = remember { (progressKey?.let { prefs.getInt(it, 0) } ?: 0).coerceIn(0, pages.lastIndex) }
     val pager = rememberPagerState(initialPage = initial) { pages.size }
@@ -229,7 +236,7 @@ internal fun LocalComicReader(
         snapshotFlow{if(vertical)scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:initial else pager.settledPage}
             .collectLatest{last->
                 for(i in last+1..minOf(last+2,pages.lastIndex)){
-                    if(pages[i].scheme=="https")context.imageLoader.execute(readerRequest(context,pages[i],referer,displayWidth,0))
+                    if(pages[i].scheme=="https")loader.execute(readerRequest(context,pages[i],referer,displayWidth,0))
                 }
             }
     }
@@ -237,39 +244,58 @@ internal fun LocalComicReader(
         LazyColumn(Modifier.fillMaxSize(), state = scroll) {
             itemsIndexed(pages) { index, uri ->
                 ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
-                    onLoaded = { loaded[index] = it })
+                    loader, fallbackPages.getOrNull(index), onRefresh.takeIf { isMangaDex }, onLoaded = { loaded[index] = it })
             }
         }
     } else {
         HorizontalPager(state = pager, reverseLayout = mode == "rtl", beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize()) { index ->
-            ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(), onLoaded = { loaded[index] = it })
+            ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(),
+                loader, fallbackPages.getOrNull(index), onRefresh.takeIf { isMangaDex }, onLoaded = { loaded[index] = it })
         }
     }
 }
 
-@Composable private fun ComicPanel(uri: Uri, index: Int, referer: String?, width: Int, modifier: Modifier, onLoaded: (Float) -> Unit) {
+@Composable private fun ComicPanel(
+    uri: Uri, index: Int, referer: String?, width: Int, modifier: Modifier, loader: coil.ImageLoader,
+    fallback: Uri?, refreshChapter: (() -> Unit)?, onLoaded: (Float) -> Unit,
+) {
     val context = LocalContext.current
     var attempt by remember(uri) { mutableIntStateOf(0) }
     var failed by remember(uri) { mutableStateOf(false) }
+    var restricted by remember(uri) { mutableStateOf(false) }
+    var usingFallback by remember(uri, fallback) { mutableStateOf(false) }
     var loadingPage by remember(uri){mutableStateOf(true)}
-    val model = remember(uri, referer, width, attempt) {
-        readerRequest(context,uri,referer,width,attempt)
+    val selected = if (usingFallback) fallback ?: uri else uri
+    val model = remember(selected, referer, width, attempt) {
+        readerRequest(context, selected, referer, width, attempt)
     }
     Box(modifier, contentAlignment = Alignment.Center) {
-        AsyncImage(model, "Página ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            onLoading = {loadingPage=true;failed=false}, onError = { failed = true;loadingPage=false }, onSuccess = {
+        AsyncImage(model, "Página ${index + 1}", loader, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+            onLoading = { loadingPage = true; failed = false },
+            onError = {
+                val status = (it.result.throwable as? coil.network.HttpException)?.response?.code
+                restricted = status != null && CatalogPolicy.status(status) == Status.BLOCKED
+                if (!restricted && !usingFallback && fallback != null) usingFallback = true
+                else { failed = true; loadingPage = false }
+            }, onSuccess = {
                 failed = false
-                loadingPage=false
+                loadingPage = false
                 val image = it.result.drawable
                 if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
                     onLoaded((image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f))
             })
-        if(loadingPage&&!failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
+        if (loadingPage && !failed) Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(Modifier.size(26.dp),color=Color.White,strokeWidth=2.dp)
             Text(tr("Cargando página")+" "+(index+1),color=Color.White)
         }
-        if (failed) TextButton(onClick = { failed = false;loadingPage=true; attempt++ }) { Text(tr("Reintentar página")+" "+(index+1), color = Color.White) }
+        if (failed) {
+            if (restricted && refreshChapter != null) Text(tr("Página no disponible"), color = Color.White)
+            else TextButton(onClick = {
+                if (refreshChapter != null) refreshChapter()
+                else { failed = false; loadingPage = true; attempt++ }
+            }) { Text(tr("Reintentar página")+" "+(index+1), color = Color.White) }
+        }
     }
 }
 

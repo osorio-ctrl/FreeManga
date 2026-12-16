@@ -14,6 +14,14 @@ import java.io.File
 
 internal object CoverCache {
     private var installed=false
+    private var dexLoader: ImageLoader? = null
+
+    @Synchronized fun mangaDexImages(context: Context): ImageLoader {
+        val app = context.applicationContext
+        return dexLoader ?: app.imageLoader.newBuilder()
+            .okHttpClient { MangaDexSupport.imageClient() }
+            .build().also { dexLoader = it }
+    }
     @Synchronized fun install(context:Context){
         if(installed)return
         installed=true
@@ -42,7 +50,7 @@ internal object CoverCache {
     }
     suspend fun warm(context:Context,works:List<Work>){
         val ordered=works.sortedBy{CatalogPolicy.normalize(it.title)}
-        val selected=CatalogPolicy.unique(works.filter{it.ranks.isNotEmpty()}.take(3)+works.take(6)+ordered.take(18)+
+        val selected=CatalogPolicy.unique(works.filter{CatalogPolicy.popularityRank(it) != null}.take(3)+works.take(6)+ordered.take(18)+
             ordered.groupBy{it.category}.values.flatMap{it.take(2)}+
             ordered.flatMap{w->w.genres.map{it to w}}.groupBy({it.first},{it.second}).values.flatMap{it.take(2)}).take(48)
         for(batch in selected.chunked(3))coroutineScope{
@@ -53,7 +61,8 @@ internal object CoverCache {
                     val request=ImageRequest.Builder(context).data(cover).size(240,360).apply{
                         Sources.match(w.url)?.let{setHeader("Referer",it.root)}
                     }.build()
-                    context.imageLoader.execute(request)
+                    val loader = if (w.source == "MangaDex") mangaDexImages(context) else context.imageLoader
+                    loader.execute(request)
                 }catch(e:CancellationException){throw e}catch(_:Exception){}
             }}.awaitAll()
         }

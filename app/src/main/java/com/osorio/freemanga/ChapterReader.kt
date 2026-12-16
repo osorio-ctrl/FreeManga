@@ -3,24 +3,24 @@ package com.osorio.freemanga
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-data class ReadableChapter(val pages:List<String>,val credit:String,val referer:String?=null)
+data class ReadableChapter(val pages:List<String>,val credit:String,val referer:String?=null,
+    val fallbackPages: List<String> = emptyList())
 data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR)
 
 /** Use the provider's documented public reading API only. Never infer page URLs or access paid chapters. */
 class ChapterReader internal constructor(private val client:OkHttpClient) {
     constructor():this(OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build())
-    private fun json(url:String):JSONObject=client.newCall(Request.Builder().url(url)
-        .header("User-Agent","FreeManga/0.1 (Android public reader)").header("Accept","application/json").build()).execute().use{r->
-        if(!r.isSuccessful)throw ReaderHttpException(r.code)
-        JSONObject(r.peekBody(2_000_000L).string())
+    private suspend fun json(url: String): JSONObject {
+        val fetch = fetchPublic(client, url, "application/json", sameHostRedirects = true)
+        if (fetch.status != Status.OK) throw MangaDexResponseException(fetch)
+        return JSONObject(fetch.body)
     }
-    private class ReaderHttpException(val code:Int):Exception("HTTP "+code)
+
+    private class MangaDexResponseException(val fetch: Fetch) : Exception(fetch.reason)
     internal suspend fun loadCached(chapter: ChapterLink, force:Boolean=false): ReaderResult {
         val key = chapter.url
         val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
@@ -52,7 +52,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             else ReaderResult(ReadableChapter(manifest.urls,chapter.source,Sources.match(chapter.url)?.root),status=Status.OK)
         }
         val id=chapter.id
-        if(!id.matches(Regex("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")))
+        if (!MangaDexSupport.uuid.matches(id))
             return@withContext ReaderResult(reason="Identificador de capítulo inválido.")
         try{
             val metadata=json("https://api.mangadex.org/chapter/$id?includes%5B%5D=scanlation_group").getJSONObject("data")
@@ -71,26 +71,32 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             }
             val data=json("https://api.mangadex.org/at-home/server/$id?forcePort443=true")
             val root=data.getString("baseUrl").toHttpUrlOrNull()?:error("Invalid server")
-            // At-Home assigns HTTPS delivery nodes under mangadex.network as well as mangadex.org.
-            val node = root.host.substringBefore(".mangadex.network")
-            val isNetworkNode = root.host.endsWith(".mangadex.network") &&
-                node.matches(Regex("[a-z0-9][a-z0-9-]{0,62}"))
-            require(root.isHttps && root.port == 443 && root.username.isEmpty() && root.password.isEmpty() &&
-                (root.host == "mangadex.org" || root.host.endsWith(".mangadex.org") || isNetworkNode)
-            ) { "Servidor de lectura no compatible" }
-            require(root.query==null&&root.fragment==null)
-            val payload=data.getJSONObject("chapter")
-            val hash=payload.getString("hash");require(hash.matches(Regex("[a-fA-F0-9]{16,128}")))
-            val list=payload.getJSONArray("data")
-            require(list.length() in 1..1000)
-            require(list.length()==attrs.optInt("pages") && (chapter.expectedPages==null||chapter.expectedPages==list.length())){"Page count mismatch"}
-            val pages=(0 until list.length()).map{i->
-                val name=list.getString(i);require(name.matches(Regex("[A-Za-z0-9_.-]{1,255}"))&&name!="."&&name!="..")
-                root.newBuilder().addPathSegment("data").addPathSegment(hash).addPathSegment(name).build().toString()
+            require(MangaDexSupport.delivery(root) && root.query == null && root.fragment == null) {
+                "Servidor de lectura no compatible"
             }
-            ReaderResult(ReadableChapter(pages,("MangaDex"+if(groups.isEmpty())"" else " · "+groups.joinToString(", "))),status=Status.OK)
+            val payload = data.getJSONObject("chapter")
+            val hash = payload.getString("hash")
+            require(hash.matches(Regex("[a-fA-F0-9]{16,128}")))
+            // The current chapter metadata determines the count; an old index may
+            // still refer to an earlier revision of the upload.
+            val expected = attrs.optInt("pages")
+            fun urls(key: String, mode: String): List<String> {
+                val list = payload.optJSONArray(key) ?: return emptyList()
+                if (list.length() !in 1..1000 || list.length() != expected) return emptyList()
+                return List(list.length()) { i ->
+                    val name = list.optString(i)
+                    if (!name.matches(Regex("[A-Za-z0-9_.-]{1,255}")) || name in setOf(".", "..")) return emptyList()
+                    root.newBuilder().addPathSegment(mode).addPathSegment(hash).addPathSegment(name).build().toString()
+                }
+            }
+            val full = urls("data", "data")
+            val saver = urls("dataSaver", "data-saver")
+            val pages = full.ifEmpty { saver }
+            require(pages.isNotEmpty()) { "Page count mismatch" }
+            ReaderResult(ReadableChapter(pages, ("MangaDex" + if (groups.isEmpty()) "" else " · " + groups.joinToString(", ")),
+                fallbackPages = if (full.isNotEmpty()) saver else emptyList()), status = Status.OK)
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:ReaderHttpException){ReaderResult(reason="MangaDex: HTTP "+e.code,status=CatalogPolicy.status(e.code))}
+        catch(e:MangaDexResponseException){ReaderResult(reason="MangaDex: "+e.fetch.reason.orEmpty(),status=e.fetch.status)}
         catch(e:Exception){ReaderResult(reason="MangaDex: "+(e.message?.takeIf{it in setOf("Servidor de lectura no compatible","Page count mismatch")}?: "No se pudo validar el manifiesto de páginas."))}
     }
 }
