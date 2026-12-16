@@ -42,14 +42,14 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
         if(Sources.match(chapter.url)?.name!=chapter.source)
             return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")
         if (chapter.source != "MangaDex") {
-            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=chapter.source=="ZonaTMO")
+            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=true)
             if (response.status != Status.OK) return@withContext ReaderResult(reason =
                 if (response.status == Status.BLOCKED) "La fuente restringe este episodio. "+response.reason.orEmpty()
                 else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
             val manifest=PublishedImages.manifest(response.body,chapter.copy(url=response.finalUrl?:chapter.url))
             return@withContext if(manifest.reason!=null)
                 ReaderResult(reason=chapter.source+": "+manifest.reason,status=manifest.status)
-            else ReaderResult(ReadableChapter(manifest.urls,chapter.source,Sources.match(chapter.url)?.root),status=Status.OK)
+            else ReaderResult(ReadableChapter(manifest.urls,chapter.source,response.finalUrl?:chapter.url),status=Status.OK)
         }
         val id=chapter.id
         if(!id.matches(Regex("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")))

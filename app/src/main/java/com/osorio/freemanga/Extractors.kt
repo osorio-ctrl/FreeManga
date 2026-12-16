@@ -34,6 +34,14 @@ object Sources {
     private val slots=mapOf("KuManga" to 0,"Manga Oni" to 1,"MangaVault" to 2,"MangaDex" to 4,
         "Uchuujin Mangas" to 5,"ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13,"NovelCool" to 14)
     fun snapshotId(source:Source)=slots.getValue(source.name)
+    // KuManga's homepage publishes both individual chapter links and series links.
+    // Only the observed numeric series detail route belongs in the work catalog.
+    fun isCatalogWork(work:Work):Boolean {
+        if(match(work.url)?.name!=work.source)return false
+        if(work.source!="KuManga")return true
+        val path=work.url.toHttpUrlOrNull()?.encodedPath?:return false
+        return Regex("/manga/[0-9]+/[^/]+/?").matches(path)
+    }
     val preferred=all.sortedBy{if(it.name=="ZonaTMO")0 else 1}
     fun host(url: String): String? = runCatching {
         val u = URI(url)
@@ -282,9 +290,9 @@ internal object CatalogNavigation{
 }
 internal suspend fun publicWorkMetadata(client:OkHttpClient,source:Source,work:Work):CatalogResult{
     if(Sources.match(work.url)!=source)return CatalogResult(source,emptyList(),Status.ERROR,"Invalid source")
-    val response=fetchPublic(client,work.url,"text/html",8_000_000L)
+    val response=fetchPublic(client,work.url,"text/html",8_000_000L,sameHostRedirects=true)
     if(response.status!=Status.OK)return CatalogResult(source,emptyList(),response.status,response.reason)
-    val doc=Jsoup.parse(response.body,work.url)
+    val doc=Jsoup.parse(response.body,response.finalUrl?:work.url)
     val genres=doc.select(CatalogProfiles.get(source).tags+", .zt-hd__genre, .genre-chip, .manga-genres a, [itemprop=genre], meta[property=book:genre]")
         .map{it.attr("content").ifBlank{it.text()}.trim()}.filter{it.isNotBlank()&&it.length<=120}.distinct()
     val artists=doc.select("[itemprop=author], [itemprop=illustrator], .author-content a, .artist-content a").eachText().distinct()
@@ -332,12 +340,13 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val entries=profile.entries.ifEmpty{listOf(source.root)}
         val pending=if(cursor==null)entries else cursor.split("|").filter{Sources.match(it)==source}.distinct()
         val url=pending.firstOrNull()?:return CatalogResult(source,emptyList(),Status.EMPTY,"Invalid cursor")
-        val fetched=fetchPublic(client,url,"text/html",12_000_000L)
+        val fetched=fetchPublic(client,url,"text/html",12_000_000L,sameHostRedirects=true)
         if(fetched.status!=Status.OK)return CatalogResult(source,emptyList(),fetched.status,fetched.reason)
-        val doc=Jsoup.parse(fetched.body,url)
-        val works=parse(fetched.body,source,"",url)
+        val base=fetched.finalUrl?:url
+        val doc=Jsoup.parse(fetched.body,base)
+        val works=parse(fetched.body,source,"",base)
         val queue=mutableListOf<String>()
-        CatalogNavigation.next(doc,source,url)?.let{queue.add(it)}
+        CatalogNavigation.next(doc,source,base)?.let{queue.add(it)}
         if(source.name=="WEBTOON"&&url in entries){
             val lang=url.toHttpUrlOrNull()?.pathSegments?.firstOrNull()
             doc.select("a[href]").map{it.absUrl("href")}.filter{
@@ -365,21 +374,26 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
 
     override suspend fun inspect(work: Work): WorkInspection {
         if (Sources.match(work.url) != source) return WorkInspection(work, ChapterResult(emptyList(), Status.ERROR, false, "Invalid source"))
-        val response = fetchPublic(client, work.url, "text/html",12_000_000L)
+        if(!Sources.isCatalogWork(work))return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Link is not a series detail page"))
+        val response = fetchPublic(client, work.url, "text/html",12_000_000L,sameHostRedirects=true)
         if(response.status != Status.OK) return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
-        val doc = Jsoup.parse(response.body, work.url)
-        val rows = EpisodeIndex.parse(response.body, work, source).toMutableList()
-        val visited = mutableSetOf(work.url)
-        val workPath = work.url.toHttpUrlOrNull()?.encodedPath
-        var next = CatalogNavigation.next(doc,source,work.url)
+        val base=response.finalUrl?:work.url
+        val resolvedWork=work.copy(url=base)
+        if(!Sources.isCatalogWork(resolvedWork))return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Redirect did not return a series detail page"))
+        val doc = Jsoup.parse(response.body, base)
+        val rows = EpisodeIndex.parse(response.body, resolvedWork, source).toMutableList()
+        val visited = mutableSetOf(work.url,base)
+        val workPath = base.toHttpUrlOrNull()?.encodedPath
+        var next = CatalogNavigation.next(doc,source,base)
         var pagesRead=1
         var partialReason:String?=null
         while (next != null && workPath == next.toHttpUrlOrNull()?.encodedPath &&
             Sources.match(next) == source && visited.add(next) && pagesRead<100) {
-            val page = fetchPublic(client, next, "text/html",12_000_000L)
+            val page = fetchPublic(client, next, "text/html",12_000_000L,sameHostRedirects=true)
             if (page.status != Status.OK){partialReason=page.reason;break}
-            rows += EpisodeIndex.parse(page.body, work, source)
-            val current=next
+            val current=page.finalUrl?:next
+            if(current.toHttpUrlOrNull()?.encodedPath!=workPath){partialReason="Chapter list redirect changed series path";break}
+            rows += EpisodeIndex.parse(page.body, resolvedWork, source)
             next = CatalogNavigation.next(Jsoup.parse(page.body,current),source,current)
             pagesRead++
             if (next != null) delay(1000)
@@ -431,7 +445,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct())
-                    .takeIf { CatalogPolicy.titleMatches(it, query) }
+                    .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.titleMatches(it, query) }
             })
         }
     }

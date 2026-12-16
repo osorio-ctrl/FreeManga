@@ -22,9 +22,9 @@ internal object PublishedImages {
         if (Sources.match(work.url)?.name != work.source) return null
         covers.get(work.url)?.let { return it }
         return limit.withPermit {
-            val page = fetchPublic(client, work.url, "text/html")
+            val page = fetchPublic(client, work.url, "text/html",sameHostRedirects=true)
             if (page.status != Status.OK) return@withPermit null
-            val doc = Jsoup.parse(page.body, work.url)
+            val doc = Jsoup.parse(page.body, page.finalUrl?:work.url)
             doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")
                 ?.absUrl("content")?.takeIf { Sources.host(it) != null }
                 ?.also { covers.put(work.url, it) }

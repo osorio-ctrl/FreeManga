@@ -5,7 +5,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     // Merge newly discovered metadata for identical URLs without changing arrival order.
     private val merged=linkedMapOf<String,Work>().apply{
         for(w in input){
-            if(Sources.match(w.url)?.name!=w.source)continue
+            if(!Sources.isCatalogWork(w))continue
             val key=CatalogPolicy.canonical(w.url)
             put(key,get(key)?.let{CatalogPolicy.mergeMetadata(it,w)}?:w)
         }
