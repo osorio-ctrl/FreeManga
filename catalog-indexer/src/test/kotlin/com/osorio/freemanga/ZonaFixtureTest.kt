@@ -26,7 +26,7 @@ class ZonaFixtureTest {
         }
     }
     @Test fun stableSourceIds(){
-        assertEquals(setOf(4, 5, 11, 12, 13, 14, 15, 16), Sources.all.map(Sources::snapshotId).toSet())
+        assertEquals(setOf(4, 5, 11, 12, 13), Sources.snapshotSources.map(Sources::snapshotId).toSet())
         assertEquals("ZonaTMO",Sources.preferred.first().name)
         assertEquals(11,Sources.snapshotId(Sources.preferred.first()))
         assertNull(Sources.match("https://lectortmo.online/"))

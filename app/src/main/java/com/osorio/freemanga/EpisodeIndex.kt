@@ -103,6 +103,7 @@ internal object ContentProfiles{
         "ZonaTMO" to ContentProfile("li[data-chapter-number]","h1.zt-hd__title","img.reader-image"),
         "WEBTOON" to ContentProfile("#_listUl, #_episodeList",".subj, h1","#_imageList img._images"),
         "NAVER WEBTOON" to ContentProfile("", "h1, .title_bx", "img.toon_image"),
+        "Shōnen Jump+" to ContentProfile("", "h1", ""),
         "Fliptru" to ContentProfile(".chapter-list-item", "h1", ".comic_page_image img"),
         "MGeko" to ContentProfile("#chapterlist, .chapter-list, #c_list","h1, .novel-title","img.mgr-page"),
     )

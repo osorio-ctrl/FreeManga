@@ -164,9 +164,9 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
             }
             onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND) }
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = entrance * .74f))
-                .pointerInput(Unit) { detectTapGestures { closing = true } })
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = entrance * .74f))
+            .pointerInput(Unit) { detectTapGestures { closing = true } },
+            contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).heightIn(max = 730.dp)
                 .verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -199,7 +199,8 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
                             }
                         }, motion, canUnlock = unlocked, previewAngle = { (angleY - angleX * .45f) / 38f })
                 }
-                Surface(Modifier.fillMaxWidth().graphicsLayer { alpha = entrance }, shape = RoundedCornerShape(18.dp),
+                Surface(Modifier.fillMaxWidth().graphicsLayer { alpha = entrance }
+                    .pointerInput(Unit) { detectTapGestures { } }, shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = .97f)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         Text(tr(if (tier == MangoRecipes.maxTier) "Colección completa" else if (unlocked)

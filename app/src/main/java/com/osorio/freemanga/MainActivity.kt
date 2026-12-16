@@ -393,7 +393,9 @@ class MainActivity : ComponentActivity() {
             }.sortedBy(CatalogPolicy::popularityRank).take(20)
         }
     }
-    val starterSearch = remember(language) { CatalogLocalIndex(StarterCatalog.works, language) }
+    val starterSearch by produceState(CatalogLocalIndex(StarterCatalog.works, language), feedSeed, language) {
+        value = withContext(Dispatchers.Default) { CatalogLocalIndex(StarterCatalog.combine(feedSeed), language) }
+    }
     val indexedSearch by produceState(emptyList<String>() to emptySearchIndex,
         homeIndex, extraSearch, starterSearch, language, queries) {
         value = if (queries.isEmpty()) queries to emptySearchIndex else withContext(Dispatchers.Default) {
@@ -439,8 +441,9 @@ class MainActivity : ComponentActivity() {
     }
     LaunchedEffect(catalogRevision,language){
         val cached = withContext(Dispatchers.IO) {
-            CatalogCloud(context.applicationContext,store).seedBundled()
-            StarterCatalog.combine(store.feedWorks())
+            val cloud = CatalogCloud(context.applicationContext, store)
+            cloud.seedBundled()
+            StarterCatalog.combine(store.feedWorks() + cloud.regionalSeed())
         }
         feedSeed = cached
         val refreshed = wrapper.refreshMangaDexMetadata(cached.filter(MangaDexSupport::needsCheck))

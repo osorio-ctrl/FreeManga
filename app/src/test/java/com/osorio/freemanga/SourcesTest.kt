@@ -4,7 +4,7 @@ import org.junit.Test
 class SourcesTest {
     @Test fun retainedSourcesKeepTheirSnapshotIds() {
         assertEquals(mapOf("MangaDex" to 4, "Uchuujin Mangas" to 5, "ZonaTMO" to 11,
-            "WEBTOON" to 12, "MGeko" to 13, "Fliptru" to 14, "NAVER WEBTOON" to 15, "Shōnen Jump+" to 16), Sources.all.associate { it.name to Sources.snapshotId(it) })
+            "WEBTOON" to 12, "MGeko" to 13), Sources.snapshotSources.associate { it.name to Sources.snapshotId(it) })
         assertEquals("ZonaTMO", Sources.preferred.first().name)
     }
     @Test fun rootsOnly() {

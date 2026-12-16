@@ -58,7 +58,7 @@ fun main()=runBlocking{
     val wrapper=WrapperExtractor()
     var total=0
     // Sequential batches of sources cap parallelism. Normal public endpoints only.
-    for(group in wrapper.adapters.withIndex().toList().chunked(3)){
+    for(group in wrapper.adapters.filter { it.source in Sources.snapshotSources }.withIndex().toList().chunked(3)){
         val results=supervisorScope{group.map{(index,adapter)->async(Dispatchers.IO){
             try{
                 val url="$ENDPOINT?source=${Sources.snapshotId(adapter.source)}"

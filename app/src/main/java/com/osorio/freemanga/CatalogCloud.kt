@@ -27,13 +27,21 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         if(works.isEmpty())return false
         return store.replaceFeed(source,works)
     }
+    fun regionalSeed(): List<Work> = runCatching {
+        context.assets.open("regional-catalog.json").bufferedReader().use { reader ->
+            org.json.JSONArray(reader.readText()).objects().mapNotNull { row ->
+                runCatching { CatalogStore.decodeWork(row) }.getOrNull()?.takeIf(CatalogStore::valid)
+            }
+        }
+    }.getOrDefault(emptyList())
+
     fun seedBundled() {
         @Suppress("DEPRECATION")
         val info=context.packageManager.getPackageInfo(context.packageName,0)
         @Suppress("DEPRECATION")
         val build=if(android.os.Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong()
         if(prefs.getLong("seeded-build",0)==build)return
-        Sources.preferred.forEach{source->
+        Sources.snapshotSources.forEach{source->
             val i=Sources.snapshotId(source)
             if(store.hasFeed(source))return@forEach
             runCatching{
@@ -44,7 +52,7 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
     }
     suspend fun sync():Set<String> = withContext(Dispatchers.IO){
         val synced=mutableSetOf<String>()
-        Sources.preferred.forEach{source->
+        Sources.snapshotSources.forEach{source->
             val i=Sources.snapshotId(source)
             try{
                 val request=Request.Builder().url("$ENDPOINT?source=$i").apply{

@@ -32,7 +32,8 @@ object Sources {
     )
     // Snapshot IDs are part of the server protocol, not array offsets. Never renumber.
     private val slots=mapOf("MangaDex" to 4,"Uchuujin Mangas" to 5,
-        "ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13,"Fliptru" to 14,"NAVER WEBTOON" to 15,"Shōnen Jump+" to 16)
+        "ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13)
+    val snapshotSources = all.filter { it.name in slots }
     fun snapshotId(source:Source)=slots.getValue(source.name)
     val preferred=all.sortedBy{if(it.name=="ZonaTMO")0 else 1}
     fun host(url: String): String? = runCatching {
