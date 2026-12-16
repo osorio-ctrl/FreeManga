@@ -63,7 +63,7 @@ jobs:
                   try:
                       nodes=list(ui().iter("node"))
                       for node in nodes:
-                          if cover and (node.get("clickable") != "true" or not node.get("content-desc")): continue
+                          if cover and not node.get("content-desc"): continue
                           value=(node.get("text") or node.get("content-desc") or "").strip()
                           if any(value.startswith(word) if prefix else value==word for word in words):
                               return node
