@@ -94,19 +94,12 @@ internal object ContentProfiles{
         "KuManga" to ContentProfile("#chapterlist, .chapter-list, .chapters","main h1, h1, .manga-title",".reading-content img, .chapter-images img, img.manga-page"),
         "Manga Oni" to ContentProfile(".listing-chapters_wrap, .wp-manga-chapter, .chapter-list",".post-title h1, main h1, h1",".reading-content img, .page-break img"),
         "MangaVault" to ContentProfile(".chapter-list, #chapterlist, .chapters","main h1, .series-title, h1",".chapter-content img, .reader-images img"),
-        "ManhwaWeb" to ContentProfile("#chapterlist, .chapter-list, .chapters","main h1, h1",".chapter-images img, .reading-content img"),
         "MangaDex" to ContentProfile("","h1",""),
         "Uchuujin Mangas" to ContentProfile(".wp-manga-chapter, .chapter-list, #chapterlist",".post-title h1, h1",".reading-content img, .page-break img"),
-        "MangaFire" to ContentProfile(".chapter-list, .chapters, #chapterlist","h1, .manga-title",".reader-images img, .chapter-images img"),
-        "MANGA Plus" to ContentProfile("","h1",""),
-        "Vortex Scans" to ContentProfile(".chapter-list, #chapterlist, .wp-manga-chapter","h1, .series-title","#readerarea img, .reading-content img"),
-        "Comix" to ContentProfile(".chapter-list, #chapterlist, .chapters","h1, .manga-title",".reader-images img, .chapter-images img"),
-        "LectorTMO" to ContentProfile(".chapter-list, #chapterlist","main h1, h1","main img[src*=leercapitulo], main img[alt*=página]"),
         "ZonaTMO" to ContentProfile("li[data-chapter-number]","h1.zt-hd__title","img.reader-image"),
         "WEBTOON" to ContentProfile("#_listUl, #_episodeList",".subj, h1","#_imageList img._images"),
         "MGeko" to ContentProfile("#chapterlist, .chapter-list, #c_list","h1, .novel-title","img.mgr-page"),
         "NovelCool" to ContentProfile("#chapterlist, .chapter-list, .chapter-list-wrapper","h1, .novel-title","#viewer img.mangaread-manga-pic"),
-        "Naver Webtoon" to ContentProfile("[class*=EpisodeList], .episode_list","h1, [class*=ContentTitle__title]","#sectionContWide img, .wt_viewer img")
     )
     fun get(source:String)=profiles[source]
 }

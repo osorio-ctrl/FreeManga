@@ -203,14 +203,14 @@ class MainActivity : ComponentActivity() {
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
     val liveScope=rememberCoroutineScope()
-    val feedSession=remember(catalogRevision){LiveCatalogSession(Sources.all,null,wrapper::discoveryPage)}
+    val feedSession=remember(catalogRevision){LiveCatalogSession(Sources.preferred,null,wrapper::discoveryPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
     val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language),feedSeed,feedBatch.works,language,correctedMetadata){
         value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works),language)}
     }
     val requested=if(search)query.trim() else ""
-    val searchSession=remember(requested){LiveCatalogSession(Sources.all,requested,wrapper::discoveryPage)}
+    val searchSession=remember(requested){LiveCatalogSession(Sources.preferred,requested,wrapper::discoveryPage)}
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
     val searchIndex by produceState(homeIndex,homeIndex,searchBatch.works,language,requested){

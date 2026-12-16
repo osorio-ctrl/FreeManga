@@ -33,8 +33,9 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         @Suppress("DEPRECATION")
         val build=if(android.os.Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong()
         if(prefs.getLong("seeded-build",0)==build)return
-        Sources.all.forEachIndexed{i,source->
-            if(store.hasFeed(source))return@forEachIndexed
+        Sources.preferred.forEach{source->
+            val i=Sources.snapshotId(source)
+            if(store.hasFeed(source))return@forEach
             runCatching{
                 context.assets.open("catalog-seed/$i.json").bufferedReader().use{import(source,it.readText())}
             }
@@ -43,7 +44,8 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
     }
     suspend fun sync():Set<String> = withContext(Dispatchers.IO){
         val synced=mutableSetOf<String>()
-        Sources.all.forEachIndexed{i,source->
+        Sources.preferred.forEach{source->
+            val i=Sources.snapshotId(source)
             try{
                 val request=Request.Builder().url("$ENDPOINT?source=$i").apply{
                     prefs.getString("etag:$i",null)?.let{header("If-None-Match",it)}

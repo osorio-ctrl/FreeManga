@@ -38,13 +38,4 @@ class TransportDiagnosticsTest {
         val c=OkHttpClient.Builder().addInterceptor{throw java.net.UnknownHostException("fixture")}.build()
         assertEquals("DNS resolution failed",fetchPublic(c,"https://example.org/","text/html").reason)
     }
-    @Test fun probePublicHomepagesOnly()=runBlocking{
-        if(System.getenv("FREEMANGA_LIVE_PROBE")!="1")return@runBlocking
-        val c=OkHttpClient.Builder().callTimeout(15,java.util.concurrent.TimeUnit.SECONDS).build()
-        for(source in Sources.all.filter{it.name in setOf("LectorTMO","ZonaTMO")}){
-            val result=fetchPublic(c,source.root,"text/html",sameHostRedirects=true)
-            println("${source.name}: ${result.status} ${result.reason.orEmpty()}")
-        }
-        // This is an informational connectivity probe, not a chapter completeness test.
-    }
 }

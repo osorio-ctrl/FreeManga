@@ -5,9 +5,7 @@ import pathlib
 import urllib.request
 
 ENDPOINT = "https://vclpxaaxlmaienligjsb.supabase.co/functions/v1/freemanga-catalog"
-SOURCES = ["KuManga","Manga Oni","MangaVault","ManhwaWeb","MangaDex","Uchuujin Mangas",
-           "MangaFire","MANGA Plus","Vortex Scans","Comix","LectorTMO","ZonaTMO","WEBTOON",
-           "MGeko","NovelCool","Naver Webtoon"]
+SOURCES = {0:"KuManga",1:"Manga Oni",2:"MangaVault",4:"MangaDex",5:"Uchuujin Mangas",11:"ZonaTMO",12:"WEBTOON",13:"MGeko",14:"NovelCool"}
 OUT = pathlib.Path("app/src/main/assets/catalog-seed")
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -36,5 +34,5 @@ def fetch(i):
     return 0
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-    counts = list(pool.map(fetch, range(len(SOURCES))))
+    counts = list(pool.map(fetch, SOURCES.keys()))
 print(f"Bundled {sum(counts)} metadata records from {sum(n > 0 for n in counts)} sources; built-in covers remain available.")

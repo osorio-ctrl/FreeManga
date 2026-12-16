@@ -21,7 +21,5 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Test transport with synthetic fixtures and probe public homepages
-        env:
-          FREEMANGA_LIVE_PROBE: '1'
+      - name: Test transport and synthetic chapter manifests
         run: gradle -p catalog-indexer test --no-daemon --info

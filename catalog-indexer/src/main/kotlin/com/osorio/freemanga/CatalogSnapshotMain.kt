@@ -61,7 +61,7 @@ fun main()=runBlocking{
     for(group in wrapper.adapters.withIndex().toList().chunked(3)){
         val results=supervisorScope{group.map{(index,adapter)->async(Dispatchers.IO){
             try{
-                val url="$ENDPOINT?source=$index"
+                val url="$ENDPOINT?source=${Sources.snapshotId(adapter.source)}"
                 val prior=read(http,url)
                 if(prior!=null)check(prior.optInt("schema")==1&&prior.optString("source")==adapter.source.name)
                 val all=linkedMapOf<String,Work>()

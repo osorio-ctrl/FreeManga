@@ -23,20 +23,18 @@ object Sources {
         Source("KuManga", "https://www.kumanga.com/"),
         Source("Manga Oni", "https://manga-oni.com/"),
         Source("MangaVault", "https://mangavault.lat/"),
-        Source("ManhwaWeb", "https://www.manhwaweb.com/"),
         Source("MangaDex", "https://mangadex.org/"),
         Source("Uchuujin Mangas", "https://uchuujinmangas.com/"),
-        Source("MangaFire", "https://mangafire.to/"),
-        Source("MANGA Plus", "https://mangaplus.shueisha.co.jp/"),
-        Source("Vortex Scans", "https://vortexscans.org/"),
-        Source("Comix", "https://comix.li/"),
-        Source("LectorTMO", "https://lectortmo.online/"),
         Source("ZonaTMO", "https://zonatmo.org/"),
         Source("WEBTOON", "https://www.webtoons.com/"),
         Source("MGeko", "https://www.mgeko.cc/"),
         Source("NovelCool", "https://www.novelcool.com/"),
-        Source("Naver Webtoon", "https://comic.naver.com/")
     )
+    // Snapshot IDs are part of the server protocol, not array offsets. Never renumber.
+    private val slots=mapOf("KuManga" to 0,"Manga Oni" to 1,"MangaVault" to 2,"MangaDex" to 4,
+        "Uchuujin Mangas" to 5,"ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13,"NovelCool" to 14)
+    fun snapshotId(source:Source)=slots.getValue(source.name)
+    val preferred=all.sortedBy{if(it.name=="ZonaTMO")0 else 1}
     fun host(url: String): String? = runCatching {
         val u = URI(url)
         if (u.scheme != "https" || u.userInfo != null || u.port !in listOf(-1, 443)) null
@@ -45,7 +43,7 @@ object Sources {
     fun match(url: String): Source? {
         val h = host(url) ?: return null
         return all.firstOrNull { host(it.root) == h }
-            ?: if (h == "lectortmo.com") Source("TMO", "https://lectortmo.com/") else null
+
     }
 }
 
@@ -219,17 +217,11 @@ internal object CatalogProfiles{
         "KuManga" to p(".manga-title, .title, h3, h4",".genres a, .genre","biblioteca","catalogo","mangas"),
         "Manga Oni" to p(".post-title, .manga-title, h3, h4","[rel=tag], .genre","mangas","catalogo","biblioteca"),
         "MangaVault" to p(".series-title, .manga-title, h3, h4",".genres a, .genre","catalogo","biblioteca","mangas"),
-        "ManhwaWeb" to p(".title, .manga-title, h3, h4",".genres a, .genre","biblioteca","catalogo","manhwas"),
         "Uchuujin Mangas" to p(".post-title, .manga-title, h3, h4",".genres a, [rel=tag]","mangas","biblioteca","catalogo"),
-        "MangaFire" to p(".name, .title, h3, h4",".genres a, [rel=tag]","manga","mangas","browse","directory"),
-        "MANGA Plus" to p("[itemprop=name], h2, h3, .title","[itemprop=genre]","manga list","all titles","lista de mangas"),
-        "Vortex Scans" to p(".post-title, .series-title, h3, h4",".genres a, .genre","series","manga","mangas"),
-        "Comix" to p(".title, .manga-title, h3, h4",".genres a, [rel=tag]","manga","browse","library"),
         "MGeko" to p(".novel-title, .manga-title, h3, h4",".genres a, .genre","manga list","novels","manga","browse"),
         "NovelCool" to p(".novel-title, .novel-item-title, h3, h4",".genres a, .genre","novels","novel list","browse"),
         "WEBTOON" to CatalogProfile(".subj, .title_name, .title, h3, h4",".genre, .genre_name, [itemprop=genre]",emptySet(),
             listOf("en","es","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
-        "Naver Webtoon" to CatalogProfile("[class*=ContentTitle__title], .title, h3, h4","[itemprop=genre], [class*=genre]",emptySet(),listOf("https://comic.naver.com/webtoon"))
     )
     fun get(source:Source)=profiles[source.name]?:p("h2, h3, h4, .title, .manga-title, .subj","[rel=tag], .genres a, .genre","biblioteca","catalogo")
 }
@@ -453,10 +445,10 @@ class WrapperExtractor(cacheDirectory: File? = null) {
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
         .apply { cacheDirectory?.let { cache(Cache(it, 16L * 1024 * 1024)) } }.build()
-    internal val adapters = Sources.all.map {
+    internal val adapters = Sources.preferred.map {
         when (it.name) {
             "MangaDex" -> MangaDexExtractor(client)
-            "LectorTMO", "ZonaTMO" -> TmoExtractor(it, client)
+            "ZonaTMO" -> TmoExtractor(it, client)
             else -> PublicHtmlExtractor(it, client)
         }
     }
@@ -490,7 +482,7 @@ class WrapperExtractor(cacheDirectory: File? = null) {
         }
     }
     internal suspend fun publicRankings():List<Work> = supervisorScope{
-        adapters.filter{it.source.name in setOf("LectorTMO","ZonaTMO")}.map{adapter->async{
+        adapters.filter{it.source.name in setOf("ZonaTMO")}.map{adapter->async{
             limit.withPermit{
                 try{adapter.popular().works.filter{it.ranks.isNotEmpty()&&PublishedTitle.valid(it.title)}}
                 catch(ex:CancellationException){throw ex}catch(_:Exception){emptyList<Work>()}
@@ -500,7 +492,6 @@ class WrapperExtractor(cacheDirectory: File? = null) {
     suspend fun chapters(work:Work): ChapterResult = inspect(work).chapters
     internal suspend fun inspect(work:Work): WorkInspection {
         val adapter=adapters.firstOrNull{it.source.name==work.source && Sources.match(work.url)?.name==work.source}
-            ?: Sources.match(work.url)?.takeIf { it.name == "TMO" && work.source == it.name }?.let { PublicHtmlExtractor(it, client) }
             ?: return WorkInspection(work, ChapterResult(emptyList(),Status.ERROR,false,"Invalid source"))
         return limit.withPermit { adapter.inspect(work) }
     }
