@@ -157,20 +157,21 @@ internal object CommunityFeed {
     })
     var selected by remember { mutableStateOf<Club?>(null) }
     var discussion by remember { mutableStateOf<ClubPost?>(null) }
-    var filter by remember { mutableStateOf("Todos") }
+    var showGroups by remember { mutableStateOf(true) }
+    var showForum by remember { mutableStateOf(true) }
+    var followingOnly by remember { mutableStateOf(false) }
     var loadPages by remember { mutableStateOf(CommunityFeed.directories.map(Club::url)) }
     var next by remember { mutableStateOf(emptyList<String>()) }
     var failed by remember { mutableStateOf(emptySet<String>()) }
     val visited = remember { mutableSetOf<String>() }
     val list = rememberLazyListState()
-    val forumState = rememberLazyListState()
     var forum by remember { mutableStateOf(ClubForum()) }
     var forumRequest by remember { mutableIntStateOf(0) }
     var forumLoading by remember { mutableStateOf(false) }
-    val forumActive = filter == "Foro"
+    val forumActive = showForum
     val initialForumLoaded = remember { mutableStateOf(false) }
     val forumPages = remember { mutableSetOf<String>() }
-    LaunchedEffect(queries) { list.scrollToItem(0); forumState.scrollToItem(0) }
+    LaunchedEffect(queries) { list.scrollToItem(0) }
     LaunchedEffect(loadPages) {
         if (loadPages.isEmpty()) return@LaunchedEffect
         val result = CommunityFeed.clubs(loadPages)
@@ -195,49 +196,39 @@ internal object CommunityFeed {
     }
     val zona = LocalZonaCatalog.current
     val zonaMetadata = zona?.metadata?.collectAsState()?.value.orEmpty()
-    val visible = (if (filter == "Seguidos") followed else clubs).filter { club ->
+    val visible = (if (!showGroups) emptyList() else if (followingOnly) followed else clubs).filter { club ->
         val board = showBoard(boards[club.url])
         (queries.isEmpty() || queries.any { SearchQueries.groupMatches(club.title, it) }) &&
             ContentPreferences.allowsCommunity(club.title + " " + board?.description.orEmpty(),
                 board?.works.orEmpty().map { mergeZonaMetadata(it, zonaMetadata) }, enabledContent)
     }
-    val posts = forum.posts.filter { post ->
+    val posts = forum.posts.takeIf { showForum }.orEmpty().filter { post ->
         (queries.isEmpty() || queries.any { SearchQueries.groupMatches("${post.title} ${post.author} ${post.body}", it) }) &&
             ContentPreferences.allowsCommunity("${post.title} ${post.author} ${post.body}",
                 post.works.map { mergeZonaMetadata(it, zonaMetadata) }, enabledContent)
     }
-    val state = if (forumActive) forumState else list
-    AutoPage(forumActive, !forumLoading && forum.next != null, forum.next, { forumState.nearEnd() }) { forumRequest++ }
-    AutoPage(!forumActive, filter == "Todos" && loadPages.isEmpty() && next.isNotEmpty(), next,
+    AutoPage(forumActive, !forumLoading && forum.next != null, forum.next, { list.nearEnd() }) { forumRequest++ }
+    AutoPage(showGroups && !followingOnly, loadPages.isEmpty() && next.isNotEmpty(), next,
         { list.nearEnd() }) { loadPages = next }
 
-    LazyColumn(Modifier.fillMaxSize(), state = state,
-        contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        item("filters") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                listOf("Todos", "Seguidos", "Foro").forEach { name ->
-                    FilterChip(filter == name, { filter = name }, label = { Text(tr(name)) })
-                }
-            }
+    Column(Modifier.fillMaxSize().padding(top = topSpace)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            FilterChip(showGroups, { showGroups = !showGroups }, label = { Text(tr("Grupos")) })
+            FilterChip(showForum, { showForum = !showForum }, label = { Text(tr("Foro")) })
+            FilterChip(followingOnly, { followingOnly = !followingOnly }, label = { Text(tr("Seguidos")) })
         }
-        if (forumActive) {
-            items(posts, key = ClubPost::url) { post ->
-                CommunityPostCard(post, enabledContent, onOpenWork, isSaved, onSave, { discussion = post }, open)
-            }
-            if (forumLoading) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (posts.isEmpty() && initialForumLoaded.value && !forumLoading && forum.next == null) item("end") {
-                if (forum.failed) TextButton(onClick = { forumRequest++ }) { Text(tr("Reintentar")) }
-                else EndOfResults()
-            }
-        } else {
-            items(visible, key = Club::url) { club ->
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(bottom = bottomSpace),
+            verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            repeat(maxOf(visible.size, posts.size)) { index ->
+                visible.getOrNull(index)?.let { club -> item("group:" + club.url) {
                 LaunchedEffect(club.url) {
                     if (!boards.containsKey(club.url)) boards[club.url] = CommunityBoards.board(club)
                 }
                 Panel(horizontalPadding = 0.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).clickable { selected = club }.padding(6.dp)) {
+                            Column(Modifier.weight(1f).clickable { selected = club }.padding(horizontal = 16.dp, vertical = 8.dp)) {
                                 Text(club.title, style = MaterialTheme.typography.titleSmall)
                                 Text(club.source, style = MaterialTheme.typography.labelSmall)
                             }
@@ -253,12 +244,20 @@ internal object CommunityFeed {
                         ClubWorks(showBoard(boards[club.url])?.works.orEmpty(), enabledContent, onOpenWork, isSaved, onSave)
                     }
                 }
+                } }
+                posts.getOrNull(index)?.let { post -> item("forum:" + post.url) {
+                    CommunityPostCard(post, enabledContent, onOpenWork, isSaved, onSave, { discussion = post }, open)
+                } }
             }
-            if (loadPages.isNotEmpty()) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (visible.isEmpty() && loadPages.isEmpty() && (next.isEmpty() || filter == "Seguidos")) item("end") {
-                if (filter == "Todos" && failed.isNotEmpty()) TextButton(onClick = {
-                    visited.clear()
-                    loadPages = CommunityFeed.directories.map(Club::url)
+            val currentLoading = (showGroups && !followingOnly && loadPages.isNotEmpty()) || (showForum && forumLoading)
+            if (currentLoading) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (!currentLoading && visible.isEmpty() && posts.isEmpty() && (showGroups || showForum)) item("end") {
+                if ((showGroups && !followingOnly && failed.isNotEmpty()) || (showForum && forum.failed)) TextButton(onClick = {
+                    if (showGroups && !followingOnly) {
+                        visited.clear()
+                        loadPages = CommunityFeed.directories.map(Club::url)
+                    }
+                    if (showForum) forumRequest++
                 }) { Text(tr("Reintentar")) } else EndOfResults()
             }
         }

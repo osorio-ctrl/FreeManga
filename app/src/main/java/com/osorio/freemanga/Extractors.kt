@@ -70,10 +70,53 @@ object CatalogPolicy {
     private val titlePunctuation = Regex("[^\\p{L}\\p{N}\\p{M}]+")
     private val apostrophe = Regex("['’‘ʼ]")
     internal fun titleKey(text: String) = searchKey(text).replace(apostrophe, "").replace(titlePunctuation, " ").trim()
+    internal fun titleScore(title: String, needle: String): Int {
+        if (needle.isEmpty()) return 0
+        if (title == needle) return 7
+        if (title.contains(needle)) return if (title.endsWith(needle)) 5 else 4
+        if (needle.length < 5) return 0
+        val queryWords = needle.split(' ')
+        val titleWords = title.split(' ')
+        if (queryWords.size > 1) {
+            var matched = 0
+            var first = -1
+            for ((index, word) in titleWords.withIndex()) {
+                val need = queryWords[matched]
+                if (word == need || (need.length >= 5 && editWithinOne(word, need))) {
+                    if (matched == 0) first = index
+                    matched++
+                    if (matched == queryWords.size) return if (index - first <= queryWords.size + 1) 3 else 0
+                }
+            }
+        } else if (needle.length >= 6 && titleWords.any { editWithinOne(it, needle) }) return 2
+        return 0
+    }
+
+    private fun editWithinOne(a: String, b: String): Boolean {
+        if (kotlin.math.abs(a.length - b.length) > 1) return false
+        val shorter = if (a.length <= b.length) a else b
+        val longer = if (a.length <= b.length) b else a
+        var left = 0
+        var right = 0
+        var edit = false
+        while (left < shorter.length && right < longer.length) {
+            if (shorter[left] == longer[right]) { left++; right++; continue }
+            if (edit) return false
+            edit = true
+            if (shorter.length == longer.length) {
+                if (left + 1 < shorter.length && shorter[left] == longer[right + 1] &&
+                    shorter[left + 1] == longer[right]) { left++; right++ }
+                left++
+            }
+            right++
+        }
+        return !edit || right == longer.length
+    }
+
     fun titleMatches(work: Work, query: String): Boolean {
         val needle = titleKey(query)
         return (listOf(work.title) + work.aliases).any {
-            titleKey(it).contains(needle) || EditionCompatibility.matchesDocumentedAlias(it, needle)
+            titleScore(titleKey(it), needle) > 0 || EditionCompatibility.matchesDocumentedAlias(it, needle)
         }
     }
     fun matches(work: Work, query: String): Boolean {
@@ -653,6 +696,24 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
         }
     }
+    internal suspend fun searchDiscovery(source: Source, query: String?, cursor: String?, locale: String): CatalogResult {
+        if (source.name != "WEBTOON" || query.isNullOrBlank() || cursor != null) {
+            val language = locale.takeIf { source.name != "MangaDex" && ReadingLanguages.sourceSupports(source, it) }
+            return discoveryPage(source, query, cursor, language)
+        }
+        val locales = (listOf(locale, "en")).distinct().filter { ReadingLanguages.webtoonLocale(it) != null }
+        return coroutineScope {
+            val pages = locales.map { language -> async { discoveryPage(source, query, null, language) } }.awaitAll()
+            val works = CatalogPolicy.unique(pages.flatMap(CatalogResult::works))
+            val outcome = when {
+                works.isNotEmpty() -> Status.OK
+                pages.any { it.status == Status.EMPTY || it.status == Status.OK } -> Status.EMPTY
+                else -> pages.firstOrNull()?.status ?: Status.EMPTY
+            }
+            CatalogResult(source, works, outcome)
+        }
+    }
+
     internal suspend fun relatedEditions(source: Source, anchor: Work, language: String): List<Work> {
         val queries = (listOf(anchor.title) + anchor.aliases + EditionCompatibility.aliases(anchor)).filter(PublishedTitle::valid)
             .distinctBy(CatalogPolicy::titleKey).take(4)

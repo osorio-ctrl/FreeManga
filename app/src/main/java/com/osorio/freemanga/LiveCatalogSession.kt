@@ -1,6 +1,7 @@
 package com.osorio.freemanga
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -23,27 +24,39 @@ internal class LiveCatalogSession(
         val pending=positions.filterValues{!it.ended&&!it.failed}.keys.toList()
         val groups=pending.chunked(3)
         for((groupIndex,group) in groups.withIndex()){
-            val results=supervisorScope{group.map{s->async(Dispatchers.IO){
-                val cursor=positions.getValue(s)
-                s to fetch(s,query,cursor.next)
-            }}.awaitAll()}
-            for((source,page) in results){
-                val cursor=positions.getValue(source)
-                if(page.status!=Status.OK&&page.status!=Status.EMPTY){cursor.failed=true;continue}
-                cursor.visited.add(cursor.next)
-                for(work in page.works){
-                    if(work.source!=source.name||Sources.match(work.url)!=source||work.title.isBlank())continue
-                    if(query!=null&&!CatalogPolicy.titleMatches(work,query))continue
-                    val key=CatalogPolicy.canonical(work.url)
-                    val old=records[key]
-                    if(old!=null)records[key]=CatalogPolicy.mergeMetadata(old,work)
-                    else if(records.size<maxRecords)records[key]=work
+            coroutineScope {
+                val ready = Channel<Pair<Source, CatalogResult>>(group.size)
+                group.forEach { source ->
+                    launch(Dispatchers.IO) {
+                        val cursor = positions.getValue(source).next
+                        val result = try { fetch(source, query, cursor) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { CatalogResult(source, emptyList(), Status.ERROR, "Source unavailable") }
+                        ready.send(source to result)
+                    }
                 }
-                cursor.next=page.next
-                if(page.next==null||page.next in cursor.visited)cursor.ended=true
+                repeat(group.size) {
+                    val (source, page) = ready.receive()
+                    val cursor = positions.getValue(source)
+                    if (page.status != Status.OK && page.status != Status.EMPTY) {
+                        cursor.failed = true
+                        onPartial(snapshot())
+                        return@repeat
+                    }
+                    cursor.visited.add(cursor.next)
+                    for (work in page.works) {
+                        if (work.source != source.name || Sources.match(work.url) != source || work.title.isBlank()) continue
+                        if (query != null && !CatalogPolicy.titleMatches(work, query)) continue
+                        val key = CatalogPolicy.canonical(work.url)
+                        val old = records[key]
+                        if (old != null) records[key] = CatalogPolicy.mergeMetadata(old, work)
+                        else if (records.size < maxRecords) records[key] = work
+                    }
+                    cursor.next = page.next
+                    if (page.next == null || page.next in cursor.visited) cursor.ended = true
+                    onPartial(snapshot())
+                }
             }
-            // Publish each bounded group without waiting for slow or unavailable sources.
-            onPartial(snapshot())
             if(records.size>=maxRecords)break
             if(groupIndex<groups.lastIndex)delay(pauseMs)
         }

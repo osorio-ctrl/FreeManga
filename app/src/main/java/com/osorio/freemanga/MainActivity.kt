@@ -285,7 +285,19 @@ class MainActivity : ComponentActivity() {
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
-    var popularWorks by remember{mutableStateOf<List<Work>>(emptyList())}
+    val rankingPrefs = remember { context.getSharedPreferences("popular-rankings", 0) }
+    var popularWorks by remember { mutableStateOf(emptyList<Work>()) }
+    LaunchedEffect(rankingPrefs) {
+        val cachedRanking = withContext(Dispatchers.IO) {
+            val cached = rankingPrefs.getString("works", null)
+                ?: runCatching { context.assets.open("catalog-seed/popular.json").bufferedReader().use { it.readText() } }.getOrNull()
+            runCatching {
+                org.json.JSONArray(cached.orEmpty()).objects().map(CatalogStore::decodeWork)
+                    .filter { CatalogStore.valid(it) && CatalogPolicy.popularityRank(it) != null }
+            }.getOrDefault(emptyList())
+        }
+        if (popularWorks.isEmpty()) popularWorks = cachedRanking
+    }
     var correctedMetadata by remember{mutableStateOf<Map<String,Work>>(emptyMap())}
     fun applyCorrection(work: Work): Work {
         val corrected = correctedMetadata[CatalogStore.workKey(work)]?.let { CatalogPolicy.mergeMetadata(work, it) } ?: work
@@ -303,7 +315,7 @@ class MainActivity : ComponentActivity() {
         .mapNotNull { ReadingLanguages.forDiscovery(it, language) }.toList()
     val discoverySources = remember(language) { ReadingLanguages.sources(language) }
     var retryCatalog by remember { mutableIntStateOf(0) }
-    val feedSession = remember(catalogRevision, language, retryCatalog, wrapper) {
+    val feedSession = remember(language, retryCatalog, wrapper) {
         LiveCatalogSession(discoverySources, null, { source, query, cursor -> wrapper.discoveryPage(source, query, cursor, language) })
     }
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
@@ -323,12 +335,23 @@ class MainActivity : ComponentActivity() {
         } finally { genreLoading = false }
     }
     val homeIndex by produceState(CatalogLocalIndex(localized(StarterCatalog.works), language),
-        feedSeed, feedBatch.works, genreWorks, language, correctedMetadata, zonaMetadata) {
-        value = withContext(Dispatchers.Default) { CatalogLocalIndex(localized(feedSeed + feedBatch.works + genreWorks), language) }
+        feedSeed, feedBatch.works, language, correctedMetadata, zonaMetadata) {
+        value = withContext(Dispatchers.Default) {
+            CatalogLocalIndex(localized(feedSeed + feedBatch.works), language).also { it.shelves }
+        }
     }
-    val topChecks = remember(popularWorks, feedSeed, feedBatch.works, genreWorks, pager.settledPage) {
-        CatalogPolicy.unique(popularWorks + genreWorks.takeLast(24) + feedBatch.works.takeLast(36) + feedSeed)
-            .filter { it.source == "ZonaTMO" }.take(if (pager.settledPage == 1) 70 else 52)
+    val genreIndex by produceState<Pair<ZonaGenre?, CatalogLocalIndex>?>(null, requestedTag, genreWorks,
+        homeIndex, language, correctedMetadata, zonaMetadata) {
+        value = requestedTag?.let { tag ->
+            withContext(Dispatchers.Default) {
+                val records = homeIndex.shelves[tag.key].orEmpty().flatMap(homeIndex.identity::editions)
+                tag to CatalogLocalIndex(localized(records + genreWorks), language).also { it.shelves }
+            }
+        }
+    }
+    val topChecks = remember(popularWorks, feedSeed, feedBatch.works, genreWorks) {
+        CatalogPolicy.unique(popularWorks.take(20) + genreWorks.takeLast(16) +
+            feedBatch.works.filter { it.source == "ZonaTMO" }.takeLast(16) + feedSeed.take(12))
     }
     LaunchedEffect(topChecks) { zona.enrich(topChecks) }
     val mangaInput = if (search && !groupSearch && showSearchBar)
@@ -344,27 +367,52 @@ class MainActivity : ComponentActivity() {
     val searchingCatalog = queries.isNotEmpty()
     val genreSearch = queries.any(GenreTags::recognized)
     val searchSession = remember(queries, language, retryCatalog, wrapper) {
+        val sources = (discoverySources + Sources.preferred).distinct()
         CatalogSearchBatch(queries) { title ->
-            LiveCatalogSession(discoverySources, title, { source, requested, cursor ->
-                wrapper.discoveryPage(source, requested, cursor, language)
-            })
+            LiveCatalogSession(sources, title, { source, requested, cursor ->
+                wrapper.searchDiscovery(source, requested, cursor, language)
+            }, pauseMs = 180L)
         }
     }
-    var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
-    var searchingSources by remember(searchSession){mutableStateOf(searchingCatalog)}
+    var searchBatch by remember(searchSession) { mutableStateOf(LiveCatalogSession.Batch(emptyList(), true, 0, false)) }
+    var searchingSources by remember(searchSession) { mutableStateOf(searchingCatalog) }
     val emptySearchIndex = remember(language) { CatalogLocalIndex(emptyList(), language) }
-    val indexedSearch by produceState(emptyList<String>() to emptySearchIndex, homeIndex, searchBatch.works, language, queries, zonaMetadata) {
-        value = if (!searchingCatalog) queries to emptySearchIndex else withContext(Dispatchers.Default) {
-            val candidates = CatalogLocalIndex(localized(feedSeed + feedBatch.works + searchBatch.works), language)
-            queries to CatalogLocalIndex(candidates.findRanked(queries).flatMap(candidates.identity::editions), language)
+    val extraSearch by produceState(emptySearchIndex, searchBatch.works, language, zonaMetadata, correctedMetadata) {
+        value = withContext(Dispatchers.Default) {
+            CatalogLocalIndex(searchBatch.works.map(::applyCorrection), language)
+        }
+    }
+    val rankedPopular by produceState(emptyList<Work>(), popularWorks, homeIndex, enabledContent, zonaMetadata, correctedMetadata) {
+        value = withContext(Dispatchers.Default) {
+            val records = popularWorks.map(::applyCorrection) +
+                homeIndex.works.filter { CatalogPolicy.popularityRank(it) != null }
+            WorkIdentity(records, language).works.filter { work ->
+                work.cover != null && CatalogPolicy.popularityRank(work) != null && visible(work, homeIndex.identity)
+            }.sortedBy(CatalogPolicy::popularityRank).take(20)
+        }
+    }
+    val starterSearch = remember(language) { CatalogLocalIndex(StarterCatalog.works, language) }
+    val indexedSearch by produceState(emptyList<String>() to emptySearchIndex,
+        homeIndex, extraSearch, starterSearch, language, queries) {
+        value = if (queries.isEmpty()) queries to emptySearchIndex else withContext(Dispatchers.Default) {
+            val records = listOf(homeIndex, extraSearch, starterSearch).flatMap { index ->
+                index.findRanked(queries).flatMap(index.identity::editions)
+            }
+            queries to CatalogLocalIndex(records, language)
         }
     }
     LaunchedEffect(searchBatch.works, queries) {
-        if (queries.isNotEmpty()) zona.enrich(searchBatch.works.take(28))
+        if (queries.isNotEmpty()) zona.enrich(searchBatch.works.filter { it.source == "ZonaTMO" }.take(20))
     }
     val searchIndex = if (indexedSearch.first == queries) indexedSearch.second else emptySearchIndex
-    val rankedResults by produceState(emptyList<Work>(), searchIndex, queries, enabledContent) {
-        value = withContext(Dispatchers.Default) { searchIndex.findRanked(queries).filter { visible(it, searchIndex.identity) } }
+    val results by produceState(emptyList<Work>(), searchIndex, queries) {
+        value = withContext(Dispatchers.Default) { searchIndex.findRanked(queries) }
+    }
+    val rankedResults = remember(results, enabledContent, zonaMetadata, correctedMetadata, searchIndex) {
+        results.filter { visible(it, searchIndex.identity) }
+    }
+    val hiddenSearch = remember(results, enabledContent, zonaMetadata, correctedMetadata) {
+        results.any { !enabledContent.containsAll(ContentPreferences.restrictions(applyCorrection(it))) }
     }
     fun sameSavedEdition(a: Work, b: Work) = ReadingLanguages.code(a.language) == ReadingLanguages.code(b.language) &&
         (homeIndex.identity.same(a, b) || searchIndex.identity.same(a, b) || EditionCompatibility.sameWork(a, b))
@@ -388,10 +436,12 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.IO) { store.refreshMangaDexMetadata(refreshed) }
         }
     }
-    LaunchedEffect(catalogRevision, language){
-        popularWorks = emptyList()
-        val ranked=localized(wrapper.publicRankings())
-        if(ranked.isNotEmpty())popularWorks=ranked
+    LaunchedEffect(wrapper) {
+        val ranked = wrapper.publicRankings().filter { it.cover != null }.take(34)
+        if (ranked.isNotEmpty()) {
+            popularWorks = (ranked + popularWorks).distinctBy(CatalogStore::workKey).take(34)
+            rankingPrefs.edit().putString("works", org.json.JSONArray(popularWorks.map(CatalogStore::encodeWork)).toString()).apply()
+        }
     }
     var feedRequest by remember(feedSession) { mutableIntStateOf(0) }
     fun moreFeed() {
@@ -421,7 +471,7 @@ class MainActivity : ComponentActivity() {
     }
     LaunchedEffect(searchSession,searchRequest){
         if (!searchingCatalog) return@LaunchedEffect
-        if (searchRequest == 0 && imageQueries.isEmpty()) delay(350)
+        if (searchRequest == 0 && imageQueries.isEmpty()) delay(120)
         searchingSources = true
         try { searchSession.next { searchBatch = it } } finally { searchingSources = false }
     }
@@ -430,6 +480,28 @@ class MainActivity : ComponentActivity() {
     var readingStats by remember { mutableStateOf(ReadingStats()) }
     var readingRevision by remember { mutableIntStateOf(0) }
     LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() } }
+    val mangoPrefs = remember { context.getSharedPreferences("mango-recipes", 0) }
+    var mango by remember {
+        mutableStateOf(MangoProgress(mangoPrefs.getInt("harvested", 0), mangoPrefs.getInt("spent", 0),
+            MangoRecipes.all.associate { it.id to mangoPrefs.getInt("recipe-${it.id}", 0) }.filterValues { it > 0 }))
+    }
+    var shownHarvest by remember { mutableIntStateOf(mango.harvested) }
+    LaunchedEffect(readingStats.uniquePages) {
+        val count = mango.afterReading(readingStats.uniquePages).harvested
+        if (count != mango.harvested) {
+            mango = mango.copy(harvested = count)
+            mangoPrefs.edit().putInt("harvested", count).apply()
+        }
+    }
+    fun prepareRecipe(recipe: MangoRecipe) {
+        val updated = mango.redeem(recipe, recipe.goal.measure(readingStats))
+        if (updated != mango) {
+            mango = updated
+            mangoPrefs.edit().putInt("spent", updated.spent)
+                .putInt("recipe-${recipe.id}", updated.levels.getValue(recipe.id)).apply()
+        }
+    }
+
     var articles by remember { mutableStateOf(CommunityFeed.cachedNews(context)) }
     var newsLoading by remember { mutableStateOf(false) }
     var selectedArticle by remember { mutableStateOf<Article?>(null) }
@@ -756,7 +828,8 @@ class MainActivity : ComponentActivity() {
                 verticalAlignment = Alignment.Top) { page ->
                     val bottomSpace = if (page in 0..1 || page == 6) systemBottom + 74.dp else systemBottom + 16.dp
                     when(page){
-                        0,1->HomeCatalog(homeIndex, if (page == 1 && requestedTag != null) genreLoading else feedLoading,
+                        0,1->HomeCatalog(
+                            if (page == 1) genreIndex?.takeIf { it.first == requestedTag }?.second ?: homeIndex else homeIndex, if (page == 1 && requestedTag != null) genreLoading else feedLoading,
                             hasMore = if (page == 1 && requestedTag != null) genreNext != null else feedBatch.hasMore,
                             sourcesFailed = feedBatch.unavailable > 0,
                             onRetry = { retryCatalog++ },
@@ -768,8 +841,10 @@ class MainActivity : ComponentActivity() {
                             topSpace = topSpace, bottomSpace = bottomSpace, isSaved=::isSaved,
                             onOpen=::selectBook,onSave=::toggleWork,
                             articles=if(page==0)filteredNews else emptyList(),onArticle={selectedArticle=it},
-                            mixed = page == 0, popularWorks = if (page == 0) popularWorks.map(::applyCorrection) else emptyList(),
-                            official = officialByKey, enabledContent = enabledContent,
+                            mixed = page == 0, popularWorks = if (page == 0) rankedPopular else emptyList(),
+                            official = officialByKey, enabledContent = enabledContent, pagesRead = readingStats.uniquePages,
+                            harvested = mango.harvested, showHarvest = mango.harvested > shownHarvest,
+                            onHarvestShown = { shownHarvest = mango.harvested },
                             activePage=pager.settledPage==page && selectedWork == null && !searchOpen,
                             genre = mangaGenre, kind = mangaKind, onGenre = { mangaGenre = it },
                             onKind = { mangaKind = it }, onBrowseGenre = ::browseGenre)
@@ -820,7 +895,7 @@ class MainActivity : ComponentActivity() {
                                 contentPrefs.edit().putStringSet("enabled", enabledContent).apply()
                             }
                             ReadingCalendar(readingStats)
-                            ReadingBadges(readingStats)
+                            MangoRecipeShelf(readingStats, mango, ::prepareRecipe)
                         }
                     }
             }
@@ -859,7 +934,7 @@ class MainActivity : ComponentActivity() {
                             onOpenWork = { rememberSearch(groupQuery); selectBook(it) }, isSaved = ::isSaved,
                             onSave = ::toggleWork, enabledContent = enabledContent, known = homeIndex.identity)
                     } else {
-                        MangaSearchResults(rankedResults.filter { visible(it, searchIndex.identity) }, queries, searchingSources || (genreSearch && feedLoading),
+                        MangaSearchResults(rankedResults, queries, hiddenSearch, searchingSources || (genreSearch && feedLoading),
                             searchBatch.hasMore || (genreSearch && feedBatch.hasMore), searchBatch.unavailable > 0,
                             { if (searchBatch.hasMore) moreSearch() else if (genreSearch) moreFeed() }, { retryCatalog++ },
                             ::isSaved, { work -> rememberSearch(query); selectBook(work) }, ::toggleWork)
@@ -1031,28 +1106,31 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles: List<Article>, onArticle: (Article) -> Unit,
     mixed: Boolean, popularWorks: List<Work>, activePage: Boolean,
-    official: Map<String, ZonaGenre>, enabledContent: Set<String>,
+    official: Map<String, ZonaGenre>, enabledContent: Set<String>, pagesRead: Int, harvested: Int, showHarvest: Boolean, onHarvestShown: () -> Unit,
     genre: String?, kind: String?, onGenre: (String?) -> Unit, onKind: (String?) -> Unit, onBrowseGenre: (String) -> Unit,
 ) {
     val language = LocalAppLanguage.current
-    val admitted = remember(index, enabledContent) {
-        index.works.filter { work -> ContentPreferences.allows(work, enabledContent) &&
-            index.identity.editions(work).all { enabledContent.containsAll(ContentPreferences.restrictions(it)) } }
+    val visibility by produceState(emptyList<Work>() to emptyMap<String, List<Work>>(), index, enabledContent, official, mixed) {
+        value = withContext(Dispatchers.Default) {
+            val admitted = index.works.filter { work -> ContentPreferences.allows(work, enabledContent) &&
+                index.identity.editions(work).all { enabledContent.containsAll(ContentPreferences.restrictions(it)) } }
+            val allowed = admitted.mapTo(hashSetOf(), CatalogStore::workKey)
+            val shelves = index.shelves.filterKeys { it.startsWith("@") || official.isEmpty() || it in official }
+                .mapValues { (_, works) -> works.filter { CatalogStore.workKey(it) in allowed } }
+                .filterValues { it.isNotEmpty() }
+            admitted to shelves
+        }
     }
-    val shelves = remember(index, admitted, official) {
-        val byUrl = admitted.mapTo(hashSetOf(), CatalogStore::workKey)
-        index.shelves.filterKeys { it.startsWith("@") || official.isEmpty() || it in official }
-            .mapValues { (_, works) -> works.filter { CatalogStore.workKey(it) in byUrl } }
-            .filterValues { it.isNotEmpty() }
-    }
+    val (admitted, shelves) = visibility
     val shelfScroll = rememberLazyListState()
     val gridScroll = rememberLazyGridState()
     val flat = !mixed
-    val entries = remember(admitted, genre, kind, mixed) {
-        admitted.filter { work ->
-            val workGenres = GenreTags.keys(work.genres)
-            (mixed || genre == null || (genre == "@unknown" && workGenres.isEmpty()) || genre in workGenres) &&
-                (mixed || kind == null || kind == workKind(work))
+    val entries by produceState(emptyList<Work>(), admitted, shelves, genre, kind, mixed) {
+        value = withContext(Dispatchers.Default) {
+            if (mixed) admitted else {
+                val scope = genre?.let { shelves[it].orEmpty() } ?: admitted
+                if (kind == null) scope else scope.filter { workKind(it) == kind }
+            }
         }
     }
     val allLabel = tr("Todas las obras")
@@ -1102,20 +1180,10 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
         LazyColumn(Modifier.fillMaxSize(), state = shelfScroll,
             contentPadding = PaddingValues(bottom = bottomSpace), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item("featured") {
-                val ranked by produceState(emptyList<Work>(), index, popularWorks, language, enabledContent) {
-                    value = withContext(Dispatchers.Default) {
-                        val available = popularWorks + admitted.filter { CatalogPolicy.popularityRank(it) != null }
-                        WorkIdentity(available, language).works.filter { work ->
-                            CatalogPolicy.popularityRank(work) != null && work.cover != null &&
-                                index.identity.editions(work).all { enabledContent.containsAll(ContentPreferences.restrictions(it)) }
-                        }
-                            .sortedBy { CatalogPolicy.popularityRank(it) }.take(20)
-                    }
-                }
                 val featuredVisible by remember { derivedStateOf {
                     shelfScroll.layoutInfo.visibleItemsInfo.any { it.key == "featured" }
                 } }
-                FeaturedWorks(ranked, activePage && featuredVisible, enabledContent, isSaved, onOpen, onSave)
+                FeaturedWorks(popularWorks, activePage && featuredVisible, enabledContent, pagesRead, harvested, showHarvest, onHarvestShown, isSaved, onOpen, onSave)
             }
             val rows = shelves.entries.toList()
             val headlines = articles.take(newsWindow)
@@ -1183,7 +1251,7 @@ private fun CatalogFilterButtons(label: String, selected: String?, options: List
 
 @Composable
 private fun MangaSearchResults(
-    entries: List<Work>, queries: List<String>, loading: Boolean, hasMore: Boolean, unavailable: Boolean,
+    entries: List<Work>, queries: List<String>, hiddenMatch: Boolean, loading: Boolean, hasMore: Boolean, unavailable: Boolean,
     onMore: () -> Unit, onRetry: () -> Unit, isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
 ) {
     val scroll = rememberLazyGridState()
@@ -1197,7 +1265,11 @@ private fun MangaSearchResults(
         if (loading && entries.isEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        if (entries.isEmpty() && !loading && !hasMore) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+        if (hiddenMatch) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            Text(tr("Los filtros de Perfil ocultan resultados de esta búsqueda."),
+                Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+        }
+        if (entries.isEmpty() && !loading && !hasMore && !hiddenMatch) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
             if (unavailable) RetryCatalog(onRetry) else EndOfResults()
         }
     }

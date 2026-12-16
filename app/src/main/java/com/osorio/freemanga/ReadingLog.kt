@@ -13,8 +13,21 @@ internal data class ReadingStats(
     val days: List<ReadingDay> = emptyList(),
     val genres: List<Pair<String, Int>> = emptyList(),
     val pages: Int = 0,
-    val completed: Int = 0
-)
+    val completed: Int = 0,
+    val uniquePages: Int = 0,
+) {
+    val longestStreak: Int by lazy {
+        var longest = 0
+        var run = 0
+        var previous: LocalDate? = null
+        days.asSequence().map(ReadingDay::date).distinct().sorted().forEach { day ->
+            run = if (previous?.plusDays(1) == day) run + 1 else 1
+            longest = maxOf(longest, run)
+            previous = day
+        }
+        longest
+    }
+}
 
 internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicationContext, "reading.db", null, 1) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -112,6 +125,8 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
                 }
             }
         }
-        return ReadingStats(works(), days, genres.values.sortedByDescending { it.second }, days.sumOf { it.pages }, completed)
+        val uniquePages = db.rawQuery("SELECT COUNT(*) FROM (SELECT chapter,page FROM pages GROUP BY chapter,page)", null)
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        return ReadingStats(works(), days, genres.values.sortedByDescending { it.second }, days.sumOf { it.pages }, completed, uniquePages)
     }
 }

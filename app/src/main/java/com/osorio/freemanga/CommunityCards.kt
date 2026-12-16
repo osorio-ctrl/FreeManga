@@ -60,9 +60,9 @@ internal fun CommunityPostCard(post: ClubPost, enabled: Set<String>, onWork: (Wo
     isSaved: (Work) -> Boolean, onSave: (Work) -> Unit, onDiscussion: () -> Unit, open: (String) -> Unit) {
     Panel(horizontalPadding = 0.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (post.author.isNotBlank()) Text(post.author, style = MaterialTheme.typography.labelMedium)
-            if (post.title.isNotBlank()) Text(tr(post.title), style = MaterialTheme.typography.titleMedium)
-            if (post.body.isNotBlank()) Text(post.body, style = MaterialTheme.typography.bodyMedium, maxLines = 8)
+            if (post.author.isNotBlank()) Text(post.author, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
+            if (post.title.isNotBlank()) Text(tr(post.title), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium)
+            if (post.body.isNotBlank()) Text(post.body, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 8)
             CommunityMedia(post.media, open)
             ClubWorks(post.works, enabled, onWork, isSaved, onSave)
             TextButton(onClick = onDiscussion) {
@@ -103,7 +103,7 @@ internal fun ClubDetailDialog(club: Club, board: ClubBoard?, checked: Boolean, e
                 CommunityHeader(club.title, onClose)
                 if (!checked) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    board?.description?.takeIf(String::isNotBlank)?.let { desc -> item { Text(desc) } }
+                    board?.description?.takeIf(String::isNotBlank)?.let { desc -> item { Text(desc, Modifier.padding(horizontal = 16.dp)) } }
                     if (projects.isNotEmpty() || next != null) item("works") {
                         ClubWorks(projects, enabled, onOpenWork, isSaved, onSave, next.takeUnless { loadingProjects }, ::more)
                     }

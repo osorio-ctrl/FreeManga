@@ -12,24 +12,27 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     }.values.filter{PublishedTitle.valid(it.title)&&!MangaDexSupport.hidden(it)}
     val identity=WorkIdentity(merged,preferredLanguage)
     val works=identity.works
-    val shelves:Map<String,List<Work>> = linkedMapOf<String,List<Work>>().apply{
+    private val normalized = works.map { work ->
+        val titles = listOf(work.title) + work.aliases
+        Pair(titles.map(CatalogPolicy::titleKey), GenreTags.keys(work.genres).toSet())
+    }
+    val shelves:Map<String,List<Work>> by lazy { linkedMapOf<String,List<Work>>().apply{
         if(works.isNotEmpty())put("@all",works)
         putAll(GenreTags.groups(works))
         val untagged=works.filter{GenreTags.keys(it.genres).isEmpty()}
         if(untagged.isNotEmpty())put("@unknown",untagged)
-    }
-    private val fields=works.map { w ->
+    } }
+    private val fields by lazy { works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
-    }
+    } }
     fun findRanked(queries: List<String>): List<Work> {
         val terms = queries.map { CatalogPolicy.titleKey(it) to GenreTags.key(it) }.filter { it.first.isNotBlank() }
-        return works.mapNotNull { work ->
-            val titles = (listOf(work.title) + work.aliases).map(CatalogPolicy::titleKey)
-            val genres = GenreTags.keys(work.genres)
+        return works.mapIndexedNotNull { index, work ->
+            val (titles, genres) = normalized[index]
             val score = terms.maxOfOrNull { (needle, genre) ->
+                val title = titles.maxOfOrNull { CatalogPolicy.titleScore(it, needle) } ?: 0
                 when {
-                    needle in titles -> 4
-                    titles.any { needle in it } -> 3
+                    title > 0 -> title
                     (listOf(work.title) + work.aliases).any { EditionCompatibility.matchesDocumentedAlias(it, needle) } -> 2
                     genre in genres -> 1
                     else -> 0

@@ -61,33 +61,6 @@ import java.util.Locale
     }
 }
 
-@Composable internal fun ReadingBadges(stats: ReadingStats) {
-    val days = stats.days.map(ReadingDay::date).toSet()
-    val streak = days.maxOfOrNull { date -> generateSequence(date) { it.minusDays(1) }.takeWhile(days::contains).count() } ?: 0
-    val badges = listOf(
-        Triple("Primera página", stats.pages, 1),
-        Triple("Primer capítulo completo", stats.completed, 1),
-        Triple("100 páginas", stats.pages, 100),
-        Triple("Tres días seguidos", streak, 3),
-        Triple("Explora tres géneros", stats.genres.size, 3),
-        Triple("Diez capítulos completos", stats.completed, 10)
-    )
-    Panel {
-        Text(tr("Insignias"), style = MaterialTheme.typography.titleMedium)
-        badges.forEach { (name, progress, goal) ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(if (progress >= goal) Icons.Outlined.EmojiEvents else Icons.Outlined.Lock,
-                    if (progress >= goal) "Conseguida" else "Pendiente", tint = MaterialTheme.colorScheme.primary)
-                Column(Modifier.weight(1f)) {
-                    Text(tr(name), style = MaterialTheme.typography.bodyMedium)
-                    LinearProgressIndicator(progress = { progress.coerceAtMost(goal).toFloat() / goal }, modifier = Modifier.fillMaxWidth())
-                }
-                Text("${progress.coerceAtMost(goal)}/$goal", style = MaterialTheme.typography.labelMedium)
-            }
-        }
-    }
-}
-
 @Composable internal fun InsightsDialog(section: Int, stats: ReadingStats, onClose: () -> Unit) {
     val titles = listOf("Géneros favoritos", "Progreso de lectura", "Actividad de los últimos 7 días")
     AlertDialog(onDismissRequest = onClose, title = { Text(tr(titles[section])) }, text = {

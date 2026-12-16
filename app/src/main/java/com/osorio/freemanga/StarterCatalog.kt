@@ -8,7 +8,18 @@ internal object StarterCatalog {
         Work(title, ROOT + path, "WEBTOON", CDN + art, language, aliases, "Webtoon",
             genres = listOfNotNull(mapOf("fantasy" to "Fantasía", "action" to "Acción", "romance" to "Romance",
                 "super-hero" to "Superhéroes")[path.split('/').getOrNull(2)]))
+    private val frieren = Work("Sousou no Frieren", "https://zonatmo.org/library/manga/12447/sousou-no-frieren",
+        "ZonaTMO", "https://storage.zonatmo.org/proxy/02c9e518e7c75ecba6cb95b8298c99fa.webp", "es",
+        aliases = listOf("Frieren", "Frieren: Beyond Journey's End", "Frieren: Más allá del final del viaje", "葬送のフリーレン"),
+        category = "manga", genres = listOf("Aventura", "Horror", "Recuentos de la vida", "Magia"),
+        ranks = mapOf("publisher:zona-audience" to 1, "publisher:zona-genres" to 1))
     val works=listOf(
+        frieren,
+        item("Goblin Inc.", "/en/action/goblin-inc/list?title_no=11544",
+            "/20261110_5/1794282133512PvPCW_PNG/3Goblin_Inc__Landing_Page_Character.png"),
+        item("The Otherworldly Family Man", "/en/fantasy/the-otherworldly-family-man/list?title_no=10750",
+            "/20260731_274/1785454536630aG1IW_PNG/6The_Otherworldly_Family_Man_Landing_Page_Character.png",
+            aliases = listOf("Otherworldly Man", "Otherworldly Family Man")),
         item("Tower of God","/es/fantasy/tower-of-god/list?title_no=1718","/20230324_64/1679612177711Smf0u_PNG/6TowerOfGod_landingpage_desktop_fg.png","es"),
         item("El mejor desarrollador inmobiliario","/es/fantasy/the-greatest-estate-developer/list?title_no=7948","/20211116_29/1637004533211yvA4R_PNG/4The%2BGreatest%2BEstate%2BDeveloper_Launch_desktop_landingpage_FG.png","es",listOf("The Greatest Estate Developer")),
         item("Omniscient Reader","/en/action/omniscient-reader/list?title_no=2154","/20261124_186/1795497300803diPHr_PNG/3Omniscient_Reader_Landing_Page_Character.png","en",listOf("Lector omnisciente")),

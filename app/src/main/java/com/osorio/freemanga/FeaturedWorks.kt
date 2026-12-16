@@ -3,7 +3,6 @@ package com.osorio.freemanga
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -20,10 +19,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -44,7 +41,7 @@ internal object PopularLoop {
 
 @Composable
 internal fun FeaturedWorks(
-    ranked: List<Work>, active: Boolean, enabled: Set<String>, isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
+    ranked: List<Work>, active: Boolean, enabled: Set<String>, pagesRead: Int, harvested: Int, showHarvest: Boolean, onHarvestShown: () -> Unit, isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
 ) {
     var works by remember(enabled) { mutableStateOf(emptyList<Work>()) }
     val available = remember(ranked, enabled) { ranked.filter { ContentPreferences.allows(it, enabled) } }
@@ -53,19 +50,21 @@ internal fun FeaturedWorks(
         works = if (!active) available else
             (works.mapNotNull { current[CatalogStore.workKey(it)] } + available).distinctBy(CatalogStore::workKey)
     }
-    val deck = remember(current, works) { works.mapNotNull { current[CatalogStore.workKey(it)] } }
+    val deck = remember(current, works, available) {
+        val ordered = if (works.isEmpty()) available else works
+        ordered.mapNotNull { current[CatalogStore.workKey(it)] }
+    }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     Box(Modifier.fillMaxWidth().height(if (deck.isEmpty()) 305.dp else 447.dp)) {
-        Image(painterResource(R.drawable.cozy_home), null,
-            Modifier.fillMaxWidth().height(322.dp).graphicsLayer {
+        MangoCanopy(Modifier.fillMaxWidth().height(342.dp).graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
             }.drawWithContent {
                 drawContent()
                 drawRect(Brush.verticalGradient(
                     0f to Color.White, .54f to Color.White,
-                    .83f to Color.White.copy(alpha = .36f), 1f to Color.Transparent,
+                    .87f to Color.White.copy(alpha = .42f), 1f to Color.Transparent,
                 ), blendMode = BlendMode.DstIn)
-            }, contentScale = ContentScale.Crop)
+            }, active && lifecycle.isAtLeast(Lifecycle.State.RESUMED), harvested, pagesRead, showHarvest, onHarvestShown)
         if (deck.isNotEmpty()) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             val state = key(deck.size > 1) { rememberPagerState(initialPage = if (deck.size > 1) PopularLoop.midpoint else 0) {
                 if (deck.size > 1) PopularLoop.count else 1
@@ -124,19 +123,21 @@ internal fun FeaturedWorks(
                     }
                 }
             }
-            PopularTrophy()
+            PopularTrophy(harvested)
         }
     }
 }
 
 @Composable
-private fun PopularTrophy() {
+private fun PopularTrophy(harvested: Int) {
     val gold = Color(0xFFC19039)
     Row(Modifier.fillMaxWidth().height(43.dp), horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically) {
         Palm(gold)
         Icon(Icons.Outlined.EmojiEvents, tr("Obras populares"), Modifier.size(31.dp), tint = gold)
         Palm(gold, mirror = true)
+        androidx.compose.material3.Text("🥭 $harvested", Modifier.padding(start = 13.dp),
+            color = LocalReaderTheme.current.ink, style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
     }
 }
 
