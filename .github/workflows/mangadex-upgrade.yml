@@ -95,13 +95,15 @@ jobs:
               tap("Show roots", "Open navigation drawer", "Mostrar raíces", limit=4)
               tap("Downloads", "Descargas", limit=6)
               image = locate("free-manga-long-strip.webp", prefix=True, limit=8)
-          x,y = center(image)
-          adb("shell", "input", "tap", str(x), str(y))
           try:
-              locate("Página 1", limit=3)
+              tap("List view", "Vista de lista", limit=2)
+              image = locate("free-manga-long-strip.webp", prefix=True, limit=4)
           except AssertionError:
-              tap("Open", "OPEN", "Abrir", limit=4)
-              locate("Página 1", limit=8)
+              pass
+          x,y = center(image)
+          adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "850")
+          tap("Open", "OPEN", "Abrir", "Select", "SELECT", limit=8)
+          locate("Página 1", limit=10)
           w,h = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1])
           adb("shell", "input", "swipe", str(int(w*.15)), str(h//2), str(int(w*.83)), str(h//2), "530")
           tap("Paged", "Por página", limit=7)
