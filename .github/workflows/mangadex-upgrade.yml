@@ -87,6 +87,32 @@ jobs:
           pick("Vecinos intimos","Vecinos íntimos",desc=True,limit=16)
           print("The same cover returns when the hide switch is off", flush=True)
           PY
+          cat >/tmp/freemanga-fixture.py <<'PY'
+          import json, sqlite3, subprocess, time
+          def adb(*args):
+              return subprocess.check_output(["adb",*args], timeout=30).decode(errors="replace").strip()
+          package="com.osorio.freemanga"
+          remote=f"/data/data/{package}/databases/catalog-v1.db"
+          def has_db():
+              return adb("shell","test","-f",remote,"&&","echo","yes")=="yes"
+          for _ in range(10):
+              if has_db(): break
+              time.sleep(1)
+          uid=adb("shell","stat","-c","%u",remote)
+          assert uid.isdigit()
+          adb("shell","am","force-stop",package)
+          adb("pull",remote,"/tmp/edge-fixture.db")
+          with sqlite3.connect("/tmp/edge-fixture.db") as db:
+              url="https://zonatmo.org/library/manhwa/31695/vecinos-intimos"
+              work={"title":"Vecinos intimos","url":url,"source":"ZonaTMO","language":"es","langs":[],"category":"manhwa",
+                    "genres":["Boys Love","Yaoi"],"ranks":{"publisher:zona-audience":1,"publisher:zona-genres":1}}
+              db.execute("insert or replace into rotating_feed(id,source,payload,seen) values (?,?,?,?)",
+                         (url,"ZonaTMO",json.dumps(work),int(time.time()*1000)+100000))
+          adb("push","/tmp/edge-fixture.db",remote)
+          adb("shell","chown",f"{uid}:{uid}",remote)
+          adb("shell","restorecon",remote)
+          print("Seeded a local metadata fixture matching the verified public ZonaTMO tags.",flush=True)
+          PY
       - name: Verify profile filters and animated search after upgrading
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -103,16 +129,15 @@ jobs:
             timeout 100 bash -c 'until curl -fsSL --max-time 55 https://github.com/osorio-ctrl/FreeManga/releases/download/android-162/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
             adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=162'
-            adb shell am force-stop com.osorio.freemanga
+            adb root
+            adb wait-for-device
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            python /tmp/freemanga-fixture.py
             adb logcat -c
             adb shell input keyevent 82
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
             python /tmp/freemanga-edge.py || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
             adb logcat -d -b crash
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: freemanga-edge-failure
-          path: /tmp/freemanga-edge.png
-          if-no-files-found: ignore
