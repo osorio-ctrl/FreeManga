@@ -4,6 +4,9 @@ on:
     branches: [diagnostics/mangadex-upgrade]
 permissions:
   contents: read
+concurrency:
+  group: freemanga-reader-search-verification
+  cancel-in-progress: true
 jobs:
   upgrade:
     runs-on: ubuntu-24.04
@@ -27,7 +30,7 @@ jobs:
                   try:
                       nodes=list(ui().iter("node"))
                       for node in nodes:
-                          value=node.get("text") or node.get("content-desc") or ""
+                          value=(node.get("text") or node.get("content-desc") or "").strip()
                           if any(value.startswith(word) if prefix else value==word for word in words):
                               return node
                   except (ET.ParseError,subprocess.SubprocessError): pass
@@ -59,7 +62,8 @@ jobs:
           a,b,c,d=bounds(row)
           if a > 200: a=75
           y=str((b+d)//2)
-          adb("shell","input","swipe","150",y,"880",y,"340")
+          screen=int(re.findall(r"(\d+)x\d+", adb("shell","wm","size"))[-1])
+          adb("shell","input","swipe",str(screen//7),y,str(4*screen//5),y,"340")
           time.sleep(.85)
           if any((n.get("text") or "")=="Mayori no Gakkou" for n in ui().iter("node")):
               raise AssertionError("History entry still visible after swipe")
