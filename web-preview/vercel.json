@@ -1,1 +1,1 @@
-{"cleanUrls":true}
+{"cleanUrls":true,"functions":{"api/inspect.js":{"maxDuration":30}}}
