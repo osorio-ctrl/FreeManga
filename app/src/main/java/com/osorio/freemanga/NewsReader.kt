@@ -164,8 +164,6 @@ internal fun openPublished(context:Context,url:String):Boolean{
         Surface(Modifier.fillMaxWidth(.96f).fillMaxHeight(.94f),shape=RoundedCornerShape(24.dp),color=theme.paper,contentColor=theme.ink){
             Column(Modifier.fillMaxSize()){
                 Row(Modifier.fillMaxWidth().padding(start=18.dp,end=8.dp,top=6.dp),verticalAlignment=Alignment.CenterVertically){
-                    Icon(Icons.Outlined.Newspaper,null,tint=theme.accent)
-                    Spacer(Modifier.width(8.dp))
                     Text(tr("Noticias"),style=MaterialTheme.typography.titleMedium,color=theme.accent,modifier=Modifier.weight(1f))
                     IconButton(onClick=onClose){Icon(Icons.Outlined.Close,tr("Cerrar"))}
                 }
