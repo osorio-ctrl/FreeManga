@@ -199,7 +199,7 @@ internal object DiscoveryRanking{
         val combined=a+b
         val output=combined.filterKeys{!it.startsWith(RECENT)&&!it.startsWith(POPULAR)}.toMutableMap()
         for(prefix in listOf(RECENT,POPULAR)){
-            val latest=combined.keys.filter{it.startsWith(prefix)&&fresh(it,day)}.maxOrNull()?:continue
+            val latest=combined.keys.filter{it.startsWith(prefix)&&date(it)?.let{d->!d.isAfter(day)}==true}.maxOrNull()?:continue
             val n=listOfNotNull(a[latest],b[latest]).filter{it>0}.minOrNull()?:continue
             output[latest]=n
         }
@@ -235,6 +235,18 @@ internal object DiscoveryRanking{
             .thenByDescending{CatalogPolicy.canonical(it.url) in preferred}
             .thenByDescending{score(it)})
         return (order(popular)+order(recent)).take(limit)
+    }
+    fun historicalPopularity(w:Work):Int?=w.ranks.filterKeys{it.startsWith(POPULAR)&&date(it)!=null}.values.filter{it>0}.minOrNull()
+    // Do not invent popularity. Prefer the latest saved genuine ranks and otherwise
+    // show clearly labelled catalog recommendations until sources publish rankings.
+    fun featuredFallback(rows:List<Work>,language:String,previous:List<Work>,limit:Int):List<Work>{
+        val pool=combine(rows).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
+        val seen=previous.map{CatalogPolicy.canonical(it.url)}.toHashSet()
+        val historical=pool.filter{historicalPopularity(it)!=null}
+        val candidates=historical.ifEmpty{pool.filter{it.cover!=null}.ifEmpty{pool}}
+        return candidates.sortedWith(compareBy<Work>{CatalogPolicy.canonical(it.url) in seen}
+            .thenByDescending{it.ranks.keys.filter{key->key.startsWith(POPULAR)}.maxOrNull().orEmpty()}
+            .thenBy{historicalPopularity(it)?:Int.MAX_VALUE}).take(limit)
     }
     fun ordered(rows:List<Work>):List<Work>{
         val day=today()

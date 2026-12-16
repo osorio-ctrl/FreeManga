@@ -121,6 +121,10 @@ internal object GenreTags {
         val id=key(raw)
         return listOf(raw,id)+families[id].orEmpty()
     }
+    // Sources often combine both classifications in one published tag array.
+    // Treat broad genres as genres and specific themes/formats as tags.
+    private val broad=setOf("action","adventure","fantasy","romance","comedy","drama","mystery","horror","sci-fi","slice of life","supernatural","sports","historical","psychological","school","martial arts","thriller","boys love","girls love","ecchi","adult","gore","shounen","shoujo","seinen","josei")
+    fun isBroad(id:String)=id in broad
     fun groups(works:List<Work>):Map<String,List<Work>> = works.flatMap{w->
         keys(w.genres).map{it to w}
     }.groupBy({it.first},{it.second}).toSortedMap().mapValues{(_,v)->CatalogPolicy.unique(v)}

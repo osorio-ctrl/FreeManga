@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -136,10 +138,22 @@ internal class SearchHistory(context:Context){
     val language=LocalAppLanguage.current
     LaunchedEffect(active){if(!active){task?.cancel();onBusy(false)}}
     DisposableEffect(Unit){onDispose{task?.cancel();pendingFile?.delete()}}
-    val matches by produceState(emptyList<Work>(),index,query,visualMatches){
+    val sections by produceState(emptyMap<String,List<Work>>(),index,query,visualMatches,language){
         value=withContext(Dispatchers.Default){
-            val text=if(query.isBlank())emptyList()else index.findDiscovery(query)
-            CatalogPolicy.unique(text+visualMatches.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}).take(240)
+            val groups=index.searchSections(query).toMutableMap()
+            val visual=visualMatches.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
+            if(visual.isNotEmpty())groups["Coincidencias visuales aproximadas"]=CatalogPolicy.unique(visual)
+            groups
+        }
+    }
+    val vertical=rememberLazyListState()
+    val latestMore by rememberUpdatedState(onMore)
+    val canMore by rememberUpdatedState(hasMore&&!remoteLoading&&query.isNotBlank())
+    LaunchedEffect(query){vertical.scrollToItem(0)}
+    LaunchedEffect(vertical,query){
+        snapshotFlow{vertical.firstVisibleItemIndex to vertical.firstVisibleItemScrollOffset}.collect{(i,offset)->
+            val info=vertical.layoutInfo
+            if((i>0||offset>0)&&canMore&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-2}==true)latestMore()
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.76f*progress))){
@@ -176,7 +190,7 @@ internal class SearchHistory(context:Context){
                 Text(tr("Analizando archivo temporal…"),Modifier.padding(start=12.dp),color=ink)
             }
             message?.let{Text(it,Modifier.padding(12.dp),color=ink)}
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)){
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=vertical,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)){
                 if(query.isBlank()&&visualMatches.isEmpty()){
                     items(history.entries,key={it.query}){entry->
                         Row(Modifier.fillMaxWidth().clickable{onQuery(entry.query)}.padding(vertical=12.dp),
@@ -191,12 +205,24 @@ internal class SearchHistory(context:Context){
                         }
                     }
                 }else{
-                    item{Text(tr("Resultados")+" · "+matches.size,color=ink)}
-                    if(visualMatches.isNotEmpty())item{Text(tr("Coincidencias visuales aproximadas"),color=ink)}
-                    items(matches.chunked(3),key={CatalogStore.workKey(it.first())}){row->
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                            row.forEach{w->WorkCover(w,Modifier.weight(1f).aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})}
-                            repeat(3-row.size){Spacer(Modifier.weight(1f))}
+                    item{Text(tr("Resultados")+" · "+sections.values.flatten().distinctBy(CatalogStore::workKey).size,color=ink)}
+                    sections.forEach{(name,works)->
+                        item("heading:"+name){Text(tr(name)+" · "+works.size,color=ink,style=MaterialTheme.typography.titleMedium)}
+                        val lanes=if(works.size>3)2 else 1
+                        for(lane in 0 until lanes){
+                            item("lane:"+name+":"+lane){
+                                val row=works.filterIndexed{i,_->i%lanes==lane}
+                                val state=rememberLazyListState()
+                                LaunchedEffect(state,query){
+                                    snapshotFlow{state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset}.collect{(i,offset)->
+                                        val info=state.layoutInfo
+                                        if((i>0||offset>0)&&canMore&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-3}==true)latestMore()
+                                    }
+                                }
+                                LazyRow(state=state,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                                    items(row,key=CatalogStore::workKey){w->WorkCover(w,Modifier.width(112.dp).height(160.dp),isSaved(w),{onOpen(w)},{onSave(w)})}
+                                }
+                            }
                         }
                     }
                     if(remoteLoading)item{CircularProgressIndicator(Modifier.size(20.dp),color=ink,strokeWidth=2.dp)}

@@ -226,11 +226,7 @@ private fun DrawScope.drawTree(tree:TreeGeometry,species:TreeSpecies,growth:Floa
             val growth by animateFloatAsState(garden.fraction,tween(900),label="procedural tree growth")
             TreeVector(garden.species,garden.grown,growth,Modifier.fillMaxSize().padding(top=54.dp+WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),bottom=35.dp),animated)
         }
-        Column(Modifier.align(Alignment.TopStart).padding(start=16.dp,top=61.dp+WindowInsets.statusBars.asPaddingValues().calculateTopPadding())){
-            Text(tr("Tu jardín de lectura"),color=theme.ink,style=MaterialTheme.typography.labelLarge)
-            Text(tr(gardenSpecies[garden.species].name)+" · "+(garden.fraction*100).toInt()+"%",color=theme.ink,
-                style=MaterialTheme.typography.labelSmall)
-        }
+
     }
 }
 @Composable internal fun GardenBadges(garden:GardenProgress){

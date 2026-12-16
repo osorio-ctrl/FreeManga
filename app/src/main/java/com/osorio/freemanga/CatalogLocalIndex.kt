@@ -22,6 +22,24 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     }
     private val titleKeys=works.map{w->(listOf(w.title)+w.aliases).map{CatalogPolicy.titleKey(it).take(240)}}
+    fun searchSections(query:String):Map<String,List<Work>>{
+        val q=CatalogPolicy.titleKey(query)
+        if(q.isBlank())return emptyMap()
+        fun match(value:String):Boolean{
+            val k=CatalogPolicy.titleKey(value)
+            return k==q||(q.length>=3&&k.contains(q))
+        }
+        fun genre(w:Work,broad:Boolean)=w.genres.any{tag->
+            GenreTags.isBroad(GenreTags.key(tag))==broad&&GenreTags.searchAliases(tag).any(::match)
+        }
+        return linkedMapOf(
+            "Títulos" to findTitles(query),
+            "Géneros" to works.filter{genre(it,true)},
+            "Artistas" to works.filter{it.artists.any(::match)},
+            "Etiquetas" to works.filter{genre(it,false)},
+            "Tipos de obra" to works.filter{match(it.category)}
+        ).filterValues{it.isNotEmpty()}
+    }
     fun findTitles(query:String):List<Work>{
         if(query.isBlank())return works
         val q=CatalogPolicy.titleKey(query)

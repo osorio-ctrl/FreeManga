@@ -299,7 +299,10 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(catalogRevision){previousRankings=popularWorks}
     LaunchedEffect(feedSeed,feedBatch.works,searchArchive,liveRankings,language,previousRankings,enabledContent){
         popularWorks=withContext(Dispatchers.Default){
-            DiscoveryRanking.featuredForLanguage((feedSeed+feedBatch.works).filter{ContentVisibility.allows(it,enabledContent)},(searchArchive+liveRankings).filter{ContentVisibility.allows(it,enabledContent)},language,previousRankings,limit=80)
+            val pool=DiscoveryRanking.combine(feedSeed+feedBatch.works+searchArchive+liveRankings)
+                .filter{ContentVisibility.allows(it,enabledContent)}
+            DiscoveryRanking.featuredForLanguage(pool,emptyList(),language,previousRankings,limit=80)
+                .ifEmpty{DiscoveryRanking.featuredFallback(pool,language,previousRankings,80)}
         }
     }
     fun moreFeed(){
@@ -929,7 +932,16 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val matches by produceState(emptyList<Work>(),index,requested){
         value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findDiscovery(requested)}
     }
-    val shelves=if(!search&&personalized.shelves.isNotEmpty())personalized.shelves else index.shelves
+    var genreFilter by rememberSaveable{mutableStateOf("")}
+    var tagFilter by rememberSaveable{mutableStateOf("")}
+    val baseShelves=if(!search&&personalized.shelves.isNotEmpty())personalized.shelves else index.shelves
+    val shelves=remember(baseShelves,mixed,genreFilter,tagFilter){
+        if(mixed||(genreFilter.isBlank()&&tagFilter.isBlank()))baseShelves else baseShelves.mapValues{(_,rows)->
+            rows.filter{w->val keys=GenreTags.keys(w.genres)
+                (genreFilter.isBlank()||genreFilter in keys)&&(tagFilter.isBlank()||tagFilter in keys)}
+        }.filterValues{it.isNotEmpty()}
+    }
+    val filterKeys=remember(index){index.shelves.keys.filterNot{it.startsWith("@")}.sorted()}
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
     val resultsLabel=tr("Resultados")
@@ -959,9 +971,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     // recyclable LazyColumn item. Scrolling away must not reset the hero's height.
     val ranked=remember(index,popularWorks,language,mixed){
         if(!mixed)emptyList() else {
-            val available=popularWorks.ifEmpty{DiscoveryRanking.featuredForLanguage(works,emptyList(),language)}
+            val available=popularWorks.ifEmpty{DiscoveryRanking.featuredForLanguage(works,emptyList(),language)
+                .ifEmpty{DiscoveryRanking.featuredFallback(works,language,emptyList(),20)}}
                 .mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
-            WorkIdentity(available,language).works.filter{DiscoveryRanking.score(it)>0}.take(20)
+            WorkIdentity(available,language).works.take(20)
         }
     }
     val popularPager=rememberPagerState(initialPage=0){ranked.size}
@@ -1024,6 +1037,19 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         LazyColumn(Modifier.fillMaxSize().then(if(mixed)Modifier.nestedScroll(gardenScroll) else Modifier),
             state=shelfScroll,contentPadding=PaddingValues(top=if(mixed)0.dp else 52.dp+WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),bottom=84.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
+            if(!mixed&&!search)item("genre-tag-filters"){
+                Column(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    listOf(true,false).forEach{broad->
+                        val selectedKey=if(broad)genreFilter else tagFilter
+                        LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                            item{FilterChip(selectedKey.isBlank(),{if(broad)genreFilter="" else tagFilter=""},label={Text(tr(if(broad)"Géneros" else "Etiquetas"))})}
+                            items(filterKeys.filter{GenreTags.isBroad(it)==broad},key={it}){key->
+                                FilterChip(selectedKey==key,{if(broad)genreFilter=if(selectedKey==key)"" else key else tagFilter=if(selectedKey==key)"" else key},label={Text(GenreTags.label(key,language))})
+                            }
+                        }
+                    }
+                }
+            }
             if(search)item("search"){
                 AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
                     OutlinedTextField(query,onQuery,modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,
@@ -1052,6 +1078,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     }
                 }
                 // Alternate complete genre shelves with illustrated news cards.
+                if(!mixed&&shelves.isEmpty())item("filter-empty"){
+                    Text(tr("Sin obras disponibles en esta sección"),Modifier.padding(horizontal=16.dp))
+                    if(hasMore)MoreCatalogButton(refreshing,onMore)
+                }
                 val rows=shelves.entries.toList()
                 val headlines=if(mixed)articles.take(12) else emptyList()
                 val count=maxOf(rows.size,headlines.size)
@@ -1106,6 +1136,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     }
                     val title=when{
                         ranked.isEmpty()||ranked.all{DiscoveryRanking.popularity(it)!=null}->"Populares por fuente"
+                        ranked.all{DiscoveryRanking.score(it)==0.0}->if(ranked.any{DiscoveryRanking.historicalPopularity(it)!=null})"Populares anteriores" else "Obras destacadas"
                         ranked.none{DiscoveryRanking.popularity(it)!=null}->"Publicaciones recientes"
                         else->"Populares y recientes"
                     }

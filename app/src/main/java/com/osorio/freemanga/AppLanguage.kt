@@ -11,6 +11,13 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Títulos" to ("Títulos" to "Titles"),
+    "Géneros" to ("Gêneros" to "Genres"),
+    "Etiquetas" to ("Tags" to "Tags"),
+    "Artistas" to ("Artistas" to "Artists"),
+    "Tipos de obra" to ("Tipos de obra" to "Work types"),
+    "Obras destacadas" to ("Obras em destaque" to "Featured works"),
+    "Populares anteriores" to ("Populares anteriores" to "Previously popular"),
     "Búsqueda incompleta. Toca la bandera para reintentar." to ("Busca incompleta. Toque na bandeira para tentar novamente." to "Search incomplete. Tap the flag to retry."),
     "No se encontraron capítulos en las fuentes consultadas" to ("Nenhum capítulo encontrado nas fontes consultadas" to "No chapters found in the searched sources"),
     "Diagnóstico del lector" to ("Diagnóstico do leitor" to "Reader diagnostics"),
