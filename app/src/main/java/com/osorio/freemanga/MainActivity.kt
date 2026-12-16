@@ -149,6 +149,8 @@ class MainActivity : ComponentActivity() {
     var navigationJob by remember{mutableStateOf<Job?>(null)}
     var navigationDestination by remember{mutableStateOf<Int?>(null)}
     val menuTransition = remember { Animatable(0f) }
+    val pagerMoving by remember { derivedStateOf { pager.isScrollInProgress } }
+    val navigating = pagerMoving || navigationDestination != null
     fun navigate(page:Int, vertical: Boolean = false){
         val target=page.coerceIn(0,NavigationPages.count-1)
         if (target == navigationDestination || (target == pager.settledPage && navigationDestination == null && !pager.isScrollInProgress)) return
@@ -864,9 +866,11 @@ class MainActivity : ComponentActivity() {
     ) {
         Box(Modifier.fillMaxSize().background(Cream)) {
             val searchOpen = search && showSearchBar
+            val liveGlass = !navigating && selectedWork == null && localPages.isEmpty()
             HorizontalPager(state = pager,
-                modifier = backdrop.source(Modifier.fillMaxSize(), frozen = searchOpen).graphicsLayer {
+                modifier = backdrop.source(Modifier.fillMaxSize(), frozen = searchOpen, capture = liveGlass).graphicsLayer {
                     val movement = menuTransition.value
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
                     translationY = size.height * movement
                     alpha = 1f - kotlin.math.abs(movement) / .24f
                 }, beyondViewportPageCount = 0, userScrollEnabled = !searchOpen,
@@ -890,7 +894,7 @@ class MainActivity : ComponentActivity() {
                             official = officialByKey, enabledContent = enabledContent, pagesRead = readingStats.uniquePages,
                             harvested = mango.harvested, showHarvest = mango.harvested > shownHarvest,
                             onHarvestShown = { shownHarvest = mango.harvested },
-                            activePage=pager.settledPage==page && selectedWork == null && !searchOpen,
+                            activePage = pager.settledPage == page && liveGlass && !searchOpen,
                             genre = mangaGenre, kind = mangaKind, onGenre = { mangaGenre = it },
                             onKind = { mangaKind = it }, onBrowseGenre = ::browseGenre)
                         2->NewsScreen(filteredNews, newsLoading, animeNews, mangaNews,
@@ -950,7 +954,7 @@ class MainActivity : ComponentActivity() {
             if (!searchOpen) {
                 val first = NavigationPages.starts[tab]
                 PageTabs(backdrop, NavigationPages.labels[tab], pageIcons[tab], pager.currentPage - first,
-                    onSelect = { navigate(first + it) }, modifier = Modifier.align(Alignment.TopCenter))
+                    onSelect = { navigate(first + it) }, modifier = Modifier.align(Alignment.TopCenter), live = liveGlass)
                 MenuBubble(backdrop, names, tabs, tab, onSelect = { group ->
                     if (group != tab) { clearSearch(); search = false }
                     navigate(NavigationPages.starts[group], vertical = true)
@@ -961,9 +965,9 @@ class MainActivity : ComponentActivity() {
                         search = false
                         navigate(destination, vertical = true)
                     }
-                }, modifier = Modifier.align(Alignment.CenterEnd))
+                }, modifier = Modifier.align(Alignment.CenterEnd), live = liveGlass)
                 if (showSearchBar) SearchLauncher(backdrop, if (groupSearch) "Buscar grupo" else "Buscar por título o género",
-                    { search = true }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+                    { search = true }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), live = liveGlass)
             }
             AnimatedVisibility(searchOpen, Modifier.fillMaxSize(),
                 enter = fadeIn(tween(245)) + slideInVertically(tween(255, easing = FastOutSlowInEasing)) { it / 8 },
