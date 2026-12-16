@@ -97,7 +97,7 @@ internal fun mergeZonaMetadata(work: Work, rows: Map<String, Work>): Work =
 internal fun zonaWorksWithMetadata(works: List<Work>, inspect: Boolean = true): List<Work> {
     val catalog = LocalZonaCatalog.current ?: return works
     val metadata by catalog.metadata.collectAsState()
-    val requested = remember(works) { works.filter { it.source == "ZonaTMO" }.take(28) }
+    val requested = remember(works) { works.filter { it.source == "ZonaTMO" }.takeLast(28) }
     LaunchedEffect(catalog, requested, inspect) { if (inspect) catalog.enrich(requested) }
     return remember(works, metadata) { works.map { mergeZonaMetadata(it, metadata) } }
 }

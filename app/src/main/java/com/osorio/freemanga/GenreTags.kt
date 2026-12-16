@@ -36,7 +36,7 @@ internal object GenreTags {
         "harem" to listOf("Harén","Harém","Harem","harem"),
         "reverse harem" to listOf("Harén inverso","Harém reverso","Reverse harem","harem inverso","harem reverso"),
         "ecchi" to listOf("Ecchi","Ecchi","Ecchi","etchi"),
-        "adult" to listOf("Adulto","Adulto","Adult","adultos","adult only","18+","19+","mayores de 18","erótica","erotica","smut","maduro","hentai","pornográfico","pornographic","nsfw","manhwa +19"),
+        "adult" to listOf("Adulto","Adulto","Adult","adultos","adult only","18+","19+","mayores de 18","erótica","erotica","smut","maduro","hentai","pornográfico","pornographic","nsfw"),
         "gore" to listOf("Gore","Gore","Gore","sangriento"),
         "survival" to listOf("Supervivencia","Sobrevivência","Survival","sobrevivencia"),
         "military" to listOf("Militar","Militar","Military","militares"),
@@ -109,11 +109,13 @@ internal object GenreTags {
         }
     }
     private val excluded=setOf("manga","manhwa","manhua","webtoon","novel","novela","light novel","sin categoria","sem categoria","uncategorized","unknown")
+    private val adultAge = Regex("""(?:^|\s)(?:\+1[89]|1[89]\+)(?:$|\s)""")
     fun key(raw:String):String{
+        if (adultAge.containsMatchIn(CatalogPolicy.searchKey(raw))) return "adult"
         val normalized=clean(raw)
         return aliases[normalized]?:normalized
     }
-    fun recognized(text: String) = clean(text) in aliases
+    fun recognized(text: String) = clean(text) in aliases || adultAge.containsMatchIn(CatalogPolicy.searchKey(text))
     fun isGenre(id:String)=id.isNotBlank()&&id !in excluded
     fun keys(tags:List<String>)=tags.map(::key).filter(::isGenre).distinct()
     fun label(id:String,language:String):String=families[id]?.get(when(language){"pt"->1;"en"->2;else->0})

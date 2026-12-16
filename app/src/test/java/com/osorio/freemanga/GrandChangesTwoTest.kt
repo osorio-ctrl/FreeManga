@@ -21,7 +21,7 @@ class GrandChangesTwoTest {
 
     @Test fun hiddenGenreWaitsForTagsMissingFromTheZonaTmoThumbnail() {
         val card = Work("Neighbors", "https://zonatmo.org/library/manhwa/1/neighbors", "ZonaTMO",
-            ranks = TmoExtractor.audienceFlags("0"))
+            ranks = TmoExtractor.audienceFlags("0"), category = "manhwa")
         val hideBl = ContentPreferences.defaults - "boys love"
         assertTrue(ContentPreferences.allows(card, ContentPreferences.defaults))
         assertFalse(ContentPreferences.allows(card, hideBl))
@@ -33,6 +33,8 @@ class GrandChangesTwoTest {
         assertTrue(ContentPreferences.allowsCommunity("Editorial", listOf(classified,
             classified.copy(title = "Other", genres = listOf("Aventura"))), hideBl))
         assertFalse(ContentPreferences.allows(classified.copy(genres = listOf("Smut")), ContentPreferences.defaults))
+        assertFalse(ContentPreferences.allows(card.copy(genres = listOf("Manhwa +19")), ContentPreferences.defaults))
+        assertEquals("manhwa", GenreTags.key("Manhwa"))
     }
 
     @Test fun readsGenreDirectoryLabelsAndKeepsOfficialAddresses() {
