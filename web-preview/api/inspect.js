@@ -126,6 +126,18 @@ module.exports=async(req,res)=>{
   const series=await publicGet(u,domain,"text/html");const idx=parseSeries(series.body,parsed(series.finalUrl)||u,name);
   report.seriesTransport={http:series.http,redirects:series.redirects};
   report.index={status:idx.chapters.length?"OK":"EMPTY",title:idx.title,found:idx.chapters.length,expected:idx.expected,complete:idx.expected!==null&&idx.expected===idx.chapters.length,chapterNumbers:idx.chapters.slice(0,100).map(c=>c.number)};
+  if(name==="Manga Oni"){
+   const $=load(series.body);
+   report.oniLayout=$("[data-chapter-number],[data-chapter],[data-num],[data-chapterno]").slice(0,12).map((i,e)=>{
+    const n=$(e);const parents=n.parents().slice(0,3).map((j,p)=>({tag:p.tagName,classes:$(p).attr("class")||""})).get();
+    const anchors=n.is("a")?n.add(n.find("a")):n.find("a");
+    return {tag:e.tagName,classes:n.attr("class")||"",attributeNames:Object.keys(e.attribs||{}),parents,
+      anchors:anchors.map((j,a)=>{const raw=$(a).attr("href")||"";const u=parsed(raw,series.finalUrl);return {attributeNames:Object.keys(a.attribs||{}),hrefType:!raw?"missing":raw.startsWith("#")?"fragment":raw.startsWith("javascript:")?"javascript":u?(same(u,domain)?"same-host":"external"):"invalid",path:u&&same(u,domain)?u.pathname.replace(/\d+/g,":id").slice(0,120):null}}).get(),
+      controls:n.find("button").map((j,a)=>({attributeNames:Object.keys(a.attribs||{})})).get()};
+   }).get();
+   report.scriptSignals={publicJsonScripts:$("script[type='application/json'],script[type='application/ld+json']").length,tsReader:$("script:not([src])").toArray().some(e=>/\bts_reader\.run\s*\(/.test($(e).text()))};
+   return res.json(report);
+  }
   if(!idx.chapters.length){
    const $=load(series.body);const all=$("a[href]").toArray();
    const signals={anchors:all.length,chapterLabels:0,chapterContainers:$(profiles[name].rows).length,iframes:$("iframe[src]").length,scripts:$("script[src]").length,numberedRows:$("[data-chapter-number],[data-chapter],[data-num]").length};
