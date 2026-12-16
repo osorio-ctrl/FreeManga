@@ -14,7 +14,8 @@ internal data class ReadingStats(
     val genres: List<Pair<String, Int>> = emptyList(),
     val pages: Int = 0,
     val completed: Int = 0,
-    val activity: List<ReadingAffinity> = emptyList()
+    val activity: List<ReadingAffinity> = emptyList(),
+    val gardenUnits:Double = 0.0
 )
 
 internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicationContext, "reading.db", null, 1) {
@@ -84,6 +85,12 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
                 }
             }
         }
-        return ReadingStats(works(), days, genres.values.sortedByDescending { it.second }, days.sumOf { it.pages }, completed,activity)
+        // Distinct pages per chapter across days: rereading cannot farm garden growth.
+        val garden=db.rawQuery("SELECT COUNT(DISTINCT page),MAX(total) FROM pages GROUP BY chapter",null).use{rows->
+            var units=0.0
+            while(rows.moveToNext())units+=(rows.getInt(0).toDouble()/rows.getInt(1).coerceAtLeast(1)).coerceIn(0.0,1.0)
+            units
+        }
+        return ReadingStats(works(), days, genres.values.sortedByDescending { it.second }, days.sumOf { it.pages }, completed,activity,garden)
     }
 }

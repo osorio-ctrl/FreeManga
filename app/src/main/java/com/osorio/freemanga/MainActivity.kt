@@ -282,8 +282,10 @@ class MainActivity : ComponentActivity() {
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
     var readingStats by remember { mutableStateOf(ReadingStats()) }
+    var gardenReady by remember{mutableStateOf(false)}
     var readingRevision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() } }
+    LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() };gardenReady=true }
+    val garden=remember(readingStats.gardenUnits){GardenProgress.from(readingStats.gardenUnits)}
     // Rebuild once when the catalog or actual reading history changes, off the UI thread.
     val personalization by produceState(PersonalizedCatalog(homeIndex.shelves),homeIndex,archiveIndex,readingStats.activity,selectedWork==null){
         if(selectedWork==null)value=withContext(Dispatchers.Default){
@@ -505,7 +507,7 @@ class MainActivity : ComponentActivity() {
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        personalized=personalization,mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
+                        personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
                         onChapter={work,chapter->selectBook(work,chapter)})
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
@@ -533,6 +535,7 @@ class MainActivity : ComponentActivity() {
                         }
                         ReadingCalendar(readingStats)
                         ReadingBadges(readingStats)
+                        GardenBadges(garden)
                         ThemePreviews(theme,gradient,onGradient,onTheme)
                     
                             }
@@ -558,6 +561,7 @@ class MainActivity : ComponentActivity() {
             isSaved=::isSaved,onSave=::toggleWork)
     }
     }
+    GardenCelebration(garden,enabled=gardenReady&&pager.settledPage==0&&selectedWork==null&&localPages.isEmpty()&&!search)
     selectedArticle?.let{article->ArticleDialog(article){selectedArticle=null}}
     if (localPages.isNotEmpty()) LocalComicReader(localPages,
         onPageRead = { page, total ->
@@ -720,6 +724,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
     personalized:PersonalizedCatalog=PersonalizedCatalog(emptyMap()),
+    garden:GardenProgress=GardenProgress.from(0.0),
     mixed:Boolean=false,popularWorks:List<Work> = emptyList(),activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
     onChapter:(Work,ChapterLink)->Unit = {_,_->}
 ) {
@@ -803,7 +808,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
                     style=MaterialTheme.typography.labelSmall)}
             }else{
-                if(mixed&&priority==0)item("featured"){FeedFeatured(index,popularWorks,language,isSaved,onOpen,onSave)}
+                if(mixed)item("featured"){FeedFeatured(index,popularWorks,language,garden,isSaved,onOpen,onSave)}
                 if(mixed&&chapters.isNotEmpty()&&priority==0)item("recent-chapters"){
                     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
@@ -815,7 +820,6 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 val headlines=if(mixed)articles.take(12) else emptyList()
                 val count=maxOf(rows.size,priority+headlines.size,if(mixed&&priority>0)priority+1 else 0)
                 for(i in 0 until count){
-                    if(mixed&&priority>0&&i==priority)item("featured"){FeedFeatured(index,popularWorks,language,isSaved,onOpen,onSave)}
                     if(mixed&&priority>0&&i==priority&&chapters.isNotEmpty())item("recent-chapters"){
                         Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                             Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
@@ -860,7 +864,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
 }
 
-@Composable private fun FeedFeatured(index:CatalogLocalIndex,popularWorks:List<Work>,language:String,
+@Composable private fun FeedFeatured(index:CatalogLocalIndex,popularWorks:List<Work>,language:String,garden:GardenProgress,
     isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit){
     val works=index.works
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
@@ -870,11 +874,15 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                             .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
                     }
                 }
-                Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
+                Column{
+                    Box(Modifier.fillMaxWidth().height(if(ranked.isNotEmpty())385.dp else 245.dp)){
+                        GardenHero(garden,Modifier.fillMaxWidth().height(258.dp).align(Alignment.TopCenter))
+                        if(ranked.isNotEmpty())Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()){
+                            PopularCoverFlow(ranked,isSaved,onOpen,onSave)
+                        }
+                    }
                     Text(tr("Populares por fuente"),style=MaterialTheme.typography.titleMedium,color=Green)
-                    if(ranked.isNotEmpty())PopularCoverFlow(ranked,isSaved,onOpen,onSave)
-                    else Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
+                    if(ranked.isEmpty())Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
                 }
 
 }

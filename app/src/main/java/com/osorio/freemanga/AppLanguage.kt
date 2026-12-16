@@ -11,6 +11,20 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Tu jardín de lectura" to ("Seu jardim de leitura" to "Your reading garden"),
+    "Árbol adulto" to ("Árvore adulta" to "Mature tree"),
+    "Insignia desbloqueada" to ("Emblema desbloqueado" to "Badge unlocked"),
+    "Árboles cultivados" to ("Árvores cultivadas" to "Trees grown"),
+    "Roble" to ("Carvalho" to "Oak"),
+    "Cerezo" to ("Cerejeira" to "Cherry blossom"),
+    "Pino" to ("Pinheiro" to "Pine"),
+    "Sauce" to ("Salgueiro" to "Willow"),
+    "Arce" to ("Bordo" to "Maple"),
+    "Abedul" to ("Bétula" to "Birch"),
+    "Jacarandá" to ("Jacarandá" to "Jacaranda"),
+    "Olivar" to ("Oliveira" to "Olive"),
+    "Acacia" to ("Acácia" to "Acacia"),
+    "Secuoya" to ("Sequoia" to "Redwood"),
     "Siguiente capítulo" to ("Próximo capítulo" to "Next chapter"),
     "Buscar por voz" to ("Pesquisar por voz" to "Voice search"),
     "Buscar con cámara" to ("Pesquisar com câmera" to "Search with camera"),
