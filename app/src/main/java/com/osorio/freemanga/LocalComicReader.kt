@@ -35,7 +35,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -50,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.foundation.systemGestureExclusion
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -64,7 +62,6 @@ import coil.size.Dimension
 import coil.size.Size
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 
 internal data class ReaderEdition(val work: Work, val label: String)
 
@@ -84,6 +81,7 @@ internal fun LocalComicReader(
     var menuOpen by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(if(menuOpen)1f else 0f,
         animationSpec=tween(280,easing=FastOutSlowInEasing),label="reader-menu")
+    val menuActionLabel=tr("Abrir menú de lectura")
     val openMenu = { menuOpen=true }
     val closeMenu = { menuOpen=false }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -128,7 +126,7 @@ internal fun LocalComicReader(
         Box(Modifier.fillMaxSize().background(Color(0xFF171511))
             .readerMenuGesture(menuOpen,mode,openMenu,closeMenu)
             .semantics {
-                customActions=listOf(CustomAccessibilityAction(tr("Abrir menú de lectura")){openMenu();true})
+                customActions=listOf(CustomAccessibilityAction(menuActionLabel){openMenu();true})
             }) {
             // Blur only the manga layer. Controls remain sharp, with no drawer surface.
             Box(Modifier.fillMaxSize()
@@ -339,7 +337,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
             Text(title.ifBlank { tr("Lectura local") }, Modifier.weight(1f),color=ink,style=MaterialTheme.typography.titleLarge)
             IconButton(onClick=onDismiss){Icon(Icons.Outlined.Close,tr("Cerrar"),tint=ink)}
         }
-        val sourceWork=editions.firstOrNull{it.work.source==chapter?.source}?.work?:work
+        val sourceWork=work?.takeIf{chapter==null||it.source==chapter.source}?:editions.firstOrNull{it.work.source==chapter?.source}?.work?:work
         val sourceName=sourceWork?.source?:chapter?.source
         if(sourceWork!=null&&Sources.match(sourceWork.url)?.name==sourceWork.source){
             Text(sourceName.orEmpty()+" ↗",Modifier.clickable{onSource(sourceWork.url)}.padding(vertical=5.dp),
