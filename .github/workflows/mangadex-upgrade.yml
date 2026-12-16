@@ -77,7 +77,7 @@ jobs:
           adb("shell","input","text","Vecinos%sintimos")
           time.sleep(11)
           assert not any(n.get("content-desc","").lower() in ["vecinos intimos","vecinos íntimos"] for n in tree())
-          print("The known Boys Love / Yaoi cover remains hidden in search")
+          print("The known Boys Love / Yaoi cover remains hidden in search", flush=True)
           tap("Cerrar búsqueda")
           tap("Cuenta")
           tap(toggle,desc=True)
@@ -95,14 +95,14 @@ jobs:
           target: default
           cores: 4
           ram-size: 3072M
-          emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
           emulator-boot-timeout: 210
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 90 bash -c 'until curl -fsSL --max-time 55 https://github.com/osorio-ctrl/FreeManga/releases/download/android-161/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 550 bash -c 'until curl -fsSL --max-time 55 https://github.com/osorio-ctrl/FreeManga/releases/download/android-162/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=161'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=162'
             adb shell am force-stop com.osorio.freemanga
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
