@@ -58,11 +58,12 @@ jobs:
               return ET.fromstring(adb("exec-out","cat","/sdcard/freemanga.xml"))
           def bounds(n):
               return list(map(int,re.findall(r"\d+",n.get("bounds"))))
-          def pick(*words, limit=7, prefix=False):
+          def pick(*words, limit=7, prefix=False, cover=False):
               for _ in range(limit):
                   try:
                       nodes=list(ui().iter("node"))
                       for node in nodes:
+                          if cover and (node.get("clickable") != "true" or not node.get("content-desc")): continue
                           value=(node.get("text") or node.get("content-desc") or "").strip()
                           if any(value.startswith(word) if prefix else value==word for word in words):
                               return node
@@ -83,9 +84,10 @@ jobs:
           tap("Buscar por título o género","Search by title or genre")
           pick("Cerrar búsqueda","Close search")
           adb("shell","input","text","Mayori%sno%sGakkou")
-          tap("Mayori no Gakkou",limit=14)
+          tap("Mayori no Gakkou",limit=14,cover=True)
           pick("Página 1",limit=16)
           time.sleep(5)
+          assert not any((n.get("text") or "") in ("Reintentar página 1","Página no disponible") for n in ui().iter("node"))
           print("Opened published Mayori no Gakkou pages in the integrated reader")
           adb("shell","input","keyevent","4")
           tap("Cerrar búsqueda","Close search")
@@ -101,6 +103,10 @@ jobs:
           if any((n.get("text") or "")=="Mayori no Gakkou" for n in ui().iter("node")):
               raise AssertionError("History entry still visible after swipe")
           print("Search opened, saved a title, and removed it with a swipe")
+          adb("shell","input","text","Sutegoro%sKoukou%sFuuki%sIin")
+          tap("Sutegoro Koukou Fuuki Iin","Bare-Knuckle High Disciplinary Committee",limit=14,cover=True)
+          pick("Página 1",limit=16)
+          print("Opened Sutegoro Koukou Fuuki Iin in the integrated reader")
           PY
       - name: Verify reader and search gestures
         uses: reactivecircus/android-emulator-runner@v2
@@ -115,7 +121,7 @@ jobs:
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 550 bash -c 'until curl -fsSL --max-time 70 https://github.com/osorio-ctrl/FreeManga/releases/download/android-160/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 90 bash -c 'until curl -fsSL --max-time 40 https://github.com/osorio-ctrl/FreeManga/releases/download/android-160/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
             adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=160'
             adb shell am force-stop com.osorio.freemanga
