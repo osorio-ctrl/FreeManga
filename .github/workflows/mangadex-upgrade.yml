@@ -1,4 +1,4 @@
-name: Check FreeManga navigation and search on Android 17
+name: Check FreeManga chapters and catalog on Android 17
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -9,64 +9,62 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - name: Prepare Android upgrade check
+      - name: Prepare signed upgrade test
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 100 https://github.com/osorio-ctrl/FreeManga/releases/download/android-151/FreeManga.apk -o /tmp/previous.apk
-          cat >/tmp/freemanga-ui.py <<'PY'
+          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-153/FreeManga.apk -o /tmp/previous.apk
+          cat >/tmp/freemanga-grand-ui.py <<'PY'
           import re, subprocess, time, xml.etree.ElementTree as ET
           def adb(*args):
               return subprocess.check_output(["adb", *args], timeout=30)
-          def node(*labels):
-              for _ in range(7):
-                  adb("shell","uiautomator","dump","/sdcard/fm.xml")
+          def xml():
+              adb("shell","uiautomator","dump","/sdcard/fm.xml")
+              return ET.fromstring(adb("exec-out","cat","/sdcard/fm.xml"))
+          def pick(*labels, desc=False):
+              for _ in range(10):
                   try:
-                      data = ET.fromstring(adb("exec-out","cat","/sdcard/fm.xml"))
+                      nodes = xml().iter("node")
+                      hit = next((n for n in nodes if n.get("content-desc") in labels or
+                            (not desc and n.get("text") in labels)), None)
+                      if hit is not None:
+                          return hit
                   except (ET.ParseError, subprocess.SubprocessError):
-                      time.sleep(1)
-                      continue
-                  candidates = [n for n in data.iter("node") if n.get("text") in labels or n.get("content-desc") in labels]
-                  if candidates:
-                      return max(candidates, key=lambda n: center(n)[0])
+                      pass
                   time.sleep(1)
-              raise AssertionError("Missing " + repr(labels))
-          def center(n):
-              a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds")))
-              return (a+c)//2, (b+d)//2
-          def tap(*labels):
-              x,y=center(node(*labels))
-              adb("shell","input","tap",str(x),str(y))
+              raise AssertionError("Missing control " + repr(labels))
+          def bounds(n):
+              return list(map(int,re.findall(r"\d+",n.get("bounds"))))
+          def tap(*labels, desc=False):
+              a,b,c,d=bounds(pick(*labels,desc=desc))
+              adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
               time.sleep(1)
-          def capture(name):
-              with open("/tmp/freemanga-"+name+".png","wb") as f:
-                  f.write(adb("exec-out","screencap","-p"))
-          node("Feed")
-          node("Search by title","Buscar por título","Buscar por título")
-          node("Search by voice","Buscar por voz")
-          capture("navigation")
-          tap("Account","Cuenta","Conta")
-          tap("Groups","Grupos")
-          node("Search groups","Buscar grupo")
-          tap("Search with images","Buscar con imágenes","Buscar com imagens")
-          node("Take a photo","Tomar foto","Tirar foto")
-          node("Choose images","Elegir imágenes","Escolher imagens")
-          capture("group-camera")
-          tap("Close","Cerrar","Fechar")
-          tap("Search groups","Buscar grupo")
-          adb("shell","input","text","Shadow")
-          node("Shadow")
-          adb("shell","input","keyevent","4")
-          x,y=center(node("Account","Cuenta","Conta"))
-          adb("shell","input","swipe",str(x),str(y-78),str(x),str(y+125),"400")
-          node("Favorites","Favoritos")
-          tap("Home","Inicio","Início")
-          tap("Search by title","Buscar por título","Buscar por título")
+          size=re.findall(r"\d+",adb("shell","wm","size").decode().splitlines()[-1])
+          w,h=map(int,size[-2:])
+          def swipe(x1,y,x2):
+              adb("shell","input","swipe",str(int(w*x1)),str(int(h*y)),
+                  str(int(w*x2)),str(int(h*y)),"360")
+              time.sleep(1)
+          pick("Feed")
+          tap("Manga","Mangas","Mangás",desc=True)
+          pick("Series type","Tipo de obra")
+          pick("Genres","Géneros","Gêneros")
+          swipe(.82,.41,.16)
+          pick("Anime")
+          assert not any(n.get("text") in ("Chapters in your library","Capítulos de tu biblioteca") for n in xml().iter("node"))
+          swipe(.16,.41,.82)
+          pick("Series type","Tipo de obra")
+          tap("Search by title","Buscar por título")
           adb("shell","input","text","Omniscient")
-          node("Omniscient")
-          capture("title-search")
-          print("Icon navigation, rail swipe, typing in both search bars, and camera menu passed.")
+          time.sleep(3)
+          adb("shell","input","keyevent","4")
+          tap("Omniscient Reader")
+          swipe(.18,.46,.83)
+          pick("Chapters","Capítulos")
+          tap("Comments","Comentarios","Comentários")
+          pick("Comments","Comentarios","Comentários")
+          print("Horizontal tabs, catalog filters, reader gesture and separate discussion tab passed.")
           PY
-      - name: Check the signed upgrade and new search UI
+      - name: Verify horizontal tabs and the reader menu
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "37.0"
@@ -79,17 +77,12 @@ jobs:
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 410 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-153/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 440 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-154/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=153'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=154'
             adb shell am force-stop com.osorio.freemanga
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            python /tmp/freemanga-ui.py
+            python /tmp/freemanga-grand-ui.py || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
             adb logcat -d -b crash
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: FreeManga-UI-screens
-          path: /tmp/freemanga-*.png
