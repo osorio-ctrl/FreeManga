@@ -1,4 +1,4 @@
-name: Verify a full-length ZonaTMO page on Android
+name: Verify that a 15800-pixel comic strip keeps all its bands
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -20,6 +20,14 @@ jobs:
             sleep 10
           done
           unzip -tqq /tmp/freemanga.apk
+          python - <<'ART'
+          from PIL import Image, ImageDraw
+          strip = Image.new("RGB", (800, 15800), (230, 40, 40))
+          draw = ImageDraw.Draw(strip)
+          draw.rectangle((0, 5267, 799, 10532), fill=(30, 215, 55))
+          draw.rectangle((0, 10533, 799, 15799), fill=(40, 60, 235))
+          strip.save("/tmp/free-manga-long-strip.webp", lossless=True)
+          ART
           cat >/tmp/reader-only.py <<'PY'
           import io
           import re
@@ -76,38 +84,39 @@ jobs:
               time.sleep(.5)
               return x,y
           
+          adb("push", "/tmp/free-manga-long-strip.webp", "/sdcard/Download/free-manga-long-strip.webp")
           launch()
           tap("Account", "Cuenta")
           tap("Settings", "Ajustes")
-          tap("App language", "Idioma de la aplicación")
-          tap("    Español", "Español")
-          tap("Home", "Inicio")
-          tap("Buscar por título o género")
-          time.sleep(1)
-          adb("shell", "input", "text", "Descendente")
-          tap("Descendente", limit=14)
-          locate("Página 1", limit=14)
-          dims = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
-          w,h = map(int,dims[-1])
+          tap("Open local images", "Abrir imágenes locales")
+          try:
+              image = locate("free-manga-long-strip.webp", limit=2)
+          except AssertionError:
+              tap("Show roots", "Open navigation drawer", "Mostrar raíces", limit=4)
+              tap("Downloads", "Descargas", limit=6)
+              image = locate("free-manga-long-strip.webp", limit=8)
+          x,y = center(image)
+          adb("shell", "input", "tap", str(x), str(y))
+          try:
+              locate("Página 1", limit=3)
+          except AssertionError:
+              tap("Open", "OPEN", "Abrir", limit=4)
+              locate("Página 1", limit=8)
+          w,h = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1])
           adb("shell", "input", "swipe", str(int(w*.15)), str(h//2), str(int(w*.83)), str(h//2), "530")
-          tap("Por página", "Paged", limit=8)
-          for page in range(2, 6):
-              adb("shell", "input", "swipe", str(w//2), str(h//2), str(int(w*.09)), str(h//2), "450")
-              time.sleep(1.0)
-              locate(f"Página {page}", limit=8)
+          tap("Paged", "Por página", limit=7)
           for _ in range(8):
-              frame = Image.open(io.BytesIO(subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15))).convert("L")
-              top = ImageStat.Stat(frame.crop((w//2-4, 32, w//2+4, 56))).mean[0]
-              bottom = ImageStat.Stat(frame.crop((w//2-4, h-56, w//2+4, h-32))).mean[0]
-              if top > 22 and bottom > 22:
+              frame = Image.open(io.BytesIO(subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15))).convert("RGB")
+              samples = [ImageStat.Stat(frame.crop((w//2-5, int(h*f)-4, w//2+5, int(h*f)+4))).mean for f in (.20,.50,.80)]
+              if all(c[i] > 100 and c[i] > max(c[j] for j in range(3) if i != j) + 65 for i,c in enumerate(samples)):
                   break
               time.sleep(1)
           else:
-              raise AssertionError(("The full-height page did not show artwork at both ends", top, bottom))
-          print(f"ZonaTMO: Descendente chapter 1, page 5 opened and drew artwork near both ends ({top:.0f}, {bottom:.0f}).", flush=True)
+              raise AssertionError(("Missing bands in the horizontal reader", samples))
+          print("Android long strip: rendered its top, middle and bottom bands in order.", flush=True)
           PY
           python -m py_compile /tmp/reader-only.py
-      - name: Open the 15800-pixel ZonaTMO strip and check both ends
+      - name: Open the synthetic WebP in the app and verify all three bands
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "36"
