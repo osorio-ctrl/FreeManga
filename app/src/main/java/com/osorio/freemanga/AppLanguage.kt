@@ -11,6 +11,12 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Tu manga, tus colores." to ("Seu mangá, suas cores." to "Your manga, your colors."),
+    "Dale a cada lectura su propia atmósfera." to ("Dê a cada leitura sua própria atmosfera." to "Give every read its own atmosphere."),
+    "TEMA DE LECTURA" to ("TEMA DE LEITURA" to "READING THEME"),
+    "Tema anterior" to ("Tema anterior" to "Previous theme"),
+    "Siguiente tema" to ("Próximo tema" to "Next theme"),
+    "Desliza para descubrir tu próximo tema." to ("Deslize para descobrir seu próximo tema." to "Swipe to discover your next theme."),
     "Tu jardín de lectura" to ("Seu jardim de leitura" to "Your reading garden"),
     "Árbol adulto" to ("Árvore adulta" to "Mature tree"),
     "Insignia desbloqueada" to ("Emblema desbloqueado" to "Badge unlocked"),

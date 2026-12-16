@@ -117,9 +117,14 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             // Replace a confirmed complete index only, preserving history in ReadingLog.
             if(result.complete&&validChapters.isNotEmpty()){
                 val keep=validChapters.map(CatalogPolicy::chapterKey).toSet()
-                db.rawQuery("SELECT id FROM episodes WHERE work_id=?",arrayOf(workKey(work))).use{cursor->
+                db.rawQuery("SELECT id,payload FROM episodes WHERE work_id=?",arrayOf(workKey(work))).use{cursor->
                     val stale=mutableListOf<String>()
-                    while(cursor.moveToNext())if(cursor.getString(0) !in keep)stale.add(cursor.getString(0))
+                    while(cursor.moveToNext()){
+                        if(cursor.getString(0) in keep)continue
+                        val old=runCatching{decodeChapter(JSONObject(cursor.getString(1)))}.getOrNull()
+                        if(work.source=="MangaDex"&&work.language!=null&&old?.language!=work.language)continue
+                        stale.add(cursor.getString(0))
+                    }
                     stale.forEach{db.delete("episodes","work_id=? AND id=?",arrayOf(workKey(work),it))}
                 }
             }

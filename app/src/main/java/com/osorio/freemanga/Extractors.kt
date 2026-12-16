@@ -487,7 +487,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
     }
     override suspend fun metadata(work:Work)=publicWorkMetadata(client,source,work)
     override suspend fun popular():CatalogResult{
-        val url=source.root
+        val url=if(source.name=="WEBTOON"&&discoveryLanguage!=null)"${source.root}$discoveryLanguage/" else source.root
         val r=fetchPublic(client,url,"text/html",12_000_000L,sameHostRedirects=true)
         if(r.status!=Status.OK)return CatalogResult(source,emptyList(),r.status,r.reason)
         val base=r.finalUrl?:url
@@ -776,7 +776,10 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         val adapter=adapters.firstOrNull{it.source==source}
             ?:return CatalogResult(source,emptyList(),Status.ERROR,"Unknown source")
         return limit.withPermit {
-            try{if(query==null)adapter.catalog(cursor) else adapter.searchPage(query,cursor)}
+            try{
+                val result=if(query==null)adapter.catalog(cursor) else adapter.searchPage(query,cursor)
+                if(discoveryLanguage==null)result else result.copy(works=result.works.mapNotNull{DiscoveryLanguage.project(it,discoveryLanguage)})
+            }
             catch(e:CancellationException){throw e}
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
         }

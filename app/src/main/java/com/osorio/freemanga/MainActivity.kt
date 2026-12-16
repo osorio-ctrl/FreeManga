@@ -216,8 +216,14 @@ class MainActivity : ComponentActivity() {
     val feedSession=remember(catalogRevision,language){LiveCatalogSession(discoverySources,null,discoveryWrapper::discoveryPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
-    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true),feedSeed,feedBatch.works,language,correctedMetadata){
-        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works),language,true)}
+    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
+        value=withContext(Dispatchers.Default){
+            val visible=applyCorrections(feedSeed+feedBatch.works)
+            val matching=visible.mapNotNull{DiscoveryLanguage.project(it,language)}
+            val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.project(it,language)}
+            val extra=if(matching.size<80)DiscoveryRanking.ordered(archive).take(125) else emptyList()
+            CatalogLocalIndex(visible+extra,language,true)
+        }
     }
     val requested=if(search)query.trim() else ""
     val searchSession=remember(requested,language){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage)}
@@ -230,15 +236,18 @@ class MainActivity : ComponentActivity() {
     val archiveIndex by produceState(CatalogLocalIndex(emptyList(),language,true),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
         value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language,true)}
     }
-    val searchIndex by produceState(archiveIndex,archiveIndex,searchBatch.works,language,requested){
+    val searchIndex by produceState(archiveIndex,archiveIndex,allLanguageIndex,searchBatch.works,language,requested){
         value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
             val local=archiveIndex.findDiscovery(requested).flatMap{archiveIndex.identity.editions(it)}
-            CatalogLocalIndex(local+searchBatch.works,language,true)
+            val equivalents=allLanguageIndex.findTitles(requested).take(24)
+                .flatMap{allLanguageIndex.identity.editions(it)}
+                .mapNotNull{DiscoveryLanguage.project(it,language)}
+            CatalogLocalIndex(local+equivalents+searchBatch.works,language,true)
         }
     }
-    fun isSaved(w:Work)=remote.any{allLanguageIndex.identity.same(it,w)||searchIndex.identity.same(it,w)}
+    fun isSaved(w:Work)=remote.any{CatalogStore.workKey(it)==CatalogStore.workKey(w)&&DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(w.language)}
     fun toggleWork(w:Work){
-        if(isSaved(w))remote.removeAll{allLanguageIndex.identity.same(it,w)||searchIndex.identity.same(it,w)} else remote.add(w)
+        if(isSaved(w))remote.removeAll{CatalogStore.workKey(it)==CatalogStore.workKey(w)&&DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(w.language)} else remote.add(w)
         persistRemote()
     }
     LaunchedEffect(catalogRevision,language){
@@ -271,6 +280,9 @@ class MainActivity : ComponentActivity() {
     }
     // Requests are tied to the query/session. Changing the text cancels the old effect.
     var searchRequest by remember(searchSession){mutableIntStateOf(0)}
+    LaunchedEffect(feedSession){
+        if(homeIndex.works.size<80)moreFeed()
+    }
     fun moreSearch(){if(!searchingSources&&searchBatch.hasMore)searchRequest++}
     LaunchedEffect(searchSession,searchRequest){
         if(CatalogPolicy.titleKey(requested).length<3)return@LaunchedEffect
@@ -356,7 +368,10 @@ class MainActivity : ComponentActivity() {
         inspectedWork=null
         alternateIndex=null
         actualChapter=null
-        selectedEditions=CatalogPolicy.unique(listOf(work)+allLanguageIndex.identity.editions(work)+searchIndex.identity.editions(work))
+        selectedEditions=(listOf(work)+allLanguageIndex.identity.editions(work).flatMap{edition->
+            if(edition.source=="MangaDex")edition.availableLanguages.mapNotNull{DiscoveryLanguage.project(edition,it)}.ifEmpty{listOf(edition)}
+            else listOf(edition)
+        }+searchIndex.identity.editions(work)).distinctBy{CatalogStore.workKey(it)+"|"+it.language}
         chapterResult = null
         readerResult = null
         readingChapter = chapter
