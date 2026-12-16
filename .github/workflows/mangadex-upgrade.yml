@@ -1,4 +1,4 @@
-name: Check published ZonaTMO and MangaDex reading links
+name: Identify exact public reader formats and availability
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -7,50 +7,58 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
       - run: |
           python - <<'PY'
-          import concurrent.futures, html.parser, io, json, urllib.request, urllib.parse, urllib.error
-          titles=['Sutegoro Koukou Fuuki Iin','Mayori no Gakkou']
-          def read(url, referer=None):
-              headers={'User-Agent':'FreeManga/0.2 (public catalog client)'}
-              if referer: headers['Referer']=referer
+          import concurrent.futures, html.parser, json, re, urllib.request as u, urllib.parse as p, urllib.error
+          Z='https://zonatmo.org'
+          A='https://api.mangadex.org'
+          def get(url,referer=None,limit=8_000_000,headers=False):
+              request=u.Request(url,headers={'User-Agent':'FreeManga/0.2 (public catalog client)','Accept':'application/json' if url.startswith(A) else 'text/html'})
+              if referer: request.add_header('Referer',referer)
               try:
-                  with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=12) as r:
-                      return r.status,r.headers.get('Content-Type',''),r.read(3000000)
-              except urllib.error.HTTPError as e: return e.code,e.headers.get('Content-Type',''),b''
+                  with u.urlopen(request,timeout=12) as r: return r.status,r.headers.get('Content-Type'),r.read(limit)
+              except urllib.error.HTTPError as e: return e.code,e.headers.get('Content-Type'),b''
               except Exception as e: return str(e),'',b''
-          class Reader(html.parser.HTMLParser):
+          class Scan(html.parser.HTMLParser):
               def __init__(self):
-                  super().__init__(); self.assets=[]; self.links=[]; self.signals=[]
-              def handle_starttag(self,t,a):
-                  a=dict(a)
-                  if t=='img' and any('chapters/' in (x or '') for x in a.values()): self.assets.append(a)
-                  if t=='li' and 'data-chapter-number' in a: self.signals.append(a)
-                  if t=='a' and a.get('href') and ('/view_uploads/' in a['href'] or '/library/' in a['href']): self.links.append(a['href'])
-          def chapter(id):
-              url='https://zonatmo.org/view_uploads/'+id
-              status,kind,raw=read(url); page=Reader();page.feed(raw.decode(errors='replace'))
-              print('Zona chapter',id,status,kind,'images',len(page.assets),'sample attributes',list(page.assets[0]) if page.assets else [])
-              for asset in page.assets[:3]:
-                  attrs=[(k,v) for k,v in asset.items() if k in ('src','data-src','data-url','data-original','data-lazy-src') and '/chapters/' in v]
-                  for k,v in attrs:
-                      endpoint=urllib.parse.urljoin(url,v)
-                      print('asset',id,k,urllib.parse.urlparse(endpoint).hostname,read(endpoint,url)[:2])
-          def title(t):
-              zona='https://zonatmo.org/biblioteca?'+urllib.parse.urlencode({'page':'1','filter_by':'title','title':t})
-              status,_,raw=read(zona); page=Reader();page.feed(raw.decode(errors='replace'))
-              print('Zona title',t,status,'matching links',[x for x in page.links if t.lower().replace(' ','-') in x.lower()][:4])
-              api='https://api.mangadex.org/manga?'+urllib.parse.urlencode({'title':t,'limit':4})
-              status,_,raw=read(api)
-              for item in json.loads(raw or b'{}').get('data',[]):
-                  attrs=item['attributes']
-                  print('MangaDex',t,attrs['title'],attrs.get('links',{}).get('engtl'))
-                  st,_,rows=read('https://api.mangadex.org/manga/'+item['id']+'/feed?limit=10')
-                  print('MangaDex feed',st,[(x['attributes']['translatedLanguage'],x['attributes']['pages'],x['attributes'].get('externalUrl')) for x in json.loads(rows or b'{}').get('data',[])])
+                  super().__init__(); self.relevant=[]; self.uploads=[]; self.images=[]; self.parents=[]
+              def handle_starttag(self,tag,attrs):
+                  a=dict(attrs)
+                  if 'data-chapter-number' in a or any('page-count' in k or 'total-pages' in k for k in a): self.relevant.append((tag,a))
+                  if '/view_uploads/' in a.get('href',''): self.uploads.append((tag,a))
+                  if tag=='img' and '/chapters/' in a.get('src',''):
+                      if len(self.images)<2: self.parents.append(self.get_starttag_text()[:700])
+                      self.images.append(a)
+          def zone(title):
+              urls=[Z+'/library/manga/32648/mayori-no-gakkou',Z+'/view_uploads/1052541'] if title=='Mayori no Gakkou' else [Z+'/biblioteca?'+p.urlencode({'filter_by':'title','title':q}) for q in [title,'Bare-Knuckle High Disciplinary Committee','Sutegoro']]
+              for url in urls:
+                  st,m,body=get(url); text=body.decode(errors='replace'); parser=Scan(); parser.feed(text)
+                  print('zone',url,st,'challenge marker', 'cf-chl-' in text.lower(),'chapter rows',parser.relevant[:3],'upload links',parser.uploads[:3], 'result works',sorted(set(re.findall(r'/library/[^/"]+/\d+/[^" ]+',text)))[:8])
+                  if parser.images:
+                      print('zone reader',len(parser.images),'nodes',parser.parents)
+                      for idx in [0,1,len(parser.images)//2,len(parser.images)-1]:
+                          asset=p.urljoin(url,parser.images[idx]['src'])
+                          print('zone panel',idx+1,p.urlparse(asset).hostname,get(asset,url,32)[:2])
+          def dex(title):
+              st,_,data=get(A+'/manga?'+p.urlencode({'title':title,'limit':3}))
+              for item in json.loads(data or b'{}').get('data',[]):
+                  print('dex series',title,item['id'],item['attributes']['availableTranslatedLanguages'],item['attributes']['links'])
+                  for external in [None,'1','0']:
+                      q={'limit':100,'offset':0,'order[volume]':'asc','order[chapter]':'asc','contentRating[]':['safe','suggestive','erotica','pornographic']}
+                      if external is not None:q['includeExternalUrl']=external
+                      code,_,data=get(A+'/manga/'+item['id']+'/feed?'+p.urlencode(q,doseq=True))
+                      rows=json.loads(data or b'{}')
+                      chapters=[(r['id'],r['attributes']) for r in rows.get('data',[]) if not r['attributes'].get('externalUrl')]
+                      print('dex feed',title,external,code,rows.get('total'),[(i,a['translatedLanguage'],a['pages'],a.get('chapter')) for i,a in chapters])
+                      if external!='1':continue
+                      for id,a in chapters[:3]:
+                          if a['pages']==0:continue
+                          code,_,data=get(A+'/at-home/server/'+id+'?forcePort443=true')
+                          payload=json.loads(data or b'{}')
+                          print('dex manifest',title,code,p.urlparse(payload.get('baseUrl','')).hostname,len(payload.get('chapter',{}).get('data',[])))
           with concurrent.futures.ThreadPoolExecutor() as pool:
-              jobs=[pool.submit(chapter,id) for id in ['1093828','1093799','1121732']]
-              jobs += [pool.submit(title,t) for t in titles]
+              jobs=[pool.submit(f,t) for t in ['Mayori no Gakkou','Sutegoro Koukou Fuuki Iin'] for f in [zone,dex]]
               for job in jobs: job.result()
           PY
