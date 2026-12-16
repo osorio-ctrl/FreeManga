@@ -42,6 +42,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -81,7 +82,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             var theme by remember { mutableStateOf(readerThemes.firstOrNull { it.id == preferences.getString("theme", null) } ?: readerThemes.first()) }
             var gradient by remember { mutableStateOf(preferences.getBoolean("gradient", false)) }
-            var showThemes by rememberSaveable { mutableStateOf(false) }
             var languageChoice by remember { mutableStateOf(savedLanguage(this@MainActivity)) }
             var showLanguage by rememberSaveable { mutableStateOf(false) }
             val language=languageCode(languageChoice)
@@ -93,18 +93,16 @@ class MainActivity : ComponentActivity() {
             }
             CompositionLocalProvider(LocalReaderTheme provides animatedTheme, LocalThemeGradient provides gradient, LocalAppLanguage provides language) {
                 MaterialTheme(colorScheme = animatedTheme.colorScheme()) {
-                    FreeManga(newsIntent, onThemes = { showThemes = true }, onLanguage = { showLanguage = true })
+                    FreeManga(newsIntent, theme, gradient, onGradient={
+                        gradient=it;preferences.edit().putBoolean("gradient",it).apply()
+                    },onTheme={
+                        theme=it;preferences.edit().putString("theme",it.id).apply()
+                    },onLanguage = { showLanguage = true })
                     if(showLanguage)LanguageDialog(languageChoice,{choice->
                         languageChoice=choice
                         getSharedPreferences("app-language",MODE_PRIVATE).edit().putString("choice",choice).apply()
                     },{showLanguage=false})
-                    if (showThemes) ThemesDialog(theme, gradient, onGradient = {
-                        gradient = it
-                        preferences.edit().putBoolean("gradient", it).apply()
-                    }, onTheme = {
-                        theme = it
-                        preferences.edit().putString("theme", it.id).apply()
-                    }, onClose = { showThemes = false })
+
                 }
             }
         }
@@ -127,7 +125,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun FreeManga(newsIntent: Int, onThemes: () -> Unit, onLanguage: () -> Unit) {
+@Composable private fun FreeManga(newsIntent:Int,theme:ReaderTheme,gradient:Boolean,onGradient:(Boolean)->Unit,onTheme:(ReaderTheme)->Unit,onLanguage:()->Unit){
     val pager=rememberPagerState(initialPage=if(newsIntent>0)2 else 0,pageCount={NavigationPages.count})
     val tab=NavigationPages.menu(pager.settledPage)
     val navigationScope=rememberCoroutineScope()
@@ -170,11 +168,14 @@ class MainActivity : ComponentActivity() {
             navigate(destination)
         }
     }
-    var insights by rememberSaveable { mutableIntStateOf(-1) }
     var settings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(newsIntent) { if(newsIntent>0)navigate(2) }
     LaunchedEffect(pager.settledPage){if(pager.settledPage !in 0..1)search=false}
     val context = LocalContext.current
+    val searchHistory=remember{SearchHistory(context)}
+    var visualMatches by remember{mutableStateOf<List<Work>>(emptyList())}
+    var searchBusy by remember{mutableStateOf(false)}
+    var searchMessage by remember{mutableStateOf<String?>(null)}
     val prefs = remember { context.getSharedPreferences("library", 0) }
     val remote = remember { mutableStateListOf<Work>().apply {
         runCatching { val a = org.json.JSONArray(prefs.getString("remote", "[]")); for (i in 0 until a.length()) { val o=a.getJSONObject(i); add(CatalogStore.decodeWork(o)) } }
@@ -457,8 +458,13 @@ class MainActivity : ComponentActivity() {
             delay(15 * 60 * 1000L)
         }
     }
-    Scaffold(containerColor=Cream,bottomBar={
+    val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
+    Box(Modifier.fillMaxSize()){
+    Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp) else Modifier),containerColor=Cream,bottomBar={
         Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()){
+            if(tab==0&&pager.settledPage in 0..1&&!search){
+                BottomSearchBar(onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
+            }
             Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
             Row(Modifier.fillMaxWidth().pointerInput(pager){
                 var distance=0f
@@ -492,12 +498,9 @@ class MainActivity : ComponentActivity() {
             }
             HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,beyondViewportPageCount=1){page->
                 when(page){
-                    0,1->HomeCatalog(if(requested.isNotBlank())searchIndex else homeIndex,search,query,
-                        if(requested.isNotBlank())searchingSources else feedLoading,
-                        hasMore=if(requested.isNotBlank())searchBatch.hasMore else feedBatch.hasMore,
-                        unavailable=if(requested.isNotBlank())searchBatch.unavailable else feedBatch.unavailable,
-                        capped=if(requested.isNotBlank())searchBatch.capped else feedBatch.capped,
-                        onMore={if(requested.isNotBlank())moreSearch() else moreFeed()},
+                    0,1->HomeCatalog(homeIndex,false,"",
+                        feedLoading,hasMore=feedBatch.hasMore,unavailable=feedBatch.unavailable,capped=feedBatch.capped,
+                        onMore=::moreFeed,
                         onToggleSearch={search=!search},onQuery={query=it},
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
@@ -509,35 +512,20 @@ class MainActivity : ComponentActivity() {
                     else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)){
                         Spacer(Modifier.height(4.dp))
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            val menu=NavigationPages.menu(page)
-                            Icon(tabs[menu],tr(names[menu]),tint=Ink,modifier=Modifier.size(27.dp))
-                            Spacer(Modifier.weight(1f))
-                            if(page==5||page==6)Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
+                        if(page==5||page==6)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                            Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
                         }
                         when(page){
                             3,4->{
                         val books = homeIndex.identity.distinct(if (page == 3) remote.toList() else readingStats.works)
                         if (books.isEmpty()) Text(tr(if (page == 3) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo."))
                         books.chunked(3).forEach { group ->
-                            Column {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                    group.forEach { book ->
-                                        WorkCover(book, Modifier.weight(1f).height(155.dp), isSaved(book), { selectBook(book) }, { toggleWork(book) })
-                                    }
-                                    repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
-                                }
-                                Box(Modifier.fillMaxWidth().height(8.dp).background(Sage, RoundedCornerShape(4.dp)))
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                                group.forEach{book->WorkCover(book,Modifier.weight(1f).aspectRatio(.70f),isSaved(book),{selectBook(book)},{toggleWork(book)})}
+                                repeat(3-group.size){Spacer(Modifier.weight(1f))}
                             }
                         }
-                        Panel {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                Symbol(Icons.Outlined.PieChart, tr("Géneros favoritos")) { insights = 0 }
-                                Symbol(Icons.Outlined.BarChart, tr("Progreso de lectura")) { insights = 1 }
-                                Symbol(Icons.Outlined.TrendingUp, tr("Actividad de lectura")) { insights = 2 }
-                            }
-                        }
-                    
+
                             }
                             5->{
                         Box(Modifier.fillMaxWidth().height(168.dp), contentAlignment = Alignment.Center) {
@@ -545,13 +533,7 @@ class MainActivity : ComponentActivity() {
                         }
                         ReadingCalendar(readingStats)
                         ReadingBadges(readingStats)
-                        Panel {
-                            TextButton(onClick = onThemes) {
-                                Icon(Icons.Outlined.Palette, null)
-                                Spacer(Modifier.width(9.dp))
-                                Text(tr("Temas"))
-                            }
-                        }
+                        ThemePreviews(theme,gradient,onGradient,onTheme)
                     
                             }
                             6->ClubsScreen(::open)
@@ -561,6 +543,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+    if(search||searchProgress>0f){
+        SearchOverlay(
+            progress=searchProgress,active=search,query=query,
+            onQuery={query=it;visualMatches=emptyList();searchMessage=null},
+            index=searchIndex,archive=archiveIndex,history=searchHistory,visualMatches=visualMatches,
+            busy=searchBusy,remoteLoading=searchingSources,hasMore=searchBatch.hasMore,
+            message=searchMessage,onMore=::moreSearch,
+            onBusy={searchBusy=it},onMessage={searchMessage=it},
+            onVisual={text,matches->query=text;visualMatches=matches},
+            onClose={search=false;query="";visualMatches=emptyList();searchMessage=null},
+            onOpen={work->searchHistory.record(query);search=false;query="";visualMatches=emptyList();selectBook(work)},
+            isSaved=::isSaved,onSave=::toggleWork)
+    }
     }
     selectedArticle?.let{article->ArticleDialog(article){selectedArticle=null}}
     if (localPages.isNotEmpty()) LocalComicReader(localPages,
@@ -638,7 +634,6 @@ class MainActivity : ComponentActivity() {
             vaultIndexDialog=null
         })
     }
-    if (insights >= 0) InsightsDialog(insights, readingStats) { insights = -1 }
     if (settings) ReadingSettingsDialog(
         onClose = { settings = false },
         onLocal = { settings = false; pickLocalPages.launch(arrayOf("image/*")) },
@@ -676,7 +671,7 @@ class MainActivity : ComponentActivity() {
     val color by animateColorAsState(if(selected)Sage else Color.Transparent,tween(200),label="selection")
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
-@Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
+@Composable internal fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
     // No per-work detail request on browsing. Only published cover URLs are displayed.
     val cover=coverModel(w,w.cover)
     var failed by remember(cover){mutableStateOf(false)}
@@ -788,12 +783,6 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }else{
         LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=4.dp,bottom=16.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
-            item("header"){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Icon(tabs[0],tr(names[0]),tint=Ink,modifier=Modifier.size(27.dp))
-                    Spacer(Modifier.weight(1f));Symbol(Icons.Outlined.Search,tr("Buscar"),search,onToggleSearch)
-                }
-            }
             item("search"){
                 AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
                     OutlinedTextField(query,onQuery,modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,

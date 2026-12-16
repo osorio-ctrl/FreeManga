@@ -52,26 +52,35 @@ internal fun ReaderTheme.band(gradient: Boolean): Brush {
     return Brush.horizontalGradient(*stops)
 }
 
-@Composable internal fun ThemesDialog(theme: ReaderTheme, gradient: Boolean, onGradient: (Boolean) -> Unit,
-    onTheme: (ReaderTheme) -> Unit, onClose: () -> Unit) {
-    val pager = rememberPagerState(readerThemes.indexOf(theme).coerceAtLeast(0)) { readerThemes.size }
-    LaunchedEffect(pager.settledPage) { onTheme(readerThemes[pager.settledPage]) }
-    AlertDialog(onDismissRequest = onClose, title = { Text(tr("Temas")) }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth(), pageSpacing = 10.dp) { index ->
-                val candidate = readerThemes[index]
-                val brush = candidate.band(gradient)
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(candidate.paper)) {
-                    Box(Modifier.fillMaxWidth().height(90.dp).background(brush))
-                    Text(candidate.name, Modifier.padding(14.dp), color = candidate.ink)
+@Composable internal fun ThemePreviews(theme:ReaderTheme,gradient:Boolean,onGradient:(Boolean)->Unit,onTheme:(ReaderTheme)->Unit){
+    val pager=rememberPagerState(readerThemes.indexOfFirst{it.id==theme.id}.coerceAtLeast(0)){readerThemes.size}
+    LaunchedEffect(pager.settledPage){onTheme(readerThemes[pager.settledPage])}
+    Text(tr("Temas"),style=MaterialTheme.typography.titleMedium)
+    HorizontalPager(state=pager,modifier=Modifier.fillMaxWidth(),contentPadding=PaddingValues(horizontal=18.dp),pageSpacing=10.dp){i->
+        val candidate=readerThemes[i]
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(candidate.background).padding(12.dp)){
+            Text(candidate.name,color=candidate.ink,style=MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth().height(4.dp).background(candidate.band(gradient)))
+            Row(Modifier.fillMaxWidth().padding(vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                repeat(3){
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(candidate.paper).padding(8.dp)){
+                        Box(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(6.dp)).background(candidate.colors[it]))
+                        Spacer(Modifier.height(6.dp))
+                        Box(Modifier.fillMaxWidth(.7f).height(4.dp).background(candidate.ink.copy(alpha=.75f)))
+                    }
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("Degradado"), Modifier.weight(1f))
-                Switch(checked = gradient, onCheckedChange = onGradient)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(candidate.paper).padding(8.dp),
+                horizontalArrangement=Arrangement.SpaceEvenly){
+                candidate.colors.take(3).forEach{Box(Modifier.size(20.dp).clip(RoundedCornerShape(10.dp)).background(it))}
             }
         }
-    }, confirmButton = { TextButton(onClick = onClose) { Text(tr("Listo")) } })
+    }
+    Text("${pager.currentPage+1} / ${readerThemes.size}",style=MaterialTheme.typography.labelSmall)
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        Text(tr("Degradado"),Modifier.weight(1f));Switch(gradient,onGradient)
+    }
 }
 
 @Composable internal fun animatedReaderTheme(target:ReaderTheme):ReaderTheme{

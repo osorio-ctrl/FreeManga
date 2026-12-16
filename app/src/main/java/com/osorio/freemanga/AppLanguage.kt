@@ -11,6 +11,19 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Buscar por voz" to ("Pesquisar por voz" to "Voice search"),
+    "Buscar con cámara" to ("Pesquisar com câmera" to "Search with camera"),
+    "Adjuntar archivo" to ("Anexar arquivo" to "Attach a file"),
+    "Historial de búsquedas" to ("Histórico de pesquisas" to "Search history"),
+    "Borrar historial" to ("Limpar histórico" to "Clear history"),
+    "Analizando archivo temporal…" to ("Analisando arquivo temporário…" to "Analyzing temporary file…"),
+    "No se encontró texto ni portada similar" to ("Nenhum texto ou capa semelhante encontrado" to "No text or similar cover found"),
+    "No hay servicio de voz disponible" to ("Serviço de voz indisponível" to "Voice service unavailable"),
+    "No se pudo abrir la cámara" to ("Não foi possível abrir a câmera" to "Camera unavailable"),
+    "No se pudo analizar el archivo" to ("Não foi possível analisar o arquivo" to "Could not analyze file"),
+    "Adjunta una imagen, PDF o texto" to ("Anexe uma imagem, PDF ou texto" to "Attach an image, PDF or text"),
+    "Coincidencias visuales aproximadas" to ("Correspondências visuais aproximadas" to "Approximate visual matches"),
+    "Buscar" to ("Pesquisar" to "Search"),
     "Para ti" to ("Para você" to "For you"),
     "Artista" to ("Artista" to "Artist"),
     "Actualizar capítulos" to ("Atualizar capítulos" to "Refresh chapters"),
