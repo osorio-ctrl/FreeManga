@@ -26,10 +26,13 @@ object Sources {
         Source("ZonaTMO", "https://zonatmo.org/"),
         Source("WEBTOON", "https://www.webtoons.com/"),
         Source("MGeko", "https://www.mgeko.cc/"),
+        Source("Fliptru", "https://fliptru.com.br/"),
+        Source("NAVER WEBTOON", "https://m.comic.naver.com/"),
+        Source("Shōnen Jump+", "https://shonenjumpplus.com/"),
     )
     // Snapshot IDs are part of the server protocol, not array offsets. Never renumber.
     private val slots=mapOf("MangaDex" to 4,"Uchuujin Mangas" to 5,
-        "ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13)
+        "ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13,"Fliptru" to 14,"NAVER WEBTOON" to 15,"Shōnen Jump+" to 16)
     fun snapshotId(source:Source)=slots.getValue(source.name)
     val preferred=all.sortedBy{if(it.name=="ZonaTMO")0 else 1}
     fun host(url: String): String? = runCatching {
@@ -262,13 +265,16 @@ internal suspend fun CatalogExtractor.searchPublishedCatalog(query: String, page
 
 
 internal data class CatalogProfile(val title:String,val tags:String,val labels:Set<String>,val entries:List<String> = emptyList())
+private fun webtoonCatalogs(locale: String) = listOf("https://www.webtoons.com/$locale/originals") +
+    (if (locale in setOf("fr", "zh-hant")) listOf("https://www.webtoons.com/$locale/canvas") else emptyList())
+
 internal object CatalogProfiles{
     private fun p(title:String,tags:String,vararg labels:String)=CatalogProfile(title,tags,labels.toSet())
     private val profiles=mapOf(
         "Uchuujin Mangas" to p(".post-title, .manga-title, h3, h4",".genres a, [rel=tag]","mangas","biblioteca","catalogo"),
         "MGeko" to p(".novel-title, .manga-title, h3, h4",".genres a, .genre","manga list","novels","manga","browse"),
         "WEBTOON" to CatalogProfile(".subj, .title_name, .title, h3, h4",".genre, .genre_name, [itemprop=genre]",emptySet(),
-            listOf("en","es","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
+            listOf("en","es","fr","de","id","th","zh-hant").flatMap(::webtoonCatalogs)),
     )
     fun get(source:Source)=profiles[source.name]?:p("h2, h3, h4, .title, .manga-title, .subj","[rel=tag], .genres a, .genre","biblioteca","catalogo")
 }
@@ -333,7 +339,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
     suspend fun catalog(cursor: String?, locale: String?): CatalogResult {
         val profile=CatalogProfiles.get(source)
         val entries = if (source.name == "WEBTOON" && locale != null)
-            listOf("https://www.webtoons.com/$locale/originals") else profile.entries.ifEmpty { listOf(source.root) }
+            webtoonCatalogs(locale) else profile.entries.ifEmpty { listOf(source.root) }
         val pending=if(cursor==null)entries else cursor.split("|").filter{Sources.match(it)==source}.distinct()
         val url=pending.firstOrNull()?:return CatalogResult(source,emptyList(),Status.EMPTY,"Invalid cursor")
         val fetched=fetchPublic(client,url,"text/html",12_000_000L)
@@ -653,10 +659,13 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
         when (it.name) {
             "MangaDex" -> MangaDexExtractor(client, allowAdult)
             "ZonaTMO" -> TmoExtractor(it, client)
+            in RegionalCatalog.names -> RegionalCatalog(it, client)
             else -> PublicHtmlExtractor(it, client)
         }
     }
     private val limit = Semaphore(3)
+    private val searchLimit = Semaphore(6)
+    private val webtoonSearchLimit = Semaphore(4)
     private val lastGood = object : LinkedHashMap<String, List<Work>>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,List<Work>>?) = size > 64
     }
@@ -679,7 +688,12 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
     internal suspend fun discoveryPage(source:Source,query:String?,cursor:String?, language: String? = null):CatalogResult {
         val adapter=adapters.firstOrNull{it.source==source}
             ?:return CatalogResult(source,emptyList(),Status.ERROR,"Unknown source")
-        return limit.withPermit {
+        val permits = when {
+            query.isNullOrBlank() -> limit
+            source.name == "WEBTOON" -> webtoonSearchLimit
+            else -> searchLimit
+        }
+        return permits.withPermit {
             try {
                 val page = when {
                     language != null && !ReadingLanguages.sourceSupports(source, language) ->
@@ -701,9 +715,9 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
             val language = locale.takeIf { source.name != "MangaDex" && ReadingLanguages.sourceSupports(source, it) }
             return discoveryPage(source, query, cursor, language)
         }
-        val locales = (listOf(locale, "en")).distinct().filter { ReadingLanguages.webtoonLocale(it) != null }
+        val locales = ReadingLanguages.searchWebtoonLanguages(query, locale)
         return coroutineScope {
-            val pages = locales.map { language -> async { discoveryPage(source, query, null, language) } }.awaitAll()
+            val pages = locales.map { language -> async { withTimeoutOrNull(3_200) { discoveryPage(source, query, null, language) } } }.awaitAll().filterNotNull()
             val works = CatalogPolicy.unique(pages.flatMap(CatalogResult::works))
             val outcome = when {
                 works.isNotEmpty() -> Status.OK
@@ -714,8 +728,8 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
         }
     }
 
-    internal suspend fun relatedEditions(source: Source, anchor: Work, language: String): List<Work> {
-        val queries = (listOf(anchor.title) + anchor.aliases + EditionCompatibility.aliases(anchor)).filter(PublishedTitle::valid)
+    internal suspend fun relatedEditions(source: Source, anchor: Work, language: String, publishedNames: List<String> = emptyList()): List<Work> {
+        val queries = (publishedNames.take(3) + anchor.title + anchor.aliases + EditionCompatibility.aliases(anchor)).filter(PublishedTitle::valid)
             .distinctBy(CatalogPolicy::titleKey).take(4)
         for (query in queries) {
             val page = discoveryPage(source, query, null, if (source.name == "MangaDex") null else language)

@@ -11,7 +11,7 @@ internal object ReadingLanguages {
     private val aliases = mapOf("eng" to "en", "spa" to "es", "es-la" to "es-419",
         "por" to "pt", "jpn" to "ja", "kor" to "ko", "chi" to "zh", "zho" to "zh",
         "fre" to "fr", "fra" to "fr", "zh-hant" to "zh-hk", "zh-tw" to "zh-hk")
-    private val webtoonLocales = mapOf("en" to "en", "es" to "es", "fr" to "fr", "zh" to "zh-hant")
+    private val webtoonLocales = mapOf("en" to "en", "es" to "es", "fr" to "fr", "zh" to "zh-hant", "de" to "de", "id" to "id", "th" to "th")
     private val webtoonPaths = setOf("en", "es", "fr", "zh-hant", "de", "id", "th")
 
     fun code(value: String?): String? {
@@ -37,6 +37,15 @@ internal object ReadingLanguages {
     }
     fun editionKey(work: Work) = CatalogPolicy.canonical(work.url) + "|" + code(work.language).orEmpty()
     fun webtoonLocale(language: String) = webtoonLocales[base(language)]
+    fun searchWebtoonLanguages(query: String, preferred: String): List<String> {
+        val likely = when {
+            query.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN } -> "zh"
+            query.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.THAI } -> "th"
+            else -> null
+        }
+        return (listOfNotNull(likely, base(preferred), "en", "es", "fr", "zh") + webtoonLocales.keys)
+            .filter { it in webtoonLocales }.distinct()
+    }
     fun webtoonLanguage(url: String) =
         url.toHttpUrlOrNull()?.pathSegments?.firstOrNull()?.takeIf { it in webtoonPaths }?.let(::code)
 
@@ -53,6 +62,9 @@ internal object ReadingLanguages {
         "WEBTOON" -> webtoonLocale(language) != null
         "ZonaTMO", "Uchuujin Mangas" -> base(language) == "es"
         "MGeko" -> base(language) == "en"
+        "Fliptru" -> base(language) == "pt"
+        "NAVER WEBTOON" -> base(language) == "ko"
+        "Shōnen Jump+" -> base(language) == "ja"
         else -> false
     }
 

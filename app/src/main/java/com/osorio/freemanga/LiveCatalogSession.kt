@@ -11,7 +11,8 @@ internal class LiveCatalogSession(
     private val query:String?,
     private val fetch:suspend (Source,String?,String?)->CatalogResult,
     private val pauseMs:Long=1500L,
-    private val maxRecords:Int=12000
+    private val maxRecords:Int=12000,
+    private val parallelSources:Int=3
 ){
     private data class Cursor(var next:String?=null,var ended:Boolean=false,
         var failed:Boolean=false,val visited:MutableSet<String?> = mutableSetOf())
@@ -22,7 +23,7 @@ internal class LiveCatalogSession(
     suspend fun next(onPartial:suspend (Batch)->Unit = {}):Batch=lock.withLock {
         if(records.size>=maxRecords)return@withLock snapshot()
         val pending=positions.filterValues{!it.ended&&!it.failed}.keys.toList()
-        val groups=pending.chunked(3)
+        val groups=pending.chunked(parallelSources)
         for((groupIndex,group) in groups.withIndex()){
             coroutineScope {
                 val ready = Channel<Pair<Source, CatalogResult>>(group.size)

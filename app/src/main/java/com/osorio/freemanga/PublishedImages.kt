@@ -80,9 +80,29 @@ internal object PublishedImages {
         return Manifest(urls, rejected, count, reason)
     }
 
+    private fun jumpPages(doc: org.jsoup.nodes.Document): Manifest {
+        val episode = RegionalCatalog.jumpProduct(doc)
+            ?: return Manifest(emptyList(), 0, null, "No published reader pages")
+        if (!episode.optBoolean("isPublic") || episode.optBoolean("hasPurchased")) {
+            return Manifest(emptyList(), 0, null, "El capítulo tiene acceso restringido.", Status.BLOCKED)
+        }
+        val pages = episode.optJSONObject("pageStructure")?.optJSONArray("pages")?.objects().orEmpty()
+            .filter { it.optString("type") == "main" }
+        if (pages.isEmpty() || pages.size > 1000) return Manifest(emptyList(), 0, null, "No published reader pages")
+        if (pages.any { !it.isNull("drmHash") && it.optString("drmHash").isNotBlank() }) {
+            return Manifest(emptyList(), 0, pages.size, "El capítulo tiene acceso restringido.", Status.BLOCKED)
+        }
+        val urls = pages.mapNotNull { it.optString("src").takeIf(::validUrl)?.takeIf { url ->
+            url.toHttpUrlOrNull()?.host == "cdn-ak-img.shonenjumpplus.com"
+        } }
+        return Manifest(urls, pages.size - urls.size, pages.size,
+            if (urls.size == pages.size) null else "Reader contains unresolved page images")
+    }
+
     /** Parse page references published by the selected reader, preserving page order. */
     fun manifest(html: String, chapter: ChapterLink): Manifest {
         val doc = Jsoup.parse(html, chapter.url)
+        if (chapter.source == "Shōnen Jump+") return jumpPages(doc)
         if (chapter.source == "Uchuujin Mangas") {
             uchuPages(doc.select("script:not([src])"), chapter.expectedPages)?.let { return it }
         }

@@ -70,9 +70,14 @@ internal data class MangoProgress(val harvested: Int = 0, val spent: Int = 0, va
 
     fun afterReading(uniquePages: Int) = copy(harvested = maxOf(harvested, uniquePages / PagesPerMango))
 
+    fun canUnlock(recipe: MangoRecipe, progress: Int): Boolean {
+        val tier = (levels[recipe.id] ?: 0) + 1
+        return tier <= MangoRecipes.maxTier && progress >= recipe.target(tier) && available >= recipe.cost(tier)
+    }
+
     fun redeem(recipe: MangoRecipe, progress: Int): MangoProgress {
         val tier = (levels[recipe.id] ?: 0) + 1
-        if (tier > MangoRecipes.maxTier || available < recipe.cost(tier) || progress < recipe.target(tier)) return this
+        if (!canUnlock(recipe, progress)) return this
         return copy(spent = spent + recipe.cost(tier), levels = levels + (recipe.id to tier))
     }
 }

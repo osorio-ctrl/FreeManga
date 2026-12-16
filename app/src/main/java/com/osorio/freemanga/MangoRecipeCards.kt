@@ -1,13 +1,28 @@
 package com.osorio.freemanga
 
 import android.content.Context
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.DialogWindowProvider
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,13 +39,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -38,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -65,7 +85,7 @@ private val RecipeShape = RoundedCornerShape(18.dp)
 @Composable
 internal fun MangoRecipeShelf(stats: ReadingStats, progress: MangoProgress, onRedeem: (MangoRecipe) -> Unit) {
     var collection by remember { mutableStateOf(false) }
-    var chosen by remember { mutableStateOf<MangoRecipe?>(null) }
+    var chosen by remember { mutableStateOf<Pair<MangoRecipe, Rect>?>(null) }
     Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(tr("Recetas de mango"), style = MaterialTheme.typography.titleLarge)
@@ -79,7 +99,7 @@ internal fun MangoRecipeShelf(stats: ReadingStats, progress: MangoProgress, onRe
     val motion = rememberCardLighting(progress.levels.values.any { it >= 6 })
     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 9.dp)) {
         items(list, key = MangoRecipe::id) { recipe ->
-            MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, Modifier.width(140.dp), motion) { chosen = recipe }
+            MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, recipe.goal.measure(stats), Modifier.width(155.dp), motion, canUnlock = progress.canUnlock(recipe, recipe.goal.measure(stats))) { chosen = recipe to it }
         }
     }
     if (collection) Dialog(onDismissRequest = { collection = false },
@@ -93,58 +113,187 @@ internal fun MangoRecipeShelf(stats: ReadingStats, progress: MangoProgress, onRe
                 LazyVerticalGrid(GridCells.Adaptive(145.dp), contentPadding = PaddingValues(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(list, key = MangoRecipe::id) { recipe ->
-                        MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, Modifier.fillMaxWidth(), motion) { chosen = recipe }
+                        MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, recipe.goal.measure(stats), Modifier.fillMaxWidth(), motion, canUnlock = progress.canUnlock(recipe, recipe.goal.measure(stats))) { chosen = recipe to it }
                     }
                 }
             }
         }
     }
-    chosen?.let { recipe ->
-        val tier = progress.levels[recipe.id] ?: 0
-        val goal = recipe.goal.measure(stats)
-        val next = tier + 1
-        val maxed = tier == MangoRecipes.maxTier
-        val eligible = !maxed && goal >= recipe.target(next) && progress.available >= recipe.cost(next)
-        AlertDialog(onDismissRequest = { chosen = null }, title = { Text(recipe.title) }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (tier > 0) Text(tr("Nivel %s").format(tier) + " · " + tr(MangoRecipes.tiers[tier - 1]),
-                    style = MaterialTheme.typography.labelLarge)
-                Text(recipe.method, style = MaterialTheme.typography.bodyMedium)
-                if (!maxed) {
-                    val target = recipe.target(next)
-                    Text(tr(recipe.goal.label) + "  " + "$goal / $target")
-                    LinearProgressIndicator(progress = { (goal.toFloat() / target).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth())
-                    Text("🥭 ${progress.available} / ${recipe.cost(next)}")
-                }
-            }
-        }, confirmButton = {
-            if (!maxed) Button(onClick = { onRedeem(recipe) }, enabled = eligible) {
-                Text(tr(if (tier == 0) "Preparar receta" else "Subir de nivel"))
-            }
-        }, dismissButton = { TextButton(onClick = { chosen = null }) { Text(tr("Cerrar")) } })
+    chosen?.let { (recipe, origin) ->
+        MangoRecipePreview(recipe, origin, stats, progress, onDismiss = { chosen = null }, onRedeem = { onRedeem(recipe) })
     }
 }
 
 @Composable
-private fun MangoRecipeCard(recipe: MangoRecipe, tier: Int, modifier: Modifier,
-    lighting: CardLighting, open: () -> Unit) {
-    val dimmed = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(.44f) }) }
-    Box(modifier.clip(RecipeShape).background(RecipeCream).clickable(onClick = open)) {
-        Column {
-            Image(painterResource(recipeArt[recipe.id - 1]), null, Modifier.fillMaxWidth().aspectRatio(1f).clip(RecipeShape),
-                contentScale = ContentScale.Crop, alpha = if (tier == 0) .66f else 1f,
-                colorFilter = if (tier == 0) dimmed else null)
-            Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(recipe.title, color = RecipeInk, style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2,
-                    modifier = Modifier.heightIn(min = 38.dp))
-                Text(if (tier == 0) tr("Por preparar") else tr("Nivel %s").format(tier),
-                    color = RecipeGold, style = MaterialTheme.typography.labelSmall)
+private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: ReadingStats, progress: MangoProgress,
+    onDismiss: () -> Unit, onRedeem: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    var target by remember { mutableStateOf(Rect.Zero) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var alternateAngle by remember { mutableStateOf(false) }
+    val tier = progress.levels[recipe.id] ?: 0
+    val reading = recipe.goal.measure(stats)
+    val unlocked = progress.canUnlock(recipe, reading)
+    val next = tier + 1
+    val motion = rememberCardLighting(true)
+    val entrance by animateFloatAsState(if (expanded && !closing) 1f else 0f, tween(260), label = "recipe-preview")
+    val angleX by animateFloatAsState(dragX, tween(80), label = "recipe-angle-x")
+    val angleY by animateFloatAsState(dragY, tween(80), label = "recipe-angle-y")
+    val rotate = {
+        alternateAngle = !alternateAngle
+        dragY = if (alternateAngle) 19f else -19f
+        dragX = if (alternateAngle) -9f else 9f
+    }
+    LaunchedEffect(Unit) { expanded = true }
+    LaunchedEffect(closing) {
+        if (closing) {
+            delay(265)
+            onDismiss()
+        }
+    }
+    Dialog(onDismissRequest = { closing = true }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            if (Build.VERSION.SDK_INT >= 31) {
+                window?.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window?.let { it.attributes = it.attributes.apply { setBlurBehindRadius(44) } }
+            }
+            onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND) }
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = entrance * .74f))
+                .pointerInput(Unit) { detectTapGestures { closing = true } })
+            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).heightIn(max = 730.dp)
+                .verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.fillMaxWidth(.73f).widthIn(max = 275.dp).aspectRatio(.70f)
+                    .onGloballyPositioned { target = it.boundsInWindow() }) {
+                    val startScale = if (origin.width > 0 && target.width > 0) (origin.width / target.width).coerceIn(.25f, 1f) else .65f
+                    MangoRecipeCard(recipe, tier, reading, Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            val remaining = 1f - entrance
+                            scaleX = startScale + (1f - startScale) * entrance
+                            scaleY = scaleX
+                            alpha = if (target.width <= 0f) 0f else .4f + .6f * entrance
+                            if (origin.width > 0f && target.width > 0f) {
+                                translationX = (origin.center.x - target.center.x) * remaining
+                                translationY = (origin.center.y - target.center.y) * remaining
+                            }
+                            rotationX = angleX * entrance
+                            rotationY = angleY * entrance
+                            cameraDistance = 14f * density
+                            shadowElevation = 15.dp.toPx() * entrance
+                            shape = RecipeShape
+                        }
+                        .semantics { role = Role.Button; onClick(action = { rotate(); true }) }
+                        .pointerInput(Unit) { detectTapGestures { rotate() } }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, offset ->
+                                change.consume()
+                                dragY = (dragY + offset.x * .24f).coerceIn(-38f, 38f)
+                                dragX = (dragX - offset.y * .24f).coerceIn(-34f, 34f)
+                            }
+                        }, motion, canUnlock = unlocked, previewAngle = { (angleY - angleX * .45f) / 38f })
+                }
+                Surface(Modifier.fillMaxWidth().graphicsLayer { alpha = entrance }, shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = .97f)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text(tr(if (tier == MangoRecipes.maxTier) "Colección completa" else if (unlocked)
+                            "Disponible para comprar" else "Requisitos de la carta"),
+                            style = MaterialTheme.typography.titleMedium)
+                        Text(recipe.method, style = MaterialTheme.typography.bodyMedium)
+                        if (next <= MangoRecipes.maxTier) {
+                            val targetCount = recipe.target(next)
+                            Text(tr(recipe.goal.label) + " · " + "$reading / $targetCount")
+                            LinearProgressIndicator(progress = { (reading.toFloat() / targetCount).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth())
+                            Text("🥭 ${progress.available} / ${recipe.cost(next)}")
+                            Button(onClick = onRedeem, enabled = unlocked && !closing, modifier = Modifier.fillMaxWidth()) {
+                                Text(tr(if (tier == 0) "Comprar con mangos" else "Subir de nivel"))
+                            }
+                        }
+                    }
+                }
             }
         }
-        if (tier >= 2) MangoFrame(tier, recipe.id, lighting)
+    }
+}
+
+@Composable
+private fun MangoRecipeCard(recipe: MangoRecipe, tier: Int, progress: Int, modifier: Modifier,
+    lighting: CardLighting, canUnlock: Boolean = false, previewAngle: (() -> Float)? = null, open: ((Rect) -> Unit)? = null) {
+    var position by remember { mutableStateOf(Rect.Zero) }
+    val inactive = tier == 0 && !canUnlock
+    val dimmed = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(.53f) }) }
+    val next = (tier + 1).coerceAtMost(MangoRecipes.maxTier)
+    val ink = if (tier == 13) Color(0xFFFFEACF) else RecipeInk
+    val foil = when (tier) {
+        12 -> Color(0xFFB7ACC4)
+        13 -> Color(0xFFC4ACF5)
+        10, 11 -> Color(0xFF9BCDE4)
+        8, 9 -> Color(0xFFFFD979)
+        7 -> Color(0xFFD4CFDB)
+        6 -> Color(0xFFD99B67)
+        else -> Color(0xFFF0C784)
+    }
+    val paper = if (tier == 13) Color(0xFF282044) else RecipeCream
+    Box(modifier.aspectRatio(.70f).clip(RecipeShape)
+        .background(Brush.verticalGradient(listOf(paper, foil, paper)))
+        .then(if (open != null) Modifier.onGloballyPositioned { position = it.boundsInWindow() }
+            .clickable(role = Role.Button) { open(position) } else Modifier)) {
+        // The full illustration is blended into the paper, under both text fields.
+        Image(painterResource(recipeArt[recipe.id - 1]), null,
+            Modifier.align(Alignment.Center).fillMaxWidth(.97f).aspectRatio(1f)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+                    drawContent()
+                    drawRect(Brush.verticalGradient(0f to Color.Transparent, .12f to Color.White,
+                        .79f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                }, contentScale = ContentScale.Fit, alpha = if (inactive) .66f else 1f,
+            colorFilter = if (inactive) dimmed else null)
+        Canvas(Modifier.matchParentSize()) {
+            val c = foil.copy(alpha = if (tier == 0) .56f else .85f)
+            val y = size.height * .67f
+            val ray = Path().apply {
+                moveTo(0f, y); lineTo(size.width * .32f, y - 9.dp.toPx()); lineTo(size.width, y - 8.dp.toPx())
+                lineTo(size.width, y - 5.dp.toPx()); lineTo(size.width * .34f, y - 6.dp.toPx()); close()
+            }
+            drawPath(ray, c)
+            drawLine(ink.copy(alpha = .29f), Offset(size.width * .07f, size.height * .88f),
+                Offset(size.width * .93f, size.height * .88f), 1.dp.toPx())
+        }
+        Column(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("Receta"), Modifier.weight(1f), color = ink.copy(alpha = .78f),
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text(if (inactive) "🔒" else if (tier == 0) "◈" else tr("Nivel %s").format(tier),
+                    color = ink.copy(alpha = .84f), style = MaterialTheme.typography.labelSmall)
+            }
+            Text(recipe.title, color = ink, style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, paper.copy(alpha = .95f), paper)))
+            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(tr(recipe.goal.label), color = ink, style = MaterialTheme.typography.labelSmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("${progress.coerceAtMost(recipe.target(next))}/${recipe.target(next)}", Modifier.weight(1f),
+                    color = ink, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Text("🥭 ${recipe.cost(next)}", color = ink, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (tier >= 2) MangoFrame(tier, recipe.id, lighting, previewAngle)
+        if (previewAngle != null) Canvas(Modifier.matchParentSize()) {
+            val beam = (.5f + previewAngle() * .33f + lighting.tilt * .10f).coerceIn(.12f, .88f)
+            val intensity = if (tier >= 6) .33f else .12f
+            drawRect(Brush.linearGradient(0f to Color.Transparent, beam - .10f to Color.Transparent,
+                beam to Color.White.copy(alpha = intensity), beam + .10f to Color.Transparent, 1f to Color.Transparent,
+                start = Offset(0f, size.height), end = Offset(size.width, 0f)))
+        }
     }
 }
 
@@ -190,7 +339,7 @@ private val obsidian = listOf(0xFF11121C, 0xFF454457, 0xFFABB1DC, 0xFF0D1017)
 private val cosmic = listOf(0xFF21153F, 0xFF734CC5, 0xFFFFD5FE, 0xFF24305F)
 
 @Composable
-private fun BoxScope.MangoFrame(tier: Int, seed: Int, lighting: CardLighting) {
+private fun BoxScope.MangoFrame(tier: Int, seed: Int, lighting: CardLighting, previewAngle: (() -> Float)?) {
     val particles = remember(seed) {
         val rng = Random(seed * 557)
         List(42) { Triple(rng.nextFloat(), rng.nextFloat(), rng.nextFloat()) }
@@ -213,7 +362,7 @@ private fun BoxScope.MangoFrame(tier: Int, seed: Int, lighting: CardLighting) {
             }.map { Color(it) }
             // The highlight crosses the actual frame as the device tilts, with a gentle light sweep at rest.
             val t = lighting.time
-            val beam = (.49f + lighting.tilt * .27f + sin(t * 1.25f + seed) * .14f).coerceIn(.14f, .86f)
+            val beam = (.49f + lighting.tilt * .20f + (previewAngle?.invoke() ?: 0f) * .27f + sin(t * 1.25f + seed) * .14f).coerceIn(.14f, .86f)
             val reflected = Brush.linearGradient(0f to metal[0], beam - .12f to metal[1], beam to metal[2],
                 beam + .09f to metal[1], 1f to metal[3], start = Offset(0f, size.height), end = Offset(size.width, 0f))
             drawRoundRect(reflected, Offset(inset, inset), frameSize, corner, style = Stroke(stroke))

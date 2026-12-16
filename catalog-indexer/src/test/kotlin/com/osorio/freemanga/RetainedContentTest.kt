@@ -20,8 +20,9 @@ class RetainedContentTest{
             "WEBTOON" to """<div id="_imageList"><img class="_images" data-url="/p1.png"><img class="_images" data-url="/p2.png"></div>""",
             "MGeko" to """<img class="mgr-page" src="/p1.png"><img class="mgr-page" data-src="/p2.png">"""
         )
-        assertEquals(Sources.all.filter{it.name!="MangaDex"}.map{it.name}.toSet(),fixtures.keys)
-        for(s in Sources.all.filter{it.name!="MangaDex"}){
+        val retained = Sources.all.filter { it.name != "MangaDex" && it.name !in RegionalCatalog.names }
+        assertEquals(retained.map { it.name }.toSet(), fixtures.keys)
+        for (s in retained) {
             val path=when(s.name){"ZonaTMO"->"library/manga/42/fixture";"WEBTOON"->"en/fantasy/fixture/list?title_no=42";else->"manga/fixture"}
             val chapterPath=when(s.name){"ZonaTMO"->"view_uploads/1";"WEBTOON"->"en/fantasy/fixture/episode-1/viewer?title_no=42&episode_no=1";else->"manga/fixture/chapter-1"}
             val link=s.root+chapterPath

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.imageLoader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
@@ -281,6 +282,7 @@ class MainActivity : ComponentActivity() {
             else if (tag.label.contains(" ")) 1 else 0 }
     } }
     val allowAdult = "adult" in enabledContent
+    val titleLookup = remember { PublishedTitleLookup() }
     val wrapper = remember(allowAdult) { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http"), allowAdult) }
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
@@ -366,20 +368,20 @@ class MainActivity : ComponentActivity() {
         .filter(String::isNotBlank) else emptyList()
     val searchingCatalog = queries.isNotEmpty()
     val genreSearch = queries.any(GenreTags::recognized)
+    fun searchCatalog(title: String) = LiveCatalogSession(Sources.preferred, title, { source, requested, cursor ->
+        wrapper.searchDiscovery(source, requested, cursor, language)
+    }, pauseMs = 0L, parallelSources = Sources.preferred.size)
     val searchSession = remember(queries, language, retryCatalog, wrapper) {
-        val sources = (discoverySources + Sources.preferred).distinct()
-        CatalogSearchBatch(queries) { title ->
-            LiveCatalogSession(sources, title, { source, requested, cursor ->
-                wrapper.searchDiscovery(source, requested, cursor, language)
-            }, pauseMs = 180L)
-        }
+        CatalogSearchBatch(queries, ::searchCatalog)
     }
     var searchBatch by remember(searchSession) { mutableStateOf(LiveCatalogSession.Batch(emptyList(), true, 0, false)) }
     var searchingSources by remember(searchSession) { mutableStateOf(searchingCatalog) }
+    var aliasPage by remember(searchSession) { mutableStateOf<List<Work>>(emptyList()) }
+    var aliasPending by remember(searchSession) { mutableStateOf(queries.size == 1 && !genreSearch) }
     val emptySearchIndex = remember(language) { CatalogLocalIndex(emptyList(), language) }
-    val extraSearch by produceState(emptySearchIndex, searchBatch.works, language, zonaMetadata, correctedMetadata) {
+    val extraSearch by produceState(emptySearchIndex, searchBatch.works, aliasPage, language, zonaMetadata, correctedMetadata) {
         value = withContext(Dispatchers.Default) {
-            CatalogLocalIndex(searchBatch.works.map(::applyCorrection), language)
+            CatalogLocalIndex((searchBatch.works + aliasPage).map(::applyCorrection), language)
         }
     }
     val rankedPopular by produceState(emptyList<Work>(), popularWorks, homeIndex, enabledContent, zonaMetadata, correctedMetadata) {
@@ -413,6 +415,20 @@ class MainActivity : ComponentActivity() {
     }
     val hiddenSearch = remember(results, enabledContent, zonaMetadata, correctedMetadata) {
         results.any { !enabledContent.containsAll(ContentPreferences.restrictions(applyCorrection(it))) }
+    }
+    val directResults by rememberUpdatedState(results.isNotEmpty())
+    LaunchedEffect(searchSession) {
+        val requested = queries.singleOrNull()?.takeUnless { genreSearch } ?: return@LaunchedEffect
+        try {
+            delay(950)
+            if (directResults) return@LaunchedEffect
+            val names = titleLookup.queryNames(requested)
+                .filterNot { CatalogPolicy.titleKey(it) == CatalogPolicy.titleKey(requested) }.take(2)
+            if (directResults || names.isEmpty()) return@LaunchedEffect
+            CatalogSearchBatch(names, ::searchCatalog).next { batch ->
+                aliasPage = batch.works.map { it.copy(aliases = it.aliases + requested) }
+            }
+        } finally { aliasPending = false }
     }
     fun sameSavedEdition(a: Work, b: Work) = ReadingLanguages.code(a.language) == ReadingLanguages.code(b.language) &&
         (homeIndex.identity.same(a, b) || searchIndex.identity.same(a, b) || EditionCompatibility.sameWork(a, b))
@@ -676,28 +692,32 @@ class MainActivity : ComponentActivity() {
             val candidates = ReadingLanguages.sources(currentLocale)
             val seed = work.copy(aliases = (work.aliases + known.filter { EditionCompatibility.sameWork(work, it) }
                 .flatMap { listOf(it.title) + it.aliases }).distinct())
-            val dex = candidates.first { it.name == "MangaDex" }
-            val dexAliases = kotlinx.coroutines.CompletableDeferred<List<Work>>()
-            launch {
-                val matches = if (work.source == dex.name) listOf(work) else
-                    withTimeoutOrNull(12_000) { wrapper.relatedEditions(dex, seed, currentLocale) }.orEmpty()
-                dexAliases.complete(matches.filter { EditionCompatibility.sameWork(seed, it) })
-                matches.forEach { if (CatalogStore.workKey(it) != rootKey) launch { collect(it, seed) } }
+            val languageChange = requestedReaderLanguage ||
+                (ReadingLanguages.code(seed.language) != null && !ReadingLanguages.same(seed.language, currentLocale))
+            val lookup = async {
+                if (languageChange || candidates.any { source -> known.none {
+                    it.source == source.name && ReadingLanguages.same(it.language, currentLocale)
+                } }) {
+                    titleLookup.names(inspectedWork ?: seed).forLanguage(currentLocale)
+                } else emptyList()
             }
-            candidates.filter { it != dex }.forEach { source ->
+            fun withNames(names: List<String>): Work = seed.copy(aliases = (names + seed.aliases).distinct())
+            candidates.forEach { source ->
+                if (source.name == "MangaDex" && seed.source == source.name) return@forEach
+                if (known.any { it.source == source.name && ReadingLanguages.same(it.language, currentLocale) }) return@forEach
                 launch {
-                    val direct = if (known.any { it.source == source.name && ReadingLanguages.same(it.language, currentLocale) })
-                        emptyList() else withTimeoutOrNull(12_000) { wrapper.relatedEditions(source, seed, currentLocale) }.orEmpty()
-                    if (direct.isNotEmpty()) {
-                        direct.forEach { launch { collect(it, seed) } }
-                    } else if (known.none { it.source == source.name && ReadingLanguages.same(it.language, currentLocale) }) {
-                        val aliases = dexAliases.await()
-                        val additional = aliases.flatMap { listOf(it.title) + it.aliases }
-                            .filter { CatalogPolicy.titleKey(it) !in EditionCompatibility.titles(seed) }.distinct()
-                        if (additional.isNotEmpty()) {
-                            val anchor = seed.copy(title = additional.first(), aliases = additional.drop(1) + listOf(seed.title) + seed.aliases)
-                            val editions = withTimeoutOrNull(12_000) { wrapper.relatedEditions(source, anchor, currentLocale) }.orEmpty()
-                            editions.forEach { launch { collect(it, anchor) } }
+                    val publishedNames = if (languageChange) lookup.await() else emptyList()
+                    val first = withNames(publishedNames)
+                    val direct = withTimeoutOrNull(10_000) {
+                        wrapper.relatedEditions(source, first, currentLocale, publishedNames)
+                    }.orEmpty()
+                    direct.forEach { launch { collect(it, first) } }
+                    if (!languageChange && direct.isEmpty()) {
+                        val published = lookup.await().filter { CatalogPolicy.titleKey(it) !in EditionCompatibility.titles(seed) }
+                        if (published.isNotEmpty()) {
+                            val named = withNames(published)
+                            val editions = withTimeoutOrNull(8_000) { wrapper.relatedEditions(source, named, currentLocale, published) }.orEmpty()
+                            editions.forEach { launch { collect(it, named) } }
                         }
                     }
                 }
@@ -710,7 +730,7 @@ class MainActivity : ComponentActivity() {
             val remaining = Sources.preferred.filterNot { it in ReadingLanguages.sources(currentLocale) }
             coroutineScope {
                 remaining.forEach { source -> launch {
-                    val locale = listOf("es", "en", "fr", "zh").firstOrNull { ReadingLanguages.sourceSupports(source, it) }
+                    val locale = ReadingLanguages.labels.keys.firstOrNull { ReadingLanguages.sourceSupports(source, it) }
                         ?: return@launch
                     val editions = withTimeoutOrNull(10_000) { wrapper.relatedEditions(source, seed, locale) }.orEmpty()
                     editions.forEach { launch { collect(it, seed) } }
@@ -934,7 +954,7 @@ class MainActivity : ComponentActivity() {
                             onOpenWork = { rememberSearch(groupQuery); selectBook(it) }, isSaved = ::isSaved,
                             onSave = ::toggleWork, enabledContent = enabledContent, known = homeIndex.identity)
                     } else {
-                        MangaSearchResults(rankedResults, queries, hiddenSearch, searchingSources || (genreSearch && feedLoading),
+                        MangaSearchResults(rankedResults, queries, hiddenSearch, searchingSources || aliasPending || (genreSearch && feedLoading),
                             searchBatch.hasMore || (genreSearch && feedBatch.hasMore), searchBatch.unavailable > 0,
                             { if (searchBatch.hasMore) moreSearch() else if (genreSearch) moreFeed() }, { retryCatalog++ },
                             ::isSaved, { work -> rememberSearch(query); selectBook(work) }, ::toggleWork)
