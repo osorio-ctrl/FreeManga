@@ -39,7 +39,7 @@ class CatalogPolicyTest {
         assertEquals(2,CatalogPolicy.unique(listOf(a,a.copy(url="https://other.example/manga/a"))).size)
     }
     @Test fun ignoreAdvertiserLinks() {
-        val source=Sources.all.first()
+        val source=Sources.all.first { it.name == "Uchuujin Mangas" }
         val html="""<html lang="ja"><body><a href="/manga/forest" title="森">森</a><aside><a href="/manga/ad">森</a></aside><a href="https://ads.example/manga/a">森</a></body></html>"""
         val rows=PublicHtmlExtractor.parse(html,source,"森")
         assertEquals(1,rows.size)

@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 class CatalogNavigationTest{
     @Test fun followsPublishedNext(){
-        val source=Sources.all.first()
+        val source=Sources.all.first { it.name == "Uchuujin Mangas" }
         val url=source.root+"catalog?page=1"
         val doc=Jsoup.parse("""<nav class="pagination"><a rel="next" href="https://example.com/catalog?page=2">Next</a><a href="/catalog?page=2">Siguiente</a></nav>""",url)
         assertEquals(source.root+"catalog?page=2",CatalogNavigation.next(doc,source,url))
