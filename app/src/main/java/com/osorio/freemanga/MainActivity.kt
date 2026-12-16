@@ -460,9 +460,9 @@ class MainActivity : ComponentActivity() {
     }
     val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
     Box(Modifier.fillMaxSize()){
-    Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp) else Modifier),containerColor=Cream,bottomBar={
+    Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp).clearAndSetSemantics{} else Modifier),containerColor=Cream,bottomBar={
         Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()){
-            if(tab==0&&pager.settledPage in 0..1&&!search){
+            if(tab==0&&pager.settledPage in 0..1){
                 BottomSearchBar(onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
             }
             Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
@@ -496,7 +496,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,beyondViewportPageCount=1){page->
+            HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,beyondViewportPageCount=1,userScrollEnabled=!search){page->
                 when(page){
                     0,1->HomeCatalog(homeIndex,false,"",
                         feedLoading,hasMore=feedBatch.hasMore,unavailable=feedBatch.unavailable,capped=feedBatch.capped,

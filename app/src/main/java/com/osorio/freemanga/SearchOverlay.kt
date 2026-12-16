@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -80,6 +82,8 @@ internal class SearchHistory(context:Context){
     val ink=Color(0xFFF8F5EF)
     val theme=LocalReaderTheme.current
     val requester=remember{FocusRequester()}
+    val keyboard=LocalSoftwareKeyboardController.current
+    LaunchedEffect(active){if(active){delay(100);requester.requestFocus();keyboard?.show()}}
     var task by remember{mutableStateOf<Job?>(null)}
     var pendingFile by remember{mutableStateOf<File?>(null)}
     val latestArchive by rememberUpdatedState(archive)
@@ -125,6 +129,7 @@ internal class SearchHistory(context:Context){
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.76f*progress))){
+        Box(Modifier.matchParentSize().clickable(interactionSource=remember{MutableInteractionSource()},indication=null){keyboard?.hide()})
         if(active||progress>0f)Column(Modifier.fillMaxSize().graphicsLayer{alpha=progress}.safeDrawingPadding().imePadding().padding(horizontal=16.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick=onClose){Icon(Icons.Outlined.ArrowBack,tr("Volver"),tint=ink)}
@@ -137,7 +142,7 @@ internal class SearchHistory(context:Context){
                         focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,
                         focusedIndicatorColor=theme.accent,unfocusedIndicatorColor=ink.copy(alpha=.35f),cursorColor=ink),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
-                    keyboardActions=KeyboardActions(onSearch={history.record(query)}))
+                    keyboardActions=KeyboardActions(onSearch={history.record(query);keyboard?.hide()}))
                 IconButton(enabled=!busy,onClick={
                     val intent=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         .putExtra(RecognizerIntent.EXTRA_LANGUAGE,when(language){"pt"->"pt-BR";"en"->"en-US";else->"es"})

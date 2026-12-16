@@ -46,7 +46,7 @@ internal object TemporaryVisualSearch{
             // Approximate near-duplicate covers only, bounded and cache-only.
             // Never initiate dozens of network requests for a photograph.
             val target=fingerprint(bitmap)
-            val candidates=(archive.findTitles(q).take(24).takeIf{q.isNotBlank()}.orEmpty()+archive.works.take(100)).distinctBy{it.url}.take(100)
+            val candidates=((if(q.isNotBlank())archive.findTitles(q).take(24) else emptyList())+archive.works.take(100)).distinctBy{it.url}.take(100)
             val ranked=mutableListOf<Pair<Work,Int>>()
             for(w in candidates){
                 ensureActive()
@@ -54,7 +54,8 @@ internal object TemporaryVisualSearch{
                 val req=ImageRequest.Builder(context).data(cover).size(96,128).allowHardware(false)
                     .networkCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.READ_ONLY).memoryCachePolicy(CachePolicy.READ_ONLY).build()
                 val result=context.imageLoader.execute(req) as? SuccessResult?:continue
-                val hash=fingerprint(result.drawable.toBitmap(32,32))
+                val thumbnail=result.drawable.toBitmap(32,32)
+                val hash=fingerprint(thumbnail)
                 val distance=java.lang.Long.bitCount(target xor hash)
                 if(distance<=10)ranked.add(w to distance)
             }
