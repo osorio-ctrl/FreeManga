@@ -1,64 +1,89 @@
-name: Identify exact public reader formats and availability
+name: Check FreeManga search and reader on Android 17
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
 permissions:
   contents: read
 jobs:
-  probe:
-    runs-on: ubuntu-latest
-    timeout-minutes: 4
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - run: |
-          python - <<'PY'
-          import concurrent.futures, html.parser, json, re, urllib.request as u, urllib.parse as p, urllib.error
-          Z='https://zonatmo.org'
-          A='https://api.mangadex.org'
-          def get(url,referer=None,limit=8_000_000,headers=False):
-              request=u.Request(url,headers={'User-Agent':'FreeManga/0.2 (public catalog client)','Accept':'application/json' if url.startswith(A) else 'text/html'})
-              if referer: request.add_header('Referer',referer)
-              try:
-                  with u.urlopen(request,timeout=12) as r: return r.status,r.headers.get('Content-Type'),r.read(limit)
-              except urllib.error.HTTPError as e: return e.code,e.headers.get('Content-Type'),b''
-              except Exception as e: return str(e),'',b''
-          class Scan(html.parser.HTMLParser):
-              def __init__(self):
-                  super().__init__(); self.relevant=[]; self.uploads=[]; self.images=[]; self.parents=[]
-              def handle_starttag(self,tag,attrs):
-                  a=dict(attrs)
-                  if 'data-chapter-number' in a or any('page-count' in k or 'total-pages' in k for k in a): self.relevant.append((tag,a))
-                  if '/view_uploads/' in a.get('href',''): self.uploads.append((tag,a))
-                  if tag=='img' and '/chapters/' in a.get('src',''):
-                      if len(self.images)<2: self.parents.append(self.get_starttag_text()[:700])
-                      self.images.append(a)
-          def zone(title):
-              urls=[Z+'/library/manga/32648/mayori-no-gakkou',Z+'/view_uploads/1052541'] if title=='Mayori no Gakkou' else [Z+'/biblioteca?'+p.urlencode({'filter_by':'title','title':q}) for q in [title,'Bare-Knuckle High Disciplinary Committee','Sutegoro']]
-              for url in urls:
-                  st,m,body=get(url); text=body.decode(errors='replace'); parser=Scan(); parser.feed(text)
-                  print('zone',url,st,'challenge marker', 'cf-chl-' in text.lower(),'chapter rows',parser.relevant[:3],'upload links',parser.uploads[:3], 'result works',sorted(set(re.findall(r'/library/[^/"]+/\d+/[^" ]+',text)))[:8])
-                  if parser.images:
-                      print('zone reader',len(parser.images),'nodes',parser.parents)
-                      for idx in [0,1,len(parser.images)//2,len(parser.images)-1]:
-                          asset=p.urljoin(url,parser.images[idx]['src'])
-                          print('zone panel',idx+1,p.urlparse(asset).hostname,get(asset,url,32)[:2])
-          def dex(title):
-              st,_,data=get(A+'/manga?'+p.urlencode({'title':title,'limit':3}))
-              for item in json.loads(data or b'{}').get('data',[]):
-                  print('dex series',title,item['id'],item['attributes']['availableTranslatedLanguages'],item['attributes']['links'])
-                  for external in [None,'1','0']:
-                      q={'limit':100,'offset':0,'order[volume]':'asc','order[chapter]':'asc','contentRating[]':['safe','suggestive','erotica','pornographic']}
-                      if external is not None:q['includeExternalUrl']=external
-                      code,_,data=get(A+'/manga/'+item['id']+'/feed?'+p.urlencode(q,doseq=True))
-                      rows=json.loads(data or b'{}')
-                      chapters=[(r['id'],r['attributes']) for r in rows.get('data',[]) if not r['attributes'].get('externalUrl')]
-                      print('dex feed',title,external,code,rows.get('total'),[(i,a['translatedLanguage'],a['pages'],a.get('chapter')) for i,a in chapters])
-                      if external!='1':continue
-                      for id,a in chapters[:3]:
-                          if a['pages']==0:continue
-                          code,_,data=get(A+'/at-home/server/'+id+'?forcePort443=true')
-                          payload=json.loads(data or b'{}')
-                          print('dex manifest',title,code,p.urlparse(payload.get('baseUrl','')).hostname,len(payload.get('chapter',{}).get('data',[])))
-          with concurrent.futures.ThreadPoolExecutor() as pool:
-              jobs=[pool.submit(f,t) for t in ['Mayori no Gakkou','Sutegoro Koukou Fuuki Iin'] for f in [zone,dex]]
-              for job in jobs: job.result()
+      - name: Prepare signed APK upgrade and search smoke test
+        run: |
+          sudo chmod a+rw /dev/kvm
+          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-158/FreeManga.apk -o /tmp/previous.apk
+          cat >/tmp/freemanga-reader-search.py <<'PY'
+          import re, subprocess, time, xml.etree.ElementTree as ET
+          def adb(*args):
+              return subprocess.check_output(["adb", *args], timeout=32).decode(errors="replace")
+          def ui():
+              adb("shell","uiautomator","dump","/sdcard/freemanga.xml")
+              return ET.fromstring(adb("exec-out","cat","/sdcard/freemanga.xml"))
+          def bounds(n):
+              return list(map(int,re.findall(r"\d+",n.get("bounds"))))
+          def pick(*words, limit=7, prefix=False):
+              for _ in range(limit):
+                  try:
+                      nodes=list(ui().iter("node"))
+                      for node in nodes:
+                          value=node.get("text") or node.get("content-desc") or ""
+                          if any(value.startswith(word) if prefix else value==word for word in words):
+                              return node
+                  except (ET.ParseError,subprocess.SubprocessError): pass
+                  time.sleep(1)
+              raise AssertionError(str(words)+" found "+str([(n.get("text"),n.get("content-desc")) for n in nodes if n.get("text") or n.get("content-desc")])[:2500])
+          def tap(*words, **kwargs):
+              a,b,c,d=bounds(pick(*words,**kwargs))
+              adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
+              time.sleep(.7)
+          tap("Account","Cuenta","Conta")
+          tap("Settings","Ajustes","Configurações")
+          tap("App language","Idioma de la aplicación","Idioma do aplicativo")
+          tap("Español")
+          tap("Inicio","Home")
+          tap("Mangas","Manga")
+          pick("Tipo de obra","Series type")
+          tap("Buscar por título o género","Search by title or genre")
+          pick("Cerrar búsqueda","Close search")
+          adb("shell","input","text","Mayori%sno%sGakkou")
+          tap("Mayori no Gakkou",limit=14)
+          pick("Página 1",limit=16)
+          time.sleep(5)
+          print("Opened published Mayori no Gakkou pages in the integrated reader")
+          adb("shell","input","keyevent","4")
+          tap("Cerrar búsqueda","Close search")
+          tap("Buscar por título o género","Search by title or genre")
+          pick("Mayori no Gakkou")
+          row=pick("Mayori no Gakkou")
+          a,b,c,d=bounds(row)
+          if a > 200: a=75
+          y=str((b+d)//2)
+          adb("shell","input","swipe","150",y,"880",y,"340")
+          time.sleep(.85)
+          if any((n.get("text") or "")=="Mayori no Gakkou" for n in ui().iter("node")):
+              raise AssertionError("History entry still visible after swipe")
+          print("Search opened, saved a title, and removed it with a swipe")
           PY
+      - name: Verify reader and search gestures
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: "37.0"
+          arch: x86_64
+          target: default
+          cores: 4
+          ram-size: 3072M
+          emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
+          emulator-boot-timeout: 210
+          script: |
+            adb install /tmp/previous.apk
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            timeout 550 bash -c 'until curl -fsSL --max-time 70 https://github.com/osorio-ctrl/FreeManga/releases/download/android-159/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            adb install -r /tmp/updated.apk
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=159'
+            adb shell am force-stop com.osorio.freemanga
+            adb logcat -c
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            python /tmp/freemanga-reader-search.py || { adb logcat -d -b crash; exit 1; }
+            adb shell pidof com.osorio.freemanga
+            adb logcat -d -b crash
