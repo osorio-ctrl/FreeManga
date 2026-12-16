@@ -1,7 +1,7 @@
-name: Compare historical FreeManga versions
+name: Diagnose FreeManga catalog hydration
 on:
   push:
-    branches: [diagnostics/android-launch]
+    branches: [diagnostics/catalog-first-load]
 permissions:
   contents: read
 jobs:
@@ -38,7 +38,7 @@ jobs:
           pkg=com.osorio.freemanga
           adb root
           adb wait-for-device
-          for version in 107 113 115 127 129 130 132 134 136 137 138 139 140 142; do
+          for version in 142; do
             echo "====== BUILD $version ======"
             curl -fsSL --max-time 45 "https://github.com/osorio-ctrl/FreeManga/releases/download/android-$version/FreeManga.apk" -o /tmp/probe.apk || continue
             adb uninstall "$pkg" >/dev/null 2>&1 || true
@@ -49,12 +49,13 @@ jobs:
             if adb shell pidof "$pkg" >/dev/null; then
               timeout 12 python /tmp/check-ui.py tab || true
               timeout 12 python /tmp/check-ui.py count || true
-              sleep 10
+              sleep 30
               timeout 12 python /tmp/check-ui.py count || true
             fi
             adb logcat -d -b crash | grep -E 'FATAL EXCEPTION|Process: com.osorio.freemanga|IndexOutOfBoundsException|PopularCoverFlow|SQLiteException' | head -14
             adb shell pidof "$pkg" >/dev/null && echo "OPEN build $version" || echo "CLOSED build $version"
             addr="/data/data/$pkg/databases/catalog-v1.db"
+            adb logcat -d -s FreeManga:V SQLiteLog:V AndroidRuntime:E | tail -60
             adb shell am force-stop "$pkg"
             rm -f /tmp/catalog.db /tmp/catalog.db-wal /tmp/catalog.db-shm
             if adb pull "$addr" /tmp/catalog.db >/dev/null 2>&1; then
