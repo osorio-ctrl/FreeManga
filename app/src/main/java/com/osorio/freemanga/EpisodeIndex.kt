@@ -30,7 +30,7 @@ object EpisodeIndex {
             if(Sources.match(url)!=source)return@mapNotNull null
             val u=url.toHttpUrlOrNull()?:return@mapNotNull null
             if(CatalogPolicy.canonical(url)==CatalogPolicy.canonical(work.url))return@mapNotNull null
-            val title=a.selectFirst(".chapter-title, .episode-title, .chapternum")?.text().orEmpty()
+            val title=a.selectFirst(".chapter-title, .episode-title, .chapternum, .chapter-name, .chapter-number")?.text().orEmpty()
                 .ifBlank{a.attr("title")}.ifBlank{a.text()}.trim().take(240)
             val n=when(source.name){
                 "Naver Webtoon" -> {
@@ -51,9 +51,12 @@ object EpisodeIndex {
                     val marked=label.find(a.attr("title") + " " + title)?.groupValues?.get(1)
                     val path=pathNumber.find(u.encodedPath)?.groupValues?.get(1)
                     if(!sameSeries && !context)return@mapNotNull null
-                    val numberedRow = a.closest("[data-num], [data-chapterno], [data-chapter-number]")
-                    val rowNumber = numberedRow?.let { row -> row.attr("data-num").ifBlank { row.attr("data-chapterno") }.ifBlank{row.attr("data-chapter-number")} }
-                    num(marked?:path?:rowNumber?:if(sameSeries)u.pathSegments.lastOrNull() else null)
+                    val numberedRow = a.closest("[data-num], [data-chapterno], [data-chapter-number], [data-chapter]")
+                    val rowNumber = numberedRow?.let { row -> row.attr("data-num").ifBlank { row.attr("data-chapterno") }.ifBlank{row.attr("data-chapter-number")}.ifBlank{row.attr("data-chapter")} }?.takeIf{it.isNotBlank()}
+                    // Some public lists use just "12.5" rather than "Chapter 12.5".
+                    // Require a dedicated chapter container for bare numeric anchor text.
+                    val bare=title.takeIf{chapterList&&it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
+                    num(marked?:path?:rowNumber?:bare?:if(sameSeries)u.pathSegments.lastOrNull() else null)
                 }
             }?:return@mapNotNull null
             val lang=a.attr("hreflang").takeIf{it.isNotBlank()}?:pageLang
