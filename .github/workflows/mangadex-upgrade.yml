@@ -1,4 +1,4 @@
-name: Verify card dimming and horizontal reader gestures
+name: Verify an English-only WEBTOON episode with Spanish selected
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -12,21 +12,17 @@ jobs:
       - name: Download the verified release and prepare the Android script
         run: |
           sudo chmod a+rw /dev/kvm
-          python -m pip install --quiet pillow
           for version in {1..36}; do
-            if curl -fsSL --max-time 45 https://github.com/osorio-ctrl/FreeManga/releases/download/android-174/FreeManga.apk -o /tmp/freemanga.apk; then
+            if curl -fsSL --max-time 45 https://github.com/osorio-ctrl/FreeManga/releases/download/android-175/FreeManga.apk -o /tmp/freemanga.apk; then
               break
             fi
             sleep 10
           done
           unzip -tqq /tmp/freemanga.apk
           cat >/tmp/reader-only.py <<'PY'
-          import io
           import re
-          from PIL import Image, ImageStat
           import subprocess
           import sys
-          import traceback
           import time
           import xml.etree.ElementTree as ET
           
@@ -77,135 +73,30 @@ jobs:
               time.sleep(.5)
               return x,y
           
-          def benchmark(version):
-              launch()
-              steps = []
-              def visit(*labels):
-                  steps.append(tap(*labels))
-              visit("Manga", "Mangas")
-              visit("News", "Noticias")
-              visit("Library", "Biblioteca")
-              visit("History", "Historial")
-              visit("Account", "Cuenta")
-              visit("Groups", "Grupos")
-              visit("Settings", "Ajustes")
-              visit("Profile", "Perfil")
-              visit("Home", "Inicio")
-              adb("shell","dumpsys","gfxinfo",PACKAGE,"reset")
-              command = " ; ".join(f"input tap {x} {y} ; sleep .52" for x,y in steps)
-              for _ in range(3):
-                  adb("shell",command)
-              report = adb("shell","dumpsys","gfxinfo",PACKAGE)
-              found = [line.strip() for line in report.splitlines() if any(k in line for k in (
-                  "Total frames rendered:", "Janky frames:", "50th percentile:", "90th percentile:", "95th percentile:",
-                  "Number Missed Vsync:", "Number Slow UI thread:", "Number Slow bitmap uploads:"))]
-              assert found, report[:1000]
-              print(f"Navigation version {version}: visited all 8 tabs",flush=True)
-              for line in found: print(f"[gfxinfo {version}] {line}",flush=True)
-          
-          def verify_reader():
-              tap("Search by title or genre","Buscar por título o género")
-              time.sleep(1.6)
-              adb("shell","input","text","mazmorra")
-              tap("Quiero matar a mi esposa en la mazmorra", "Yome wo Dungeon de Koroshitai")
-              dims = re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))
-              w,h = map(int,dims[-1])
-              time.sleep(7)
-              for _ in range(3):
-                  displayed = nodes()
-                  immersive = any("Viewing full screen" in names(n) for n in displayed)
-                  got_it = next((n for n in displayed if "Got it" in names(n)), None)
-                  if immersive and got_it is not None:
-                      x, y = center(got_it)
-                      adb("shell", "input", "tap", str(x), str(y))
-                      time.sleep(.7)
-                  else:
-                      break
-              def swipe(reverse=False):
-                  a,b=(int(w*.12),int(w*.87))
-                  if reverse: a,b=b,a
-                  adb("shell","input","swipe",str(a),str(int(h*.57)),str(b),str(int(h*.57)),"520")
-                  time.sleep(.5)
-              swipe()
-              locate("Exit reader","Salir del lector")
-              tap("Español", prefix=True)
-              locate("Cap. 2 · Muy hermosa · AnimeBbg", "Cap. 2",prefix=True, limit=12)
-              swipe(reverse=True)
-              assert not any(label in ("Exit reader","Salir del lector") for node in nodes() for label in names(node))
-              swipe()
-              tap("Cap. 2 · Muy hermosa · AnimeBbg", "Cap. 2",prefix=True)
-              locate("Página 1",limit=10)
-              swipe()
-              tap("Paged", "Por página")
-              locate("Página 1", limit=10)
-              swipe()
-              assert not any(label in ("Exit reader", "Salir del lector") for node in nodes() for label in names(node)), "inside swipe opened settings"
-              adb("shell","input","swipe",str(int(w*.15)),"26",str(int(w*.83)),"26","520")
-              locate("Exit reader", "Salir del lector")
-              print("Reader: Spanish chapter 2 opened. The image receives page swipes and the margin opens settings.",flush=True)
-          
-          def verify_webtoon():
-              launch()
-              tap("Search by title or genre","Buscar por título o género")
-              time.sleep(1)
-              adb("shell","input","text","goblin%sinc")
-              tap("Goblin Inc.", "Goblin Inc", limit=12)
-              dims = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
-              w, h = map(int, dims[-1])
-              time.sleep(5)
-              try:
-                  tap("Choose source or chapter", "Elegir fuente o capítulo", limit=2)
-              except AssertionError:
-                  adb("shell", "input", "swipe", str(int(w*.12)), "26",
-                      str(int(w*.87)), "26", "520")
-              tap("Español", prefix=True)
-              tap("🇺🇸 English", limit=12)
-              locate("Página 1", limit=12)
-              adb("shell", "input", "swipe", str(int(w*.12)), "26",
-                  str(int(w*.87)), "26", "520")
-              spanish = locate("Español", prefix=True)
-              assert spanish.get("selected") == "true", spanish.attrib
-              print("WEBTOON: public English episode opened without changing Spanish preference.", flush=True)
-          
-          def verify_card():
-              launch()
-              tap("Account", "Cuenta")
-              tap("Profile", "Perfil")
-              w,h = map(int,re.findall(r"(\d+)x(\d+)", adb("shell","wm","size"))[-1])
-              for _ in range(9):
-                  try:
-                      card = locate("Parfait de mango", limit=1)
-                      break
-                  except AssertionError:
-                      adb("shell","input","swipe",str(w//2),str(int(.78*h)),str(w//2),str(int(.34*h)),"460")
-                      time.sleep(.6)
-              else:
-                  raise AssertionError("Card not visible")
-              def top_luminance():
-                  data = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=20)
-                  frame = Image.open(io.BytesIO(data)).convert("L")
-                  return ImageStat.Stat(frame.crop((int(.35*w), 4, int(.65*w), 34))).mean[0]
-              before = top_luminance()
-              x,y = center(card)
-              adb("shell","input","tap",str(x),str(y))
-              locate("Card requirements", "Requisitos de la carta", "Requisitos da carta", limit=5)
-              time.sleep(.5)
-              after = top_luminance()
-              print(f"Recipe preview upper system bar luminance {before:.1f} → {after:.1f}", flush=True)
-              assert after < before * .8, (before, after)
-          
-          failures = []
-          for check in (verify_card, verify_reader, verify_webtoon):
-              try:
-                  launch()
-                  check()
-              except Exception:
-                  failures.append(check.__name__)
-                  traceback.print_exc()
-          assert not failures, failures
+          launch()
+          tap("Account", "Cuenta")
+          tap("Settings", "Ajustes")
+          tap("App language", "Idioma de la aplicación")
+          tap("    Español", "Español")
+          tap("Home", "Inicio")
+          tap("Buscar por título o género")
+          time.sleep(1)
+          adb("shell", "input", "text", "goblin%sinc")
+          tap("Goblin Inc.", "Goblin Inc", limit=12)
+          tap("Elegir fuente o capítulo", limit=14)
+          before = locate("Español", prefix=True)
+          assert before.get("selected") == "true", before.attrib
+          tap("🇺🇸 English", limit=12)
+          locate("Página 1", limit=12)
+          dims = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+          w,h = map(int,dims[-1])
+          adb("shell", "input", "swipe", str(int(w*.15)), str(h//2), str(int(w*.83)), str(h//2), "520")
+          after = locate("Español", prefix=True)
+          assert after.get("selected") == "true", after.attrib
+          print("WEBTOON: public English episode opened without changing Spanish preference.", flush=True)
           PY
           python -m py_compile /tmp/reader-only.py
-      - name: Exercise the navigation, Spanish chapter index and English fallback
+      - name: Open the public episode from its per-chapter language option
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "36"
