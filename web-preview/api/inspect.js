@@ -66,7 +66,7 @@ function parseSeries(html,url,name){
   else if(name==="WEBTOON"){if(!u.pathname.endsWith("/viewer")||!id(url)||id(u)!==id(url))return;n=number(u.searchParams.get("episode_no"))}
   else {
    const sameSeries=u.pathname.startsWith(url.pathname.replace(/\/$/,"")+"/");
-   const context=p.rows&&a.closest(p.rows).length||a.parents().slice(0,3).toArray().some(v=>/chapter|episode|capitulo/i.test($(v).attr("class")||""));
+   const context=p.rows&&a.closest(p.rows).length||a.parents().slice(0,3).toArray().some(v=>/chapter|episode|capitulo/i.test($(v).attr("class")||""))||(name==="Manga Oni"&&a.find(".entry-title .timeago[data-num]").length>0);
    if(!sameSeries&&!context)return;
    const t=a.find(".chapter-title,.episode-title,.chapternum,.chapter-name,.chapter-number").first().text().trim()||a.attr("title")||a.text().trim();
    const row=a.closest("[data-num],[data-chapterno],[data-chapter-number],[data-chapter]");
@@ -130,7 +130,7 @@ module.exports=async(req,res)=>{
    const $=load(series.body);
    report.oniLayout=$("[data-chapter-number],[data-chapter],[data-num],[data-chapterno]").slice(0,12).map((i,e)=>{
     const n=$(e);const parents=n.parents().slice(0,3).map((j,p)=>({tag:p.tagName,classes:$(p).attr("class")||""})).get();
-    const anchors=n.is("a")?n.add(n.find("a")):n.find("a");
+    const anchors=n.is("a")?n.add(n.find("a")):n.find("a").add(n.closest("a[href]"));
     return {tag:e.tagName,classes:n.attr("class")||"",attributeNames:Object.keys(e.attribs||{}),parents,
       anchors:anchors.map((j,a)=>{const raw=$(a).attr("href")||"";const u=parsed(raw,series.finalUrl);return {attributeNames:Object.keys(a.attribs||{}),hrefType:!raw?"missing":raw.startsWith("#")?"fragment":raw.startsWith("javascript:")?"javascript":u?(same(u,domain)?"same-host":"external"):"invalid",path:u&&same(u,domain)?u.pathname.replace(/\d+/g,":id").slice(0,120):null}}).get(),
       controls:n.find("button").map((j,a)=>({attributeNames:Object.keys(a.attribs||{})})).get()};
