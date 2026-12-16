@@ -1,4 +1,4 @@
-name: Verify chapter two and the reverse reader gesture
+name: Verify navigation and multilingual reader
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -7,12 +7,18 @@ permissions:
 jobs:
   reader:
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: 14
     steps:
       - name: Download the verified release and prepare the Android script
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-172/FreeManga.apk -o /tmp/freemanga.apk
+          for version in {1..36}; do
+            if curl -fsSL --max-time 45 https://github.com/osorio-ctrl/FreeManga/releases/download/android-173/FreeManga.apk -o /tmp/freemanga.apk; then
+              break
+            fi
+            sleep 10
+          done
+          unzip -tqq /tmp/freemanga.apk
           cat >/tmp/reader-only.py <<'PY'
           import re
           import subprocess
@@ -126,11 +132,36 @@ jobs:
               locate("Página 1",limit=10)
               print("Reader: chapter 2 available in Spanish; reverse swipe closes menu; image view opened.",flush=True)
           
+          def verify_webtoon():
+              launch()
+              tap("Search by title or genre","Buscar por título o género")
+              time.sleep(1)
+              adb("shell","input","text","goblin%sinc")
+              tap("Goblin Inc.", "Goblin Inc", limit=12)
+              dims = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+              w, h = map(int, dims[-1])
+              time.sleep(5)
+              try:
+                  tap("Choose source or chapter", "Elegir fuente o capítulo", limit=2)
+              except AssertionError:
+                  adb("shell", "input", "swipe", str(int(w*.12)), str(int(h*.57)),
+                      str(int(w*.87)), str(int(h*.57)), "520")
+              tap("Español", prefix=True)
+              tap("🇺🇸 English", limit=12)
+              locate("Página 1", limit=12)
+              adb("shell", "input", "swipe", str(int(w*.12)), str(int(h*.57)),
+                  str(int(w*.87)), str(int(h*.57)), "520")
+              spanish = locate("Español", prefix=True)
+              assert spanish.get("selected") == "true", spanish.attrib
+              print("WEBTOON: public English episode opened without changing Spanish preference.", flush=True)
+          
           launch()
+          benchmark(173)
           verify_reader()
+          verify_webtoon()
           PY
           python -m py_compile /tmp/reader-only.py
-      - name: Open the Spanish chapter and close the settings by swiping left
+      - name: Exercise the navigation, Spanish chapter index and English fallback
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "36"
