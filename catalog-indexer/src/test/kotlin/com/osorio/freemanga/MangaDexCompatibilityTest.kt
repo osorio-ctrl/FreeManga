@@ -73,22 +73,22 @@ class MangaDexCompatibilityTest {
 
     @Test fun mixedChapterListsKeepNativeChaptersOnly() = runBlocking {
         val adapter = MangaDexExtractor(client { req ->
+            assertNull(req.url.queryParameter("includeExternalUrl"))
             reply(req, """{"total":2,"data":[
                 {"id":"$id","attributes":{"chapter":"1","pages":3,"externalUrl":"https://reader.example.org/chapter"}},
                 {"id":"$alternate","attributes":{"chapter":"2","pages":2,"translatedLanguage":"es","externalUrl":null}}
             ]}""")
         })
-        assertEquals(listOf("2"), adapter.chapters(work).chapters.map { it.number })
+        val previouslyHidden = work.copy(ranks = mapOf("publisher:external-only" to 1))
+        assertFalse(MangaDexSupport.hidden(previouslyHidden))
+        assertEquals(listOf("2"), adapter.chapters(previouslyHidden).chapters.map { it.number })
     }
 
     @Test fun anExternalEpisodeCanUseAnExistingReader() = runBlocking {
         val adapter = MangaDexExtractor(client { req ->
-            when (req.url.queryParameter("includeExternalUrl")) {
-                "0" -> reply(req, """{"total":0,"data":[]}""")
-                "1" -> reply(req, """{"total":1,"data":[{"id":"$id","attributes":{"chapter":"1","pages":0,
+            assertNull(req.url.queryParameter("includeExternalUrl"))
+            reply(req, """{"total":1,"data":[{"id":"$id","attributes":{"chapter":"1","pages":0,
                     "externalUrl":"https://www.webtoons.com/en/fantasy/test/episode-1/viewer?title_no=42&episode_no=1"}}]}""")
-                else -> error("Expected an explicit feed type")
-            }
         })
         assertEquals("WEBTOON", adapter.chapters(work).chapters.single().source)
         assertNull(MangaDexSupport.externalChapter("https://www.webtoons.com/en/fantasy/test/list?title_no=42",

@@ -14,6 +14,7 @@ internal object MangaDexSupport {
     private const val officialLink = "publisher:official-link"
     private const val adult = "publisher:adult"
     private const val version = 3
+    private const val verifiedExternalOnly = 2
     const val externalReaderReason = "Esta edición solo está disponible en un lector externo."
     val uuid = Regex("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 
@@ -23,7 +24,8 @@ internal object MangaDexSupport {
             ?.getOrNull(1)?.takeIf(uuid::matches)
 
     fun hidden(work: Work): Boolean =
-        work.source == "MangaDex" && listOf(viz, kmanga, externalOnly).any { work.ranks[it] == 1 }
+        work.source == "MangaDex" &&
+            (work.ranks[viz] == 1 || work.ranks[kmanga] == 1 || work.ranks[externalOnly] == verifiedExternalOnly)
 
     fun needsCheck(work: Work): Boolean =
         work.source == "MangaDex" && (work.ranks[checked] ?: 0) < version
@@ -52,7 +54,7 @@ internal object MangaDexSupport {
     }
 
     fun hasExternalPublication(work: Work) = work.ranks[officialLink] == 1
-    fun externalOnly(work: Work): Work = work.copy(ranks = work.ranks + (externalOnly to 1))
+    fun externalOnly(work: Work): Work = work.copy(ranks = work.ranks + (externalOnly to verifiedExternalOnly))
     fun nativeAvailable(work: Work): Work = work.copy(ranks = work.ranks + (externalOnly to 0))
 
     /** Route an actual published episode through an existing public reader adapter. */

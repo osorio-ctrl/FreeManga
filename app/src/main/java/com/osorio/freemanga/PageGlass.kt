@@ -38,10 +38,15 @@ internal class PageBackdrop(private val layer: GraphicsLayer) {
     var origin by mutableStateOf(Offset.Zero)
         private set
 
-    fun source(modifier: Modifier) = modifier
+    private var recorded = false
+
+    fun source(modifier: Modifier, frozen: Boolean = false) = modifier
         .onGloballyPositioned { origin = it.positionInRoot() }
         .drawWithContent {
-            layer.record { this@drawWithContent.drawContent() }
+            if (!frozen || !recorded) {
+                layer.record { this@drawWithContent.drawContent() }
+                recorded = true
+            }
             drawLayer(layer)
         }
 
@@ -61,7 +66,7 @@ internal fun BlurredPage(backdrop: PageBackdrop, modifier: Modifier = Modifier, 
             if (tint > 0f) drawRect(background.copy(alpha = tint))
         }
     } else {
-        Box(modifier.background(background.copy(alpha = .22f + tint)))
+        Box(modifier.background(background.copy(alpha = (.22f + tint).coerceAtMost(1f))))
     }
 }
 

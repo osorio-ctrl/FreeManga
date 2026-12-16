@@ -15,6 +15,10 @@ internal fun languageCode(preference:String):String =
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
     "Obras populares" to ("Obras populares" to "Popular works"),
+    "Buscar por título o género" to ("Buscar por título ou gênero" to "Search by title or genre"),
+    "Cerrar búsqueda" to ("Fechar pesquisa" to "Close search"),
+    "Probar otra edición del capítulo" to ("Tentar outra edição do capítulo" to "Try another edition of this chapter"),
+    "Borrar del historial" to ("Apagar do histórico" to "Remove from history"),
     "Foro" to ("Fórum" to "Forum"),
     "Respuestas" to ("Respostas" to "Replies"),
     "Comentarios" to ("Comentários" to "Comments"),

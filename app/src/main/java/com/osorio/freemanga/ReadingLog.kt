@@ -67,6 +67,28 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    fun remove(editions: List<Work>): Set<String> {
+        val db = writableDatabase
+        val removed = mutableSetOf<String>()
+        db.beginTransaction()
+        try {
+            editions.map { workId(db, it) }.distinct().forEach { id ->
+                db.rawQuery("SELECT DISTINCT chapter FROM pages WHERE work=?", arrayOf(id)).use { rows ->
+                    while (rows.moveToNext()) removed.add(rows.getString(0))
+                }
+                db.delete("pages", "work=?", arrayOf(id))
+                db.delete("works", "id=?", arrayOf(id))
+            }
+            removed.removeAll { chapter ->
+                db.rawQuery("SELECT 1 FROM pages WHERE chapter=? LIMIT 1", arrayOf(chapter)).use { it.moveToFirst() }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return removed
+    }
+
     fun works(): List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC", null).use { rows ->
         buildList {
             while (rows.moveToNext()) runCatching { CatalogStore.decodeWork(JSONObject(rows.getString(0))) }

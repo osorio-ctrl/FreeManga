@@ -113,6 +113,7 @@ internal object GenreTags {
         val normalized=clean(raw)
         return aliases[normalized]?:normalized
     }
+    fun recognized(text: String) = clean(text) in aliases
     fun isGenre(id:String)=id.isNotBlank()&&id !in excluded
     fun keys(tags:List<String>)=tags.map(::key).filter(::isGenre).distinct()
     fun label(id:String,language:String):String=families[id]?.get(when(language){"pt"->1;"en"->2;else->0})

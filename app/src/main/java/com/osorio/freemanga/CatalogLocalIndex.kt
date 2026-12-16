@@ -21,6 +21,24 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     private val fields=works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     }
+    fun findRanked(queries: List<String>): List<Work> {
+        val terms = queries.map { CatalogPolicy.titleKey(it) to GenreTags.key(it) }.filter { it.first.isNotBlank() }
+        return works.mapNotNull { work ->
+            val titles = (listOf(work.title) + work.aliases).map(CatalogPolicy::titleKey)
+            val genres = GenreTags.keys(work.genres)
+            val score = terms.maxOfOrNull { (needle, genre) ->
+                when {
+                    needle in titles -> 4
+                    titles.any { needle in it } -> 3
+                    (listOf(work.title) + work.aliases).any { EditionCompatibility.matchesDocumentedAlias(it, needle) } -> 2
+                    genre in genres -> 1
+                    else -> 0
+                }
+            } ?: 0
+            score.takeIf { it > 0 }?.let { work to it }
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
     fun findTitles(query:String):List<Work> = works.filter{CatalogPolicy.titleMatches(it,query)}
     fun find(query:String):List<Work>{
         val needle=CatalogPolicy.searchKey(query)

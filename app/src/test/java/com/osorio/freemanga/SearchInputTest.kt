@@ -36,4 +36,14 @@ class SearchInputTest {
         assertFalse(batch!!.hasMore)
         assertEquals(2, batch!!.works.size)
     }
+
+    @Test fun exactTitlesRankAheadOfGenreAndPartialTitleMatches() {
+        val series = listOf(
+            Work("Castle Keep", "https://zonatmo.org/library/manga/101/castle", "ZonaTMO", genres = listOf("Fantasy")),
+            Work("Fantasy Writer", "https://zonatmo.org/library/manga/102/writer", "ZonaTMO"),
+            Work("Fantasy!", "https://zonatmo.org/library/manga/103/fantasy", "ZonaTMO")
+        )
+        assertEquals(listOf("Fantasy!", "Fantasy Writer", "Castle Keep"),
+            CatalogLocalIndex(series).findRanked(listOf("Fántasy")).map(Work::title))
+    }
 }

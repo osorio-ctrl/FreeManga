@@ -1,6 +1,10 @@
 package com.osorio.freemanga
 
 import android.app.Activity
+import android.content.SharedPreferences
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.font.FontFamily
 import android.content.Intent
 import android.net.Uri
 import android.speech.RecognizerIntent
@@ -36,19 +40,42 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.launch
 import java.io.File
 
+internal fun readSearchHistory(prefs: SharedPreferences, key: String): List<String> = runCatching {
+    val array = org.json.JSONArray(prefs.getString(key, "[]"))
+    (0 until array.length()).map(array::getString)
+}.getOrDefault(emptyList())
+
 @Composable
-internal fun GlassSearchBar(
+internal fun SearchLauncher(backdrop: PageBackdrop, placeholder: String, open: () -> Unit, modifier: Modifier = Modifier) {
+    val theme = LocalReaderTheme.current
+    Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp)
+        .height(54.dp).clip(RoundedCornerShape(28.dp)).clickable(onClick = open)) {
+        BlurredPage(backdrop, Modifier.matchParentSize(), tint = .55f)
+        Row(Modifier.fillMaxSize().padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Search, null, tint = theme.ink)
+            Spacer(Modifier.width(12.dp))
+            Text(tr(placeholder), color = theme.ink.copy(alpha = .82f), maxLines = 1)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SearchOverlay(
     backdrop: PageBackdrop,
     placeholder: String,
     text: String,
     batchSize: Int,
-    editing: Boolean,
     knownWorks: List<Work>,
-    onEdit: () -> Unit,
+    history: List<String>,
     onText: (String) -> Unit,
     onBatch: (List<String>) -> Unit,
+    onSubmit: (String) -> Unit,
+    onPick: (String) -> Unit,
+    onRemove: (String) -> Unit,
     onClear: () -> Unit,
-    modifier: Modifier = Modifier,
+    onClose: () -> Unit,
+    content: @Composable () -> Unit,
 ) {
     val theme = LocalReaderTheme.current
     val context = LocalContext.current
@@ -57,7 +84,6 @@ internal fun GlassSearchBar(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
-    var askForFocus by remember { mutableStateOf(false) }
     var chooser by remember { mutableStateOf(false) }
     var pendingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -69,13 +95,9 @@ internal fun GlassSearchBar(
     val partialError = tr("Imágenes sin títulos detectados: %s")
     val latestScopeWorks by rememberUpdatedState(knownWorks)
 
-    LaunchedEffect(editing, askForFocus) {
-        if (editing && askForFocus) {
-            focus.requestFocus()
-            keyboard?.show()
-            askForFocus = false
-        }
-        if (!editing && !askForFocus) focusManager.clearFocus()
+    LaunchedEffect(Unit) {
+        focus.requestFocus()
+        keyboard?.show()
     }
 
     fun hideKeyboard() {
@@ -122,61 +144,74 @@ internal fun GlassSearchBar(
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull(String::isNotBlank)?.let(onText)
+                ?.firstOrNull(String::isNotBlank)?.let { onText(it); onSubmit(it) }
         }
     }
 
-    Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp)
-        .height(54.dp).clip(RoundedCornerShape(28.dp))) {
-        BlurredPage(backdrop, Modifier.matchParentSize(), tint = .46f)
-        Row(Modifier.fillMaxSize().padding(start = 6.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = {
-                askForFocus = true
-                onEdit()
-            }) { Icon(Icons.Outlined.Search, tr("Buscar"), tint = theme.ink) }
-            val hint = when {
-                batchSize > 0 -> tr("%s títulos en búsqueda").format(batchSize)
-                else -> tr(placeholder)
-            }
-            if (editing) {
+    val hint = if (batchSize > 0) tr("%s títulos en búsqueda").format(batchSize) else tr(placeholder)
+    val searchStyle = MaterialTheme.typography.bodyLarge.copy(color = theme.ink, fontFamily = FontFamily.SansSerif)
+    Box(Modifier.fillMaxSize()) {
+        BlurredPage(backdrop, Modifier.matchParentSize(), tint = .82f)
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+            Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { hideKeyboard(); onClose() }) {
+                    Icon(Icons.Outlined.ArrowBack, tr("Cerrar búsqueda"), tint = theme.ink)
+                }
                 BasicTextField(text, onValueChange = onText, singleLine = true,
                     modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = hint },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { hideKeyboard() }),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = theme.ink),
-                    cursorBrush = SolidColor(theme.accent),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmit(text); hideKeyboard() }),
+                    textStyle = searchStyle, cursorBrush = SolidColor(theme.accent),
                     decorationBox = { field ->
-                        Box {
-                            if (text.isEmpty()) Text(hint, color = theme.ink.copy(alpha = .72f), maxLines = 1)
+                        Box(Modifier.padding(vertical = 12.dp)) {
+                            if (text.isEmpty()) Text(hint, style = searchStyle, color = theme.ink.copy(alpha = .70f), maxLines = 1)
                             field()
                         }
                     })
-            } else {
-                Text(hint, Modifier.weight(1f).clickable {
-                    askForFocus = true
-                    onEdit()
-                }.padding(vertical = 12.dp), color = theme.ink.copy(alpha = .82f), maxLines = 1)
-            }
-            if (text.isNotBlank() || batchSize > 0) IconButton(onClick = onClear) {
-                Icon(Icons.Outlined.Close, tr("Limpiar búsqueda"), tint = theme.ink)
-            }
-            IconButton(enabled = !busy, onClick = {
-                hideKeyboard()
-                val tag = when (language) {
-                    "pt" -> "pt-BR"
-                    "zh" -> "cmn-Hans-CN"
-                    else -> language
+                if (text.isNotBlank() || batchSize > 0) IconButton(onClick = onClear) {
+                    Icon(Icons.Outlined.Close, tr("Limpiar búsqueda"), tint = theme.ink)
                 }
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
-                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                runCatching { voice.launch(intent) }
-                    .onFailure { Toast.makeText(context, voiceError, Toast.LENGTH_SHORT).show() }
-            }) { Icon(Icons.Outlined.Mic, tr("Buscar por voz"), tint = theme.ink) }
-            IconButton(enabled = !busy, onClick = { hideKeyboard(); chooser = true }) {
-                if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                else Icon(Icons.Outlined.PhotoCamera, tr("Buscar con imágenes"), tint = theme.ink)
+                IconButton(enabled = !busy, onClick = {
+                    hideKeyboard()
+                    val tag = when (language) {
+                        "pt" -> "pt-BR"
+                        "zh" -> "cmn-Hans-CN"
+                        else -> language
+                    }
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+                        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    runCatching { voice.launch(intent) }
+                        .onFailure { Toast.makeText(context, voiceError, Toast.LENGTH_SHORT).show() }
+                }) { Icon(Icons.Outlined.Mic, tr("Buscar por voz"), tint = theme.ink) }
+                IconButton(enabled = !busy, onClick = { hideKeyboard(); chooser = true }) {
+                    if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Outlined.PhotoCamera, tr("Buscar con imágenes"), tint = theme.ink)
+                }
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = theme.ink.copy(alpha = .19f))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (text.isNotBlank() || batchSize > 0) content()
+                else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp)) {
+                    items(history, key = { it }) { term ->
+                        val dismiss = rememberSwipeToDismissBoxState()
+                        LaunchedEffect(dismiss.currentValue) {
+                            if (dismiss.currentValue != SwipeToDismissBoxValue.Settled) onRemove(term)
+                        }
+                        SwipeToDismissBox(state = dismiss, backgroundContent = {}, modifier = Modifier.animateItem()) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable {
+                                onPick(term)
+                                hideKeyboard()
+                            }, verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.History, null, tint = theme.ink.copy(alpha = .62f),
+                                    modifier = Modifier.padding(horizontal = 12.dp).size(24.dp))
+                                Text(term, Modifier.weight(1f).padding(vertical = 12.dp), style = searchStyle)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

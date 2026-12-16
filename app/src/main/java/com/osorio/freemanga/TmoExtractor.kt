@@ -88,20 +88,21 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             aliases=(work.aliases+work.title+WorkReferences.aliases(doc)).filter{it!=pageTitle}.distinct(),
             references=(work.references+WorkReferences.fromDocument(doc)).distinct())
         val declared=declaredChapterCount(doc)
-        val chapters = doc.select("li[data-chapter-number] a[href]").mapNotNull { link ->
+        val chapters = doc.select("li[data-chapter-number] a[href], a.zt-hd__btn--primary[href]").mapNotNull { link ->
             val url = link.absUrl("href")
             val path = url.toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null
             if (Sources.match(url) != source || !zonaUpload.matches(path)) return@mapNotNull null
-            val number = link.closest("[data-chapter-number]")?.attr("data-chapter-number")
-                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val number = link.closest("[data-chapter-number]")?.attr("data-chapter-number")?.takeIf(String::isNotBlank)
+                ?: Regex("""(?i)cap(?:ítulo|itulo|\.)?\s*(\d+(?:[.,]\d+)?)""").find(link.text())?.groupValues?.get(1)
+                ?: return@mapNotNull null
             ChapterLink(path.trimEnd('/').substringAfterLast('/'), "Capítulo $number", number, null, "es", url, source.name)
-        }
+        }.distinctBy(CatalogPolicy::chapterKey)
         val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists})
         return inspection(result,chapters,declared,uniqueNumbers=true)
     }
 
     private fun declaredChapterCount(doc:Document):Int?{
-        return doc.select(".zt-hd__stats li").firstOrNull{it.select("span").text().contains("Capítulos",true)}
+        return doc.select(".zt-hd__stats li").firstOrNull{it.select("span").text().contains("Capítulo",true)}
             ?.select("b")?.text()?.trim()?.toIntOrNull()
             ?:doc.select("h2,h3").firstNotNullOfOrNull{Regex("(?i)^capítulos\\s+(\\d+)$").find(it.text())?.groupValues?.get(1)?.toIntOrNull()}
     }
@@ -116,7 +117,12 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             !complete->"Incomplete or inconsistent index: extracted=$observed, declared=$expected"
             else->null
         }
-        return WorkInspection(work,ChapterResult(ordered,if(ordered.isEmpty())Status.EMPTY else Status.OK,complete,reason))
+        val status = when {
+            ordered.isNotEmpty() -> Status.OK
+            expected != null && expected > 0 -> Status.ERROR
+            else -> Status.EMPTY
+        }
+        return WorkInspection(work, ChapterResult(ordered, status, complete, reason))
     }
 
     companion object {

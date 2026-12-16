@@ -82,7 +82,7 @@ internal fun LocalComicReader(
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
     fallbackPages: List<Uri> = emptyList(), work: Work? = null, discussionEditions: List<Work> = emptyList(),
     availableLanguages: List<String> = emptyList(), onPublisher: (() -> Unit)? = null,
-    onRefreshPages: (() -> Unit)? = null, onClose: () -> Unit
+    onRefreshPages: (() -> Unit)? = null, onAlternateCopy: (() -> Unit)? = null, onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
@@ -185,7 +185,7 @@ internal fun LocalComicReader(
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"), color = Color.White)
                     else -> key(progressKey ?: pages) {
                         ReaderPages(pages, referer, progressKey, mode, !menuOpen, onReadStarted, onPageRead,
-                            fallbackPages, chapter?.source == "MangaDex", refreshManifest, previous, next, onChapter)
+                            fallbackPages, chapter?.source == "MangaDex", refreshManifest, onAlternateCopy, previous, next, onChapter)
                     }
                 }
             }
@@ -216,7 +216,7 @@ internal fun LocalComicReader(
 @Composable private fun ReaderPages(
     pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
     onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri>,
-    isMangaDex: Boolean, onRefresh: (() -> Unit)?, previous: ChapterLink?, next: ChapterLink?,
+    isMangaDex: Boolean, onRefresh: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, previous: ChapterLink?, next: ChapterLink?,
     onChapter: (ChapterLink) -> Unit,
 ) {
     val context = LocalContext.current
@@ -306,7 +306,7 @@ internal fun LocalComicReader(
                 LazyColumn(pulled.nestedScroll(nested), state = scroll, userScrollEnabled = qualify) {
                     itemsIndexed(pages) { index, uri ->
                         ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
-                            loader, fallbackPages.getOrNull(index), onRefresh, onLoaded = { loaded[index] = it })
+                            loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
                     }
                 }
             }
@@ -323,7 +323,7 @@ internal fun LocalComicReader(
                     }
                 }) { index ->
                 ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(),
-                    loader, fallbackPages.getOrNull(index), onRefresh, onLoaded = { loaded[index] = it })
+                    loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
             }
         }
         val hasTop = if (vertical) !scroll.canScrollBackward else pager.currentPage == 0
@@ -349,7 +349,7 @@ internal fun LocalComicReader(
 
 @Composable private fun ComicPanel(
     uri: Uri, index: Int, referer: String?, width: Int, modifier: Modifier, loader: coil.ImageLoader,
-    fallback: Uri?, refreshChapter: (() -> Unit)?, onLoaded: (Float) -> Unit,
+    fallback: Uri?, refreshChapter: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, onLoaded: (Float) -> Unit,
 ) {
     val context = LocalContext.current
     var attempt by remember(uri) { mutableIntStateOf(0) }
@@ -378,7 +378,7 @@ internal fun LocalComicReader(
             onError = {
                 val status = (it.result.throwable as? coil.network.HttpException)?.response?.code
                 restricted = status != null && CatalogPolicy.status(status) == Status.BLOCKED
-                stale = status == 404 || status == 410
+                stale = status in setOf(404, 410, 502, 503, 504, 520)
                 if (!restricted && !usingFallback && fallback != null && fallback != uri) usingFallback = true
                 else { failed = true; loadingPage = false }
             }, onSuccess = {
@@ -392,14 +392,17 @@ internal fun LocalComicReader(
             CircularProgressIndicator(Modifier.size(26.dp),color=Color.White,strokeWidth=2.dp)
             Text(tr("Cargando página")+" "+(index+1),color=Color.White)
         }
-        if (failed && (restricted || attempt >= 2)) {
+        if (failed && (restricted || attempt >= 2)) Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (restricted) Text(tr("Página no disponible"), color = Color.White)
             else TextButton(onClick = {
                 if (stale) refreshChapter?.invoke()
                 failed = false
                 loadingPage = true
                 attempt++
-            }) { Text(tr("Reintentar página")+" "+(index+1), color = Color.White) }
+            }) { Text(tr("Reintentar página") + " " + (index + 1), color = Color.White) }
+            onAlternateCopy?.let { show ->
+                TextButton(onClick = show) { Text(tr("Probar otra edición del capítulo"), color = Color.White) }
+            }
         }
     }
 }
@@ -504,7 +507,10 @@ private fun dataForReaderCover(work: Work): Any? {
 private fun readerRequest(context:android.content.Context,uri:Uri,referer:String?,width:Int,attempt:Int)=
     ImageRequest.Builder(context).data(uri).apply{
         referer?.let{setHeader("Referer",it)}
-        if(uri.scheme=="https")diskCachePolicy(CachePolicy.DISABLED)
-        size(Size(Dimension.Pixels(width),Dimension.Undefined))
+        if (uri.scheme == "https") {
+            diskCachePolicy(CachePolicy.DISABLED)
+            setHeader("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
+        }
+        size(Size(Dimension.Pixels(width), Dimension.Pixels(8192)))
         if(attempt>0)memoryCachePolicy(CachePolicy.WRITE_ONLY)
     }.build()

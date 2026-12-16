@@ -567,7 +567,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val a
             val url = "https://api.mangadex.org/manga/$id/feed".toHttpUrl().newBuilder()
                 .addQueryParameter("limit","100").addQueryParameter("offset",offset.toString())
                 .addQueryParameter("order[volume]","asc").addQueryParameter("order[chapter]","asc")
-                .addQueryParameter("includeExternalUrl", "1")
+                // With no external filter MangaDex returns both native and linked chapters.
                 .contentRatings()
                 .build()
             val fetched=fetchPublic(client,url.toString(),"application/json",sameHostRedirects=true)

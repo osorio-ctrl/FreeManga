@@ -39,6 +39,17 @@ class RetainedContentTest{
             println(s.name+": fixture chapter and two ordered image references PASS")
         }
     }
+    @Test fun zonaReaderKeepsPublishedStorageForEachNumberedPage() = runBlocking {
+        val chapter = ChapterLink("7", "Capítulo 1", "1", null, "es", "https://zonatmo.org/view_uploads/7", "ZonaTMO")
+        val first = "https://storage2.zonatmo.org/chapters/7/1.webp"
+        val second = "https://storage.zonatmo.org/chapters/7/2.webp"
+        val html = """<img class="reader-image" src="$first" data-src="/thumb.webp" alt="Página 1">
+            <img class="reader-image" src="$second" alt="Página 2">"""
+        assertEquals(listOf(first, second), ChapterReader(client { 200 to html }).load(chapter).chapter?.pages)
+        val incomplete = PublishedImages.manifest(html.replace("Página 2", "Página 3"), chapter)
+        assertNotNull(incomplete.reason)
+    }
+
     @Test fun mangaDexPublicApiFixture()=runBlocking{
         val id="12345678-1234-1234-1234-123456789abc"
         val c=client{req->200 to if(req.url.encodedPath.startsWith("/at-home/"))
