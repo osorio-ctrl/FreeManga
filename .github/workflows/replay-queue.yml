@@ -1,0 +1,72 @@
+name: Replay FreeManga changes one by one
+on:
+  push:
+    branches: [rebuild/replay-queue]
+permissions:
+  contents: write
+concurrency:
+  group: freemanga-controlled-replay
+  cancel-in-progress: false
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 165
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Prepare a shared catalog fixture and the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager_path=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          "$sdkmanager_path" "platforms;android-35" "build-tools;35.0.0"
+          python scripts/bundle-catalog-seed.py
+          sudo chmod a+rw /dev/kvm
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cat > /tmp/replay.sh <<'SH'
+          set -euo pipefail
+          package=com.osorio.freemanga
+          start=5e08c2f
+          finish=1e13faf
+          while IFS= read -r commit; do
+            title="$(git show -s --format=%s "$commit")"
+            echo "::group::Reapply $commit $title"
+            if ! git cherry-pick -x "$commit"; then
+              printf 'Stopped at `%s` due to a source conflict.\n' "$commit" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            git diff HEAD^ HEAD --check
+            gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm clear "$package"
+            adb logcat -c
+            adb shell am start -W -n "$package/.MainActivity"
+            sleep 15
+            adb logcat -d -b crash
+            adb shell pidof "$package"
+            adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
+            git push origin HEAD:refs/heads/rebuild/replay-queue
+            printf -- '- `%s` %s — compiled, passed unit tests and stayed open on Android 17.\n' "$commit" "$title" >> "$GITHUB_STEP_SUMMARY"
+            echo "::endgroup::"
+          done < <(git rev-list --reverse --first-parent "$start..$finish")
+          SH
+      - name: Apply each change only after the preceding change passes
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: "37.0"
+          arch: x86_64
+          target: default
+          cores: 4
+          ram-size: 3072M
+          emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
+          emulator-boot-timeout: 210
+          script: bash /tmp/replay.sh
