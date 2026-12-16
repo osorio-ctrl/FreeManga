@@ -70,7 +70,7 @@ object CatalogPolicy {
             .replace(Regex("(?<=\\p{IsLatin})\\p{M}+"), ""), Normalizer.Form.NFC)
     // Search normalization is separate from stored titles and genre matching.
     internal fun titleKey(raw:String):String = searchKey(raw)
-        .replace(Regex("['’‘ʼ\`´]"),"")
+        .replace(Regex("['’‘ʼ`´]"),"")
         .replace(Regex("[^\\p{L}\\p{N}]+")," ").trim()
     private val smallWords=setOf("a","an","the","in","of","to","and","is","im","i","de","del","la","el","los","las","en","do","da","o","e")
     private fun distance(a:String,b:String):Int {
