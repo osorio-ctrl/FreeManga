@@ -132,7 +132,7 @@ fun main()=runBlocking{
                     // Preserve past discovery windows, with the latest feed first.
                     val archive=linkedMapOf<String,Work>()
                     val cycle=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
-                    val fresh=CatalogPolicy.unique(featured+all.values.filter(Sources::isCatalogWork))
+                    val fresh=DiscoveryRanking.combine(featured+all.values.filter(Sources::isCatalogWork))
                     val window=DiscoveryRanking.window(featured,all.values.toList(),cycle)
                     window.forEach{archive[CatalogPolicy.canonical(it.url)]=it}
                     fresh.forEach{w->val key=CatalogPolicy.canonical(w.url);archive[key]=archive[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w}

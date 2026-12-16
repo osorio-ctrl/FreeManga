@@ -49,6 +49,20 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                     delay(1500)
                 }
             }
+            if(inputData.getBoolean("force",false)){
+                // A manual refresh may return HTTP 304. Rotate from genuine recent/popular
+                // listings already indexed instead of pretending they are new publications.
+                val rotation=syncPrefs.getLong("priority-window",0)+1
+                val archive=store.searchWorks().groupBy{it.source}
+                val current=store.feedWorks().groupBy{it.source}
+                for(source in Sources.preferred){
+                    val ranked=archive[source.name].orEmpty().filter{DiscoveryRanking.score(it)>0}
+                    if(ranked.isEmpty())continue
+                    val next=DiscoveryRanking.window(ranked,current[source.name].orEmpty(),rotation)
+                    if(store.replaceFeed(source,next))ok=true
+                }
+                syncPrefs.edit().putLong("priority-window",rotation).apply()
+            }
             // Publish a coherent local snapshot once, rather than per result.
             changes.value=changes.value+1
             withTimeoutOrNull(30_000){CoverCache.warm(applicationContext,StarterCatalog.combine(store.feedWorks()).filter{it.cover!=null})}

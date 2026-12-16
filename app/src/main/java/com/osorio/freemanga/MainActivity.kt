@@ -237,9 +237,11 @@ class MainActivity : ComponentActivity() {
         }
         searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
     }
-    LaunchedEffect(catalogRevision){
-        val ranked=wrapper.publicRankings()
-        if(ranked.isNotEmpty())popularWorks=ranked
+    LaunchedEffect(feedSeed,searchArchive){
+        // Use the rankings already fetched by the central indexer; no additional site requests.
+        popularWorks=withContext(Dispatchers.Default){
+            DiscoveryRanking.combine(feedSeed+searchArchive).filter{DiscoveryRanking.popularity(it)!=null}
+        }
     }
     fun moreFeed(){
         if(feedLoading||!feedBatch.hasMore)return
@@ -867,7 +869,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val works=index.works
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
                     value=withContext(Dispatchers.Default){
-                        val available=popularWorks+works.filter{DiscoveryRanking.popularity(it)!=null}
+                        val available=DiscoveryRanking.combine(popularWorks+works.filter{DiscoveryRanking.popularity(it)!=null})
+                            .sortedBy{DiscoveryRanking.popularity(it)?:Int.MAX_VALUE}.take(240)
                         WorkIdentity(available,language).works.filter{DiscoveryRanking.popularity(it)!=null&&it.cover!=null}
                             .sortedBy{DiscoveryRanking.popularity(it)?:Int.MAX_VALUE}.take(20)
                     }

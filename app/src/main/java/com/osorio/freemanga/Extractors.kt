@@ -103,6 +103,14 @@ internal object DiscoveryRanking{
                 val age=java.time.temporal.ChronoUnit.DAYS.between(date(key)!!,day).toDouble()
                 1.0/(1.0+rank/25.0)/(1.0+age/3.0)
             }?:0.0
+    fun combine(rows:List<Work>):List<Work>{
+        val map=linkedMapOf<String,Work>()
+        for(w in rows){
+            val key=CatalogPolicy.canonical(w.url)
+            map[key]=map[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w
+        }
+        return map.values.toList()
+    }
     fun ordered(rows:List<Work>):List<Work>{
         val day=today()
         return rows.map{it to score(it,day)}.sortedByDescending{it.second}.map{it.first}
@@ -110,7 +118,7 @@ internal object DiscoveryRanking{
     // Keep some ranked candidates and some different directory entries on each refresh.
     // The selection varies by cycle; this does not change the actual published rank.
     fun window(featured:List<Work>,directory:List<Work>,cycle:Long,limit:Int=125):List<Work>{
-        val ranked=ordered(CatalogPolicy.unique(featured)).filter{score(it)>0}
+        val ranked=ordered(combine(featured)).filter{score(it)>0}
         val quota=minOf(48,limit/2)
         val selected=if(ranked.size<=quota)ranked else {
             val anchor=ranked.take(quota/3)
@@ -118,7 +126,10 @@ internal object DiscoveryRanking{
             val start=Math.floorMod(cycle*(quota-anchor.size),remaining.size.toLong()).toInt()
             anchor+List(quota-anchor.size){remaining[(start+it)%remaining.size]}
         }
-        return ordered(CatalogPolicy.unique(selected+directory)).take(limit)
+        val rankedKeys=ranked.map{CatalogPolicy.canonical(it.url)}.toHashSet()
+        val other=directory.filter{CatalogPolicy.canonical(it.url) !in rankedKeys}
+        return ordered(combine(selected+other).take(limit))
+            .let{primary-> if(primary.size>=limit)primary else ordered(combine(primary+ranked)).take(limit)}
     }
     private val latestLabels=setOf("ultimas actualizaciones","ultimos capitulos","ultimos mangas","nuevos mangas","novedades","recientes","latest updates","latest releases","latest manga","recently updated","new releases","new originals")
     private val popularLabels=setOf("populares","mas populares","en tendencia","tendencias","popular","popular manga","most popular","trending","top manga","ranking")
@@ -135,7 +146,7 @@ internal object DiscoveryRanking{
             }.orEmpty()
             output+=stamp(list,kind)
         }
-        return CatalogPolicy.unique(output)
+        return combine(output)
     }
 }
 
@@ -561,7 +572,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
         if(recent.status==Status.BLOCKED)return recent
         delay(650)
         val popular=popular()
-        val rows=CatalogPolicy.unique(recent.works+popular.works)
+        val rows=DiscoveryRanking.combine(recent.works+popular.works)
         return if(rows.isNotEmpty())CatalogResult(source,rows,Status.OK) else recent
     }
     private suspend fun page(query: String, offset: Int,order:String="latestUploadedChapter"): CatalogResult {

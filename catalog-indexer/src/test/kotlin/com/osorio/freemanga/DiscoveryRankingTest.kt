@@ -30,4 +30,12 @@ class DiscoveryRankingTest{
         assertEquals(2,rows.size)
         assertTrue(rows.all{DiscoveryRanking.popularity(it)!=null})
     }
+    @Test fun duplicateListingsRetainBothSignals(){
+        val w=work(1)
+        val r=DiscoveryRanking.stamp(listOf(w),"recent")
+        val p=DiscoveryRanking.stamp(listOf(w),"popular")
+        val merged=DiscoveryRanking.combine(r+p).single()
+        assertNotNull(DiscoveryRanking.popularity(merged))
+        assertEquals(2,merged.ranks.size)
+    }
 }

@@ -47,7 +47,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             .zip(listOf("#pills-populars", "#pills-trending")).flatMap { (label, selector) ->
                 DiscoveryRanking.stamp(zonaWorks(doc, source, selector),"popular")
             }
-        val additional=DiscoveryRanking.fromHtml(doc,source){html->zonaWorks(Jsoup.parse(html,response.finalUrl?:source.root),source)}
+        val additional=DiscoveryRanking.fromHtml(doc,source){html->zonaWorks(Jsoup.parse("<main>"+html+"</main>",response.finalUrl?:source.root),source)}
         val merged = (rankings+additional).groupBy { CatalogPolicy.canonical(it.url) }.values.map { editions ->
             editions.reduce(CatalogPolicy::mergeMetadata)
         }
