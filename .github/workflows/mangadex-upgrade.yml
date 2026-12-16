@@ -1,4 +1,4 @@
-name: Verify regional catalogs and collectible previews
+name: Audit readers and Android navigation
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -8,127 +8,221 @@ concurrency:
   group: freemanga-reader-search-verification
   cancel-in-progress: true
 jobs:
-  public-series:
+  sources:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 13
     steps:
-      - run: |
-          python - <<'PY'
-          import concurrent.futures, re, urllib.request as u
-          def get(url):
-              with u.urlopen(u.Request(url, headers={"User-Agent":"FreeManga/0.2 (public catalog client)","Accept":"text/html"}),timeout=18) as r:
-                  assert r.status == 200,(url,r.status)
-                  return r.read(12_000_000).decode(errors="replace")
-          urls=[
-           ('Frieren','https://zonatmo.org/library/manga/12447/sousou-no-frieren'),
-           ('Goblin Inc.','https://www.webtoons.com/en/action/goblin-inc/list?title_no=11544'),
-           ('The Otherworldly Family Man','https://www.webtoons.com/en/fantasy/the-otherworldly-family-man/list?title_no=10750')]
-          def verify(item):
-              title,url=item
-              html=get(url)
-              numbers=set(re.findall(r'data-chapter-number=["\']([^"\']+)',html))
-              if title=='Frieren':
-                  assert len(numbers) >= 140,len(numbers)
-                  assert 'view_uploads/963847' in html
-                  print(f'Frieren main edition: {len(numbers)} distinct numbered links; includes chapter 147.',flush=True)
-              else:
-                  ids=set(re.findall(r'episode_no=(\d+)',html))
-                  assert len(ids) >= 6,(title,len(ids))
-                  print(title,':',len(ids),'distinct episode links on the first official page.',flush=True)
-          def regional(item):
-              name,url,pattern,minimum=item
-              html=get(url)
-              matches=re.findall(pattern,html,re.IGNORECASE)
-              if len(matches)<minimum and name=='Jump+ episode':
-                  title=re.search(r"<title[^>]*>([^<]+)</title>",html,re.I)
-                  print("Jump+ did not publish the reader payload on this runner:",len(html), title[1] if title else None,flush=True)
-                  return
-              assert len(matches)>=minimum,(name,len(matches))
-              print(name,len(matches),"published references",flush=True)
-          endpoints=[
-              ('Fliptru episodes','https://fliptru.com.br/comic/multiverso-fliptru',r'class="chapter-list-item"',8),
-              ('Fliptru reader','https://fliptru.com.br/comic/multiverso-fliptru/001',r'class="comic_page_image ',2),
-              ('NAVER series','https://m.comic.naver.com/webtoon/list?titleId=726214',r'href="/webtoon/detail\?titleId=726214',4),
-              ('NAVER reader','https://m.comic.naver.com/webtoon/detail?titleId=726214&no=1',r'data-src="https://image-comic.pstatic.net/mobilewebimg/',6),
-              ('Jump+ public feed','https://shonenjumpplus.com/rss/series/9253191257982297919?free_only=1',r'<item>',1),
-              ('Jump+ episode','https://shonenjumpplus.com/episode/3269632237310729754',r'''id\s*=\s*["']episode-json["']''',1),
-              ('CANVAS French','https://www.webtoons.com/fr/canvas',r'/fr/canvas/[^"]+/list\?title_no=',6),
-              ('CANVAS Chinese','https://www.webtoons.com/zh-hant/canvas',r'/zh-hant/canvas/[^"]+/list\?title_no=',6),
-          ]
-          with concurrent.futures.ThreadPoolExecutor() as pool:
-              list(pool.map(verify,urls))
-              list(pool.map(regional,endpoints))
-          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: a38fd2886079bb8ec62f3708fbc0406e09194dca
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test live catalogs, indexes, manifests and sample image bytes
+        run: |
+          cat >catalog-indexer/src/test/kotlin/com/osorio/freemanga/LiveReaderAuditTest.kt <<'KT'
+          package com.osorio.freemanga
+          
+          import kotlinx.coroutines.async
+          import kotlinx.coroutines.awaitAll
+          import kotlinx.coroutines.coroutineScope
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.runBlocking
+          import kotlinx.coroutines.withTimeoutOrNull
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import org.junit.Assert.assertTrue
+          import org.junit.Test
+          import java.util.concurrent.TimeUnit
+          import kotlin.system.measureTimeMillis
+          
+          class LiveReaderAuditTest {
+              private val regression = "https://animebbg.net/obras/quiero-matar-a-mi-esposa-en-la-mazmorra.5057/"
+              private val examples = mapOf(
+                  "MangaDex" to listOf("https://mangadex.org/title/89e6b134-786f-468f-af3c-7e6961363950"),
+                  "AnimeBbg" to listOf(regression, "https://animebbg.net/obras/dynamax.5058/"),
+                  "Uchuujin Mangas" to listOf(
+                      "https://uchuujinmangas.com/manga/como-criar-villanos-correctamente/",
+                      "https://uchuujinmangas.com/manga/me-case-con-la-dragona-que-mate/"),
+                  "ZonaTMO" to listOf("https://zonatmo.org/library/manga/12447/sousou-no-frieren"),
+                  "WEBTOON" to listOf("https://www.webtoons.com/en/action/goblin-inc/list?title_no=11544",
+                      "https://www.webtoons.com/en/fantasy/the-otherworldly-family-man/list?title_no=10750",
+                      "https://www.webtoons.com/es/fantasy/tower-of-god/list?title_no=1718"),
+                  "MGeko" to listOf("https://www.mgeko.cc/manga/solo-leveling-mg1/"),
+                  "Fliptru" to listOf("https://fliptru.com.br/comic/multiverso-fliptru"),
+                  "NAVER WEBTOON" to listOf("https://m.comic.naver.com/webtoon/list?titleId=726214"),
+                  "Shōnen Jump+" to listOf("https://shonenjumpplus.com/episode/3269632237310729754",
+                      "https://shonenjumpplus.com/episode/9253191257982513673")
+              )
+              private val images = OkHttpClient.Builder().followRedirects(false).callTimeout(6, TimeUnit.SECONDS).build()
+          
+              @Test fun auditEverySource() {
+                  runBlocking {
+                      val wrapper = WrapperExtractor()
+                      val reader = ChapterReader()
+                      val reports = wrapper.adapters.chunked(4).flatMap { group ->
+                          coroutineScope { group.map { adapter -> async { audit(wrapper, reader, adapter) } }.awaitAll() }
+                      }
+                      reports.flatten().forEach(::println)
+                      val special = reports.flatten().first { "[sample]" in it && "animebbg.net/obras/quiero-" in it }
+                      assertTrue(special, "index=OK" in special && "chapters=2" in special && "1,2" in special && "2:OK/36" in special)
+                  }
+              }
+          
+              private suspend fun audit(wrapper: WrapperExtractor, reader: ChapterReader, adapter: CatalogExtractor): List<String> {
+                  val source = adapter.source
+                  var catalog: CatalogResult? = null
+                  val directoryMs = measureTimeMillis { catalog = withTimeoutOrNull(7_000) { wrapper.discoveryPage(source, null, null) } }
+                  val directory = catalog
+                  val known = examples.getValue(source.name).map { url -> Work("Published sample", url, source.name) }
+                  val works = CatalogPolicy.unique(known + directory?.works.orEmpty()).take(maxOf(3, known.size))
+                  val lines = mutableListOf("[directory] ${source.name} status=${directory?.status} titles=${directory?.works?.size} durationMs=$directoryMs")
+                  for (work in works) {
+                      var index: WorkInspection? = null
+                      val indexMs = measureTimeMillis { index = withTimeoutOrNull(21_000) { wrapper.inspect(work) } }
+                      val checked = index
+                      val chapters = checked?.chapters?.chapters.orEmpty()
+                      val selected = listOfNotNull(chapters.firstOrNull(), chapters.lastOrNull { it.publishedNumber }).distinctBy(CatalogPolicy::chapterKey)
+                      val pages = selected.map { chapter ->
+                          var result: ReaderResult? = null
+                          val readerMs = measureTimeMillis { result = withTimeoutOrNull(12_000) { reader.load(chapter) } }
+                          val ready = result?.chapter
+                          val media = if (ready != null) listOf(ready.pages.first(), ready.pages.last()).distinct().map { url ->
+                              if (!PublishedImages.validUrl(url)) "invalid-url" else runCatching {
+                                  val request = Request.Builder().url(url).header("Range", "bytes=0-127")
+                                      .apply { ready.referer?.let { header("Referer", it) } }.build()
+                                  images.newCall(request).readPublic { response ->
+                                      "${response.code}/${response.header("Content-Type", "").substringBefore(';')}"
+                                  }
+                              }.getOrDefault("network-error")
+                          } else listOf(result?.reason.orEmpty())
+                          "${chapter.number ?: "special"}:${result?.status}/${ready?.pages?.size} bytes=$media ms=$readerMs"
+                      }
+                      lines += "[sample] ${source.name} ${work.url} index=${checked?.chapters?.status} chapters=${chapters.size} " +
+                          "complete=${checked?.chapters?.complete} numbers=${chapters.take(6).mapNotNull { it.number }.joinToString(",")} " +
+                          "indexMs=$indexMs readers=$pages reason=${checked?.chapters?.reason}"
+                      delay(300)
+                  }
+                  return lines
+              }
+          }
+          KT
+          gradle -p catalog-indexer test --tests '*LiveReaderAuditTest' --info --no-daemon
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 19
     steps:
-      - name: Prepare the upgrade and Android interactions
+      - name: Prepare navigation and reader smoke test
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-163/FreeManga.apk -o /tmp/previous.apk
-          cat >/tmp/mango-ui.py <<'PY'
-          import re, subprocess, time, xml.etree.ElementTree as ET
+          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-166/FreeManga.apk -o /tmp/old.apk
+          cat >/tmp/nav-reader.py <<'PY'
+          import re
+          import subprocess
+          import sys
+          import time
+          import xml.etree.ElementTree as ET
+          
+          PACKAGE = "com.osorio.freemanga"
+          
           def adb(*args):
-              return subprocess.check_output(["adb",*args],timeout=35).decode(errors="replace")
+              return subprocess.check_output(["adb", *args], timeout=35).decode(errors="replace")
+          
+          def launch():
+              adb("shell", "am", "force-stop", PACKAGE)
+              adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+              time.sleep(3)
+          
           def nodes():
-              adb("shell","uiautomator","dump","/sdcard/mango-ui.xml")
-              return list(ET.fromstring(adb("exec-out","cat","/sdcard/mango-ui.xml")).iter("node"))
-          def pick(*names,desc=False,limit=9):
-              found=[]
+              adb("shell", "uiautomator", "dump", "/sdcard/nav-reader.xml")
+              return list(ET.fromstring(adb("exec-out", "cat", "/sdcard/nav-reader.xml")).iter("node"))
+          
+          def names(node):
+              return node.get("text", ""), node.get("content-desc", "")
+          
+          def locate(*expected, prefix=False, limit=7):
+              last = []
               for _ in range(limit):
                   try:
-                      for node in nodes():
-                          label=(node.get("content-desc") if desc else node.get("text") or node.get("content-desc") or "").strip()
-                          if label in names: return node
-                          if label: found.append(label)
-                  except (ET.ParseError, subprocess.SubprocessError): pass
-                  time.sleep(.8)
-              raise AssertionError((names,list(dict.fromkeys(found))))
-          def tap(*names,**values):
-              a,b,c,d=map(int,re.findall(r"\d+",pick(*names,**values).get("bounds")))
-              adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
-              time.sleep(.65)
-          def query(text):
-              adb("shell","input","text",text.replace(" ","%s"))
-          pick("Mango tree · 0 mangoes harvested","Árbol de mango · 0 mangos cosechados")
-          tap("Search by title or genre","Buscar por título o género")
-          query("goblin inc")
-          pick("Goblin Inc.",desc=True)
-          tap("Clear search","Limpiar búsqueda")
-          query("otherworldly man")
-          pick("The Otherworldly Family Man",desc=True)
-          tap("Clear search","Limpiar búsqueda")
-          query("frieren")
-          pick("Sousou no Frieren",desc=True)
-          print("The new search finds all three verified titles locally before the providers finish.",flush=True)
-          adb("shell","input","keyevent","4")
-          tap("Close search","Cerrar búsqueda")
-          tap("Account","Cuenta")
-          for _ in range(3):
-              adb("shell","input","swipe","120","535","120","127","430")
-              time.sleep(.55)
-          pick("Mango recipes","Recetas de mango")
-          tap("View all","Ver todas")
-          pick("Parfait de mango")
-          tap("Parfait de mango")
-          pick("Card requirements","Requisitos de la carta")
-          buy=pick("Buy with mangoes","Comprar con mangos")
-          tap("Buy with mangoes","Comprar con mangos")
-          pick("Card requirements","Requisitos de la carta")
-          assert not any(n.get("text") in {"Level 1","Nivel 1"} for n in nodes())
-          card=pick("Parfait de mango")
-          a,b,c,d=map(int,re.findall(r"\d+",card.get("bounds")))
-          x=(a+c)//2
-          y=(b+d)//2+48
-          adb("shell","input","swipe",str(x),str(y),str(x+74),str(y+52),"360")
-          pick("Card requirements","Requisitos de la carta")
-          adb("shell","input","tap","7",str(y))
-          pick("Close","Cerrar")
-          assert not any(n.get("text") in {"Card requirements","Requisitos de la carta"} for n in nodes())
-          print("A locked card opens, the purchase stays disabled, and tapping outside returns to the collection.",flush=True)
+                      last = nodes()
+                      for node in last:
+                          if any(any(label.startswith(word) if prefix else label == word for word in expected) for label in names(node)):
+                              return node
+                  except (ET.ParseError, subprocess.SubprocessError):
+                      pass
+                  time.sleep(.6)
+              raise AssertionError((expected, [label for node in last for label in names(node) if label][:120]))
+          
+          def center(node):
+              a,b,c,d = map(int, re.findall(r"\d+", node.get("bounds")))
+              return (a+c)//2, (b+d)//2
+          
+          def tap(*expected, **kw):
+              x,y = center(locate(*expected, **kw))
+              adb("shell","input","tap",str(x),str(y))
+              time.sleep(.5)
+              return x,y
+          
+          def benchmark(version):
+              launch()
+              steps = []
+              def visit(*labels):
+                  steps.append(tap(*labels))
+              visit("Manga", "Mangas")
+              visit("News", "Noticias")
+              visit("Library", "Biblioteca")
+              visit("History", "Historial")
+              visit("Account", "Cuenta")
+              visit("Groups", "Grupos")
+              visit("Settings", "Ajustes")
+              visit("Profile", "Perfil")
+              visit("Home", "Inicio")
+              adb("shell","dumpsys","gfxinfo",PACKAGE,"reset")
+              command = " ; ".join(f"input tap {x} {y} ; sleep .52" for x,y in steps)
+              for _ in range(3):
+                  adb("shell",command)
+              report = adb("shell","dumpsys","gfxinfo",PACKAGE)
+              found = [line.strip() for line in report.splitlines() if any(k in line for k in (
+                  "Total frames rendered:", "Janky frames:", "50th percentile:", "90th percentile:", "95th percentile:",
+                  "Number Missed Vsync:", "Number Slow UI thread:", "Number Slow bitmap uploads:"))]
+              assert found, report[:1000]
+              print(f"Navigation version {version}: visited all 8 tabs",flush=True)
+              for line in found: print(f"[gfxinfo {version}] {line}",flush=True)
+          
+          def verify_reader():
+              tap("Search by title or genre","Buscar por título o género")
+              adb("shell","input","text","quiero%smatar%sa%smi%sesposa%sen%sla%smazmorra")
+              tap("Quiero matar a mi esposa en la mazmorra")
+              dims = re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))
+              w,h = map(int,dims[-1])
+              time.sleep(7)
+              def swipe(reverse=False):
+                  a,b=(int(w*.12),int(w*.87))
+                  if reverse: a,b=b,a
+                  adb("shell","input","swipe",str(a),str(int(h*.57)),str(b),str(int(h*.57)),"520")
+                  time.sleep(.5)
+              swipe()
+              locate("Exit reader","Salir del lector")
+              locate("Cap. 2 · Muy hermosa · AnimeBbg", "Cap. 2",prefix=True)
+              swipe(reverse=True)
+              assert not any(label in ("Exit reader","Salir del lector") for node in nodes() for label in names(node))
+              swipe()
+              tap("Cap. 2 · Muy hermosa · AnimeBbg", "Cap. 2",prefix=True)
+              locate("Página 1",limit=10)
+              print("Reader: chapter 2 available in Spanish; reverse swipe closes menu; image view opened.",flush=True)
+          
+          if sys.argv[1] == "old":
+              benchmark("166")
+          else:
+              benchmark("168")
+              verify_reader()
           PY
-      - name: Verify search and recipe cards on Android
+      - name: Measure all eight tabs and verify the Spanish chapter and back swipe
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "36"
@@ -139,14 +233,12 @@ jobs:
           emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
           emulator-boot-timeout: 210
           script: |
-            adb install /tmp/previous.apk
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 570 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-166/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
-            adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=166'
-            adb shell am force-stop com.osorio.freemanga
+            adb install /tmp/old.apk
+            python /tmp/nav-reader.py old
+            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-168/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
+            adb install -r /tmp/new.apk
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=168'
             adb logcat -c
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            python /tmp/mango-ui.py || { adb logcat -d -b crash; exit 1; }
+            python /tmp/nav-reader.py new || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
             adb logcat -d -b crash
