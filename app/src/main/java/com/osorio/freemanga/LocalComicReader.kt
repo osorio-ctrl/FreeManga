@@ -35,6 +35,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -84,6 +89,7 @@ internal fun LocalComicReader(
     val menuActionLabel=tr("Abrir menú de lectura")
     val openMenu = { menuOpen=true }
     val closeMenu = { menuOpen=false }
+    val nextChapter=remember(chapter,chapters){ChapterOrder.nextPublished(chapter,chapters)}
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         DisposableEffect(view) {
@@ -151,7 +157,7 @@ internal fun LocalComicReader(
                     }
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"),color=Color.White)
                     pages.isNotEmpty() -> key(progressKey, pages) {
-                        ReaderPages(pages, referer, progressKey, mode, !menuVisible, onReadStarted, onPageRead)
+                        ReaderPages(pages, referer, progressKey, mode, !menuVisible, onReadStarted, onPageRead, nextChapter, onChapter)
                     }
                 }
             }
@@ -214,7 +220,8 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
     }
 
 @Composable private fun ReaderPages(
-    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean, onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit
+    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean, onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit,
+    nextChapter:ChapterLink?,onNext:(ChapterLink)->Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
@@ -277,10 +284,67 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
             }
     }
     if (vertical) {
-        LazyColumn(Modifier.fillMaxSize(), state = scroll) {
-            itemsIndexed(pages) { index, uri ->
-                ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
-                    onLoaded = { loaded[index] = it })
+        // Only the unconsumed upward drag past the loaded last page fills the ring.
+        // A fling, an incomplete gesture or a menu interaction cannot change chapters.
+        val threshold=with(LocalDensity.current){136.dp.toPx()}
+        var pulled by remember(nextChapter){mutableFloatStateOf(0f)}
+        var dispatched by remember(nextChapter){mutableStateOf(false)}
+        val canContinue by rememberUpdatedState(qualify&&lifecycleState.isAtLeast(Lifecycle.State.RESUMED)&&nextChapter!=null)
+        val advance by rememberUpdatedState(onNext)
+        val connection=remember(scroll,nextChapter,threshold){
+            object:NestedScrollConnection{
+                override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
+                    if(source==NestedScrollSource.UserInput&&available.y>0f&&pulled>0f&&!dispatched){
+                        val back=minOf(available.y,pulled)
+                        pulled-=back
+                        return Offset(0f,back)
+                    }
+                    return Offset.Zero
+                }
+                override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
+                    if(source!=NestedScrollSource.UserInput||!canContinue||nextChapter==null||dispatched||
+                        scroll.canScrollForward||pages.lastIndex !in loaded||available.y>=0f)return Offset.Zero
+                    val amount=minOf(-available.y,(threshold-pulled).coerceAtLeast(0f))
+                    pulled+=amount
+                    if(pulled>=threshold){
+                        dispatched=true
+                        advance(nextChapter)
+                    }
+                    return Offset(0f,-amount)
+                }
+                override suspend fun onPreFling(available:Velocity):Velocity{
+                    if(!dispatched)pulled=0f
+                    return Velocity.Zero
+                }
+            }
+        }
+        LaunchedEffect(canContinue,scroll.isScrollInProgress){
+            if(!dispatched&&(!canContinue||!scroll.isScrollInProgress))pulled=0f
+        }
+        val fill by animateFloatAsState((pulled/threshold).coerceIn(0f,1f),tween(if(pulled==0f)160 else 55),label="next chapter pull")
+        Box(Modifier.fillMaxSize().nestedScroll(connection)){
+            LazyColumn(Modifier.fillMaxSize(), state = scroll) {
+                itemsIndexed(pages) { index, uri ->
+                    ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
+                        onLoaded = { loaded[index] = it })
+                }
+            }
+            if(fill>0f&&nextChapter!=null){
+                val theme=LocalReaderTheme.current
+                Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=30.dp),
+                    color=Color(0xE6171511),shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
+                    Column(Modifier.padding(horizontal=24.dp,vertical=16.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                        verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        Box(Modifier.size(54.dp),contentAlignment=Alignment.Center){
+                            CircularProgressIndicator(progress={fill},modifier=Modifier.fillMaxSize(),color=theme.accent,
+                                trackColor=Color.White.copy(alpha=.18f),strokeWidth=4.dp)
+                            Icon(Icons.Outlined.KeyboardArrowDown,null,tint=Color.White)
+                        }
+                        Text(tr("Siguiente capítulo"),color=Color.White,style=MaterialTheme.typography.labelLarge)
+                        Text(nextChapter.title.ifBlank{tr("Capítulo")+" "+nextChapter.number.orEmpty()},
+                            color=Color.White.copy(alpha=.8f),style=MaterialTheme.typography.labelSmall,maxLines=1)
+                    }
+                }
             }
         }
     } else {

@@ -11,6 +11,7 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Siguiente capítulo" to ("Próximo capítulo" to "Next chapter"),
     "Buscar por voz" to ("Pesquisar por voz" to "Voice search"),
     "Buscar con cámara" to ("Pesquisar com câmera" to "Search with camera"),
     "Adjuntar archivo" to ("Anexar arquivo" to "Attach a file"),

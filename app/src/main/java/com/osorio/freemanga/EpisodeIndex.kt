@@ -102,6 +102,22 @@ internal object ChapterOrder {
         .thenBy{numeric(it.number)==null}.thenBy{numeric(it.number)?:BigDecimal.ZERO}
         .thenBy{CatalogPolicy.normalize(it.title)}.thenBy{it.language.orEmpty()}
     fun sorted(chapters:List<ChapterLink>)=chapters.distinctBy(CatalogPolicy::chapterKey).sortedWith(comparator)
+    /** Continue only to a known, later numbered chapter in the same source and language. */
+    internal fun nextPublished(current:ChapterLink?,chapters:List<ChapterLink>):ChapterLink?{
+        current?:return null
+        val number=numeric(current.number)?:return null
+        val rows=sorted(chapters.filter{it.source==current.source&&it.language==current.language&&numeric(it.number)!=null})
+        val index=rows.indexOfFirst{CatalogPolicy.chapterKey(it)==CatalogPolicy.chapterKey(current)}
+        if(index<0)return null
+        val volume=numeric(current.volume)
+        return rows.drop(index+1).firstOrNull{candidate->
+            val nextVolume=numeric(candidate.volume)
+            if(volume!=null&&nextVolume!=null&&nextVolume>volume)true
+            else if(candidate.volume==current.volume||(volume!=null&&nextVolume==volume))
+                numeric(candidate.number)!!>number
+            else false
+        }
+    }
     fun sameChapter(a:ChapterLink,b:ChapterLink):Boolean {
         val n=numeric(a.number)?:return false
         if(n.compareTo(numeric(b.number)?:return false)!=0)return false
