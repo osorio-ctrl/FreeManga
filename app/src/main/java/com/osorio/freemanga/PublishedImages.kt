@@ -132,6 +132,7 @@ internal object PublishedImages {
         val reason=when{
             found.isEmpty() && dynamicVault -> "MangaVault carga estas páginas en su visor web."
             found.isEmpty() && chapter.source=="KuManga" -> "KuManga: el lector respondió, pero no publicó páginas reconocibles en el HTML inicial. Abre la fuente original para comprobar la disponibilidad."
+            found.isEmpty() && chapter.source=="Manga Oni" && doc.selectFirst("#lector #slider img:not([src])")!=null -> "El visor interactivo aún no publica las páginas en el HTML inicial."
             found.isEmpty()->"No published reader pages"
             rejected>0->"Reader contains unresolved page images"
             expected!=null&&found.size!=expected->"Expected $expected pages; found "+found.size

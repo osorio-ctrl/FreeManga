@@ -106,4 +106,23 @@ class RetainedContentTest{
         assertEquals(Status.BLOCKED,result.status)
         assertNull(result.chapter)
     }
+    @Test fun mangaOniRedirectResolvesFinalBaseAndReferer()=runBlocking{
+        val source=Sources.all.first{it.name=="Manga Oni"}
+        val first=source.root+"lector/fixture/1/"
+        val target=source.root+"lector/fixture/1/reader/"
+        val transport=OkHttpClient.Builder().addInterceptor{chain->
+            val req=chain.request()
+            val response=Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("fixture")
+            if(req.url.toString()==first)response.code(302).header("Location",target).body("".toResponseBody()).build()
+            else response.code(200).body("""<div class="reading-content" data-page-count="2"><img src="p1.png"><img src="p2.png"></div>""".toResponseBody()).build()
+        }.build()
+        val result=ChapterReader(transport).load(ChapterLink("1","Chapter 1","1",null,"es",first,source.name))
+        assertEquals(Status.OK,result.status)
+        assertEquals(listOf(target+"p1.png",target+"p2.png"),result.chapter?.pages)
+        assertEquals(target,result.chapter?.referer)
+    }
+    @Test fun mangaVaultDeclaredChapterCount(){
+        val doc=org.jsoup.Jsoup.parse("<h2>Capítulos (124)</h2>")
+        assertEquals(124,publishedChapterCount(doc,"MangaVault"))
+    }
 }

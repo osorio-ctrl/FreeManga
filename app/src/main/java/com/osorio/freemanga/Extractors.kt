@@ -290,6 +290,17 @@ internal object CatalogNavigation{
         }?.absUrl("href")
     }
 }
+internal fun publishedChapterCount(doc:org.jsoup.nodes.Document,source:String):Int?{
+    val explicit=doc.selectFirst("[data-total-chapters], [data-chapter-count]")?.let{
+        it.attr("data-total-chapters").ifBlank{it.attr("data-chapter-count")}.toIntOrNull()?.takeIf{n->n>0}
+    }
+    if(explicit!=null||source!="MangaVault")return explicit
+    return doc.select("h2,h3,h4").firstNotNullOfOrNull{
+        Regex("""(?i)^\s*(?:cap[ií]tulos|chapters)\s*\(\s*(\d+)\s*\)\s*$""").matchEntire(it.text())
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf{n->n>0}
+    }
+}
+
 internal fun publishedSynopsis(doc:org.jsoup.nodes.Document):String? =
     sequenceOf(doc.selectFirst(".summary_text, .description-summary, .manga-summary, .series-description, [itemprop=description]")?.text(),
         doc.selectFirst("meta[property=og:description], meta[name=description]")?.attr("content"))
@@ -406,8 +417,9 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
             if (next != null) delay(1000)
         }
         if(next!=null&&partialReason==null)partialReason="Chapter index continuation remains"
-        val declaredTotal=doc.selectFirst("[data-total-chapters], [data-chapter-count]")?.let{
-            it.attr("data-total-chapters").ifBlank{it.attr("data-chapter-count")}.toIntOrNull()?.takeIf{n->n>0}
+        val declaredTotal=publishedChapterCount(doc,source.name)
+        if(source.name=="MangaVault"&&declaredTotal!=null&&rows.distinctBy(CatalogPolicy::chapterKey).size<declaredTotal){
+            partialReason="Incomplete published index: "+rows.distinctBy(CatalogPolicy::chapterKey).size+" / "+declaredTotal
         }
         val lastPageRead=next==null&&partialReason==null&&declaredTotal!=null&&rows.distinctBy(CatalogPolicy::chapterKey).size==declaredTotal
         // The WEBTOON reader often publishes its full index in the episode menu.

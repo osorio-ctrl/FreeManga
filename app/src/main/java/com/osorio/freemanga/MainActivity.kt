@@ -567,6 +567,7 @@ class MainActivity : ComponentActivity() {
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             work=inspectedWork?:work,onSource=::open,
+            indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
                 readerResult?.reason != null -> readerResult?.reason
@@ -575,7 +576,7 @@ class MainActivity : ComponentActivity() {
                 else -> null
             },
             onOpenPublishedReader = chapter?.takeIf {
-                it.source == "MangaVault" && Sources.match(it.url)?.name == "MangaVault"
+                it.source in setOf("MangaVault","Manga Oni") && Sources.match(it.url)?.name == it.source
             }?.let { published -> { open(published.url) } },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
