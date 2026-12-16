@@ -977,7 +977,7 @@ class MainActivity : ComponentActivity() {
                     onSubmit = ::rememberSearch, onPick = { rememberSearch(it); updateText(it) },
                     onRemove = { removed -> saveSearchHistory(history.filterNot { it == removed }) },
                     onClear = ::clearSearch, onClose = { search = false; clearSearch() }) {
-                    if (groupSearch) {
+                    if (groupSearch && groupQueries.isNotEmpty()) {
                         ClubsScreen(::open, groupQueries, 4.dp, 12.dp,
                             onOpenWork = { rememberSearch(groupQuery); selectBook(it) }, isSaved = ::isSaved,
                             onSave = ::toggleWork, enabledContent = enabledContent, known = homeIndex.identity)

@@ -202,7 +202,8 @@ internal suspend fun fetchPublic(client:OkHttpClient,url:String,accept:String,ma
     val origin=Sources.host(url)?:return@withContext Fetch(Status.ERROR,reason="Invalid HTTPS URL")
     // Always inspect each redirect before following it. No cookies, authorization,
     // browser impersonation, challenge solving or access-control retries.
-    val transport=client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    val transport = if (client.followRedirects || client.followSslRedirects)
+        client.newBuilder().followRedirects(false).followSslRedirects(false).build() else client
     var current=url
     val visited=mutableSetOf<String>()
     for(hop in 0..4){
@@ -421,7 +422,17 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val rows = EpisodeIndex.parse(doc, work, source).toMutableList()
         val first = ChapterOrder.sorted(rows)
         if (first.isNotEmpty()) preview(WorkInspection(work, ChapterResult(first, Status.OK, false)))
-        val firstNext = CatalogNavigation.next(doc, source, work.url)
+        val fullList = if (source.name == "MGeko") doc.select("a[href*=/all-chapters]").asSequence()
+            .map { it.absUrl("href") }.firstOrNull { candidate ->
+                Sources.match(candidate) == source && candidate.toHttpUrlOrNull()?.encodedPath?.trimEnd('/') ==
+                    work.url.toHttpUrlOrNull()?.encodedPath?.trimEnd('/') + "/all-chapters"
+            } else null
+        val fullIndex = fullList?.let { fetchPublic(client, it, "text/html", 12_000_000L, sameHostRedirects = true) }
+        val catalogDoc = if (fullIndex?.status == Status.OK) {
+            Jsoup.parse(fullIndex.body, fullIndex.finalUrl ?: fullList ?: work.url).also { rows += EpisodeIndex.parse(it, work, source) }
+        } else doc
+        val listingUrl = if (fullIndex?.status == Status.OK) fullIndex.finalUrl ?: fullList ?: work.url else work.url
+        val firstNext = CatalogNavigation.next(catalogDoc, source, listingUrl)
         val latestEpisode = if (source.name == "WEBTOON" && firstNext != null) rows.maxByOrNull {
             EpisodeIndex.webtoonEpisode(it.url) ?: 0
         } else null
@@ -434,11 +445,11 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val highest = latestEpisode?.let { EpisodeIndex.webtoonEpisode(it.url) }
         val viewerComplete = highest != null && episodeIds.size == highest && episodeIds.minOrNull() == 1 &&
             episodeIds.maxOrNull() == highest
-        val visited = mutableSetOf(work.url)
-        val workPath = work.url.toHttpUrlOrNull()?.encodedPath
+        val visited = mutableSetOf(listingUrl)
+        val workPath = listingUrl.toHttpUrlOrNull()?.encodedPath
         var next = if (viewerComplete) null else firstNext
         var pagesRead=1
-        var partialReason:String?=null
+        var partialReason: String? = fullIndex?.takeUnless { it.status == Status.OK }?.reason
         while (next != null && workPath == next.toHttpUrlOrNull()?.encodedPath &&
             Sources.match(next) == source && visited.add(next) && pagesRead<100) {
             val page = fetchPublic(client, next, "text/html",12_000_000L)
@@ -454,8 +465,9 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val declaredTotal=doc.selectFirst("[data-total-chapters], [data-chapter-count]")?.let{
             it.attr("data-total-chapters").ifBlank{it.attr("data-chapter-count")}.toIntOrNull()?.takeIf{n->n>0}
         }
-        val lastPageRead = viewerComplete ||
-            (next == null && partialReason == null && declaredTotal != null && rows.distinctBy(CatalogPolicy::chapterKey).size == declaredTotal)
+        val lastPageRead = viewerComplete || (next == null && partialReason == null &&
+            ((fullIndex?.status == Status.OK && rows.size > first.size) ||
+                (declaredTotal != null && rows.distinctBy(CatalogPolicy::chapterKey).size == declaredTotal)))
         val title = doc.selectFirst(ContentProfiles.get(source.name)?.title?.ifBlank{"main h1, h1"}?:"main h1, h1")
             ?.text()?.takeIf(PublishedTitle::valid) ?: work.title
         val cover = doc.selectFirst("meta[property=og:image]")?.absUrl("content")
@@ -642,9 +654,10 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val a
         var offset = 0
         var external = false
         var previewSent = false
-        repeat(20) {
+        repeat(21) {
+            val pageSize = if (offset == 0) 100 else (10_000 - offset).coerceIn(1, 500)
             val url = "https://api.mangadex.org/manga/$id/feed".toHttpUrl().newBuilder()
-                .addQueryParameter("limit","100").addQueryParameter("offset",offset.toString())
+                .addQueryParameter("limit",pageSize.toString()).addQueryParameter("offset",offset.toString())
                 .addQueryParameter("order[volume]","asc").addQueryParameter("order[chapter]","asc")
                 // With no external filter MangaDex returns both native and linked chapters.
                 .contentRatings()
@@ -667,6 +680,9 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val a
                     found.add(ChapterLink(cid,field("title").orEmpty(),field("chapter"),field("volume"),field("translatedLanguage"),"https://mangadex.org/chapter/$cid",source.name,a.optInt("pages").takeIf{it>0}))
                 }
                 offset+=data.length()
+                if (data.length() == 0 && offset < json.optInt("total", offset))
+                    return ChapterResult(ChapterOrder.sorted(found), if (found.isEmpty()) Status.ERROR else Status.OK,
+                        false, "MangaDex returned an empty page before the end of the feed")
                 if(data.length()==0 || offset>=json.optInt("total",offset))
                     return ChapterResult(ChapterOrder.sorted(found),if(found.isEmpty())Status.EMPTY else Status.OK,true,
                         if (found.isEmpty() && external) MangaDexSupport.externalReaderReason else null)
@@ -676,7 +692,8 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val a
                 }
             } catch(e:CancellationException){throw e}
               catch(_:Exception){return ChapterResult(found,Status.ERROR,false,"Invalid feed")}
-            delay(500)
+            if (offset >= 10_000) return ChapterResult(ChapterOrder.sorted(found), Status.OK, false, "MangaDex feed limit reached")
+            delay(350)
         }
         return ChapterResult(ChapterOrder.sorted(found),Status.OK,false,"Page budget reached")
     }

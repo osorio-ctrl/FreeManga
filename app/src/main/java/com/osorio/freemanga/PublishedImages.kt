@@ -109,7 +109,10 @@ internal object PublishedImages {
         doc.select("aside,nav,footer,script,iframe,[role=advertisement],.ads,.advertisement").remove()
         val selector = ContentProfiles.get(chapter.source)?.images.orEmpty()
         if (selector.isBlank()) return Manifest(emptyList(), 0, chapter.expectedPages, "Reader layout not supported")
-        val elements = doc.select(selector)
+        val rawImages = doc.select(selector)
+        val elements = if (chapter.source == "MGeko") rawImages.filterNot {
+            it.attr("alt").equals("Mgeko credits", ignoreCase = true)
+        } else rawImages
         val zona = chapter.source == "ZonaTMO"
         val animeBbg = chapter.source == "AnimeBbg"
         val numbered = if (zona) elements.map {

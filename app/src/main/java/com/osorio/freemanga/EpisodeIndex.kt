@@ -8,6 +8,7 @@ import java.math.BigDecimal
 object EpisodeIndex {
     private val label = Regex("(?:chapter|chap(?:ter)?\\.?|cap[ií]tulo|cap\\.?|episodio|episode|episódio|ép(?:isode)?|第|화|話|章节)\\s*[-:#]?\\s*(\\d+(?:[.,]\\d+)?)", RegexOption.IGNORE_CASE)
     private val webtoonNumber = Regex("(?i)(?:^|\\s)(?:ep(?:is[oó]d(?:e|io))?\\.?|chapter|cap[ií]tulo|#)\\s*[:#-]?\\s*(\\d+(?:[.,]\\d+)?)")
+    private val mgekoNumber = Regex("""^\s*(\d+(?:[.,]\d+)?)(?:[-\s]|$)""")
     private val pathNumber = Regex("(?:chapter|capitulo|episode|episodio)[-_ /](\\d+(?:[.,]\\d+)?)", RegexOption.IGNORE_CASE)
     private fun num(s:String?)=s?.replace(',','.')?.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString()
     fun workId(url:String):String? = url.toHttpUrlOrNull()?.let{it.queryParameter("title_no")?:it.queryParameter("titleId")}?.takeIf { it.matches(Regex("[0-9]+")) }
@@ -45,6 +46,12 @@ object EpisodeIndex {
                     if(u.encodedPath!="/webtoon/detail" || workId(url)==null || workId(url)!=workId(work.url))return@mapNotNull null
                     num(u.queryParameter("no"))
                 }
+                "MGeko" -> {
+                    if (a.closest(".chapter-list, #chapterlist, #c_list") == null ||
+                        u.pathSegments.getOrNull(0) != "reader") return@mapNotNull null
+                    val visible = a.selectFirst(".chapter-number")?.ownText()?.trim().orEmpty()
+                    num(mgekoNumber.find(visible)?.groupValues?.get(1) ?: pathNumber.find(u.encodedPath)?.groupValues?.get(1))
+                }
                 "WEBTOON" -> {
                     if(!u.encodedPath.endsWith("/viewer") || workId(url)==null || workId(url)!=workId(work.url))return@mapNotNull null
                     num(displayedNumber ?: u.queryParameter("episode_no"))
@@ -67,7 +74,8 @@ object EpisodeIndex {
                     num(marked?:path?:rowNumber?:bare?:if(sameSeries)u.pathSegments.lastOrNull() else null)
                 }
             }?:return@mapNotNull null
-            val lang=a.attr("hreflang").takeIf{it.isNotBlank()}?:pageLang
+            val lang = a.attr("hreflang").takeIf(String::isNotBlank) ?:
+                (if (source.name == "MGeko") ReadingLanguages.code(u.pathSegments.getOrNull(1)) else null) ?: pageLang
             val volume=a.closest("[data-volume]")?.attr("data-volume")?.takeIf{it.isNotBlank()}
             ChapterLink(CatalogPolicy.canonical(url),title.ifBlank{"Capítulo $n"},n,volume,lang,url,source.name,
                 publishedNumber = source.name != "WEBTOON" || displayedNumber != null)

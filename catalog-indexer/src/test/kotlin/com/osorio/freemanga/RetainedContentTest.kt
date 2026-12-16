@@ -24,7 +24,7 @@ class RetainedContentTest{
         assertEquals(retained.map { it.name }.toSet(), fixtures.keys)
         for (s in retained) {
             val path=when(s.name){"ZonaTMO"->"library/manga/42/fixture";"WEBTOON"->"en/fantasy/fixture/list?title_no=42";else->"manga/fixture"}
-            val chapterPath=when(s.name){"ZonaTMO"->"view_uploads/1";"WEBTOON"->"en/fantasy/fixture/episode-1/viewer?title_no=42&episode_no=1";else->"manga/fixture/chapter-1"}
+            val chapterPath=when(s.name){"ZonaTMO"->"view_uploads/1";"WEBTOON"->"en/fantasy/fixture/episode-1/viewer?title_no=42&episode_no=1";"MGeko"->"reader/en/fixture-chapter-1-eng-li/";else->"manga/fixture/chapter-1"}
             val link=s.root+chapterPath
             val work=Work("Fixture",s.root+path,s.name)
             val series="""<main data-total-chapters="1"><h1 class="zt-hd__title">Fixture</h1><h2>Capítulos 1</h2><div class="chapter-list"><li data-chapter-number="1"><a href="$link">Capítulo 1</a></li></div></main>"""

@@ -57,6 +57,21 @@ class ReaderIndexRegressionTest {
         assertTrue(result.chapters.complete)
     }
 
+    @Test fun mgekoFollowsTheWholeIndexAndPreservesDecimalChapterNumbers() = runBlocking {
+        val source = Sources.all.single { it.name == "MGeko" }
+        val url = source.root + "manga/fixture/"
+        fun row(chapter: String, label: String) = """
+            <li data-chapterno="1"><a href="/reader/en/fixture-chapter-$chapter-eng-li/">
+            <span class="chapter-number">$label-eng-li<span>published date</span></span></a></li>"""
+        val preview = """<a href="/manga/fixture/all-chapters/">All chapters</a>
+            <ul class="chapter-list">${row("200-5", "200.5")}</ul>"""
+        val expanded = """<ul class="chapter-list">${row("200-5", "200.5")}${row("200", "200")}${row("1", "1")}</ul>"""
+        val http = client { request -> if (request.url.encodedPath.endsWith("/all-chapters/")) expanded else preview }
+        val result = PublicHtmlExtractor(source, http).inspect(Work("Fixture", url, source.name))
+        assertEquals(listOf("1", "200", "200.5"), result.chapters.chapters.map(ChapterLink::number))
+        assertTrue(result.chapters.complete)
+    }
+
     @Test fun cancelingAnOldSearchCancelsItsNetworkCall() = runBlocking {
         val sent = CompletableDeferred<okhttp3.Call>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->

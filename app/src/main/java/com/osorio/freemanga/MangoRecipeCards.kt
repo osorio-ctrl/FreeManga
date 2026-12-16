@@ -24,7 +24,6 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -54,7 +53,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import coil.compose.AsyncImage
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -248,7 +247,7 @@ private fun MangoRecipeCard(recipe: MangoRecipe, tier: Int, progress: Int, modif
         .then(if (open != null) Modifier.onGloballyPositioned { position = it.boundsInWindow() }
             .clickable(role = Role.Button) { open(position) } else Modifier)) {
         // The full illustration is blended into the paper, under both text fields.
-        Image(painterResource(recipeArt[recipe.id - 1]), null,
+        AsyncImage(recipeArt[recipe.id - 1], null,
             Modifier.align(Alignment.Center).fillMaxWidth(.97f).aspectRatio(1f)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
                     drawContent()
