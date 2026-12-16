@@ -13,16 +13,26 @@ async function bounded(r,limit){
  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit)throw new Diagnostic("ERROR","Response size limit");chunks.push(Buffer.from(value))}}finally{await reader.cancel().catch(()=>{})}
  return Buffer.concat(chunks).toString("utf8");
 }
-async function request(url,accept,limit=8_000_000){
+async function request(url,accept,limit=8_000_000,allowRedirect=false,authorize=null,chain=[]){
  let r;try{r=await fetch(url,{redirect:"manual",signal:AbortSignal.timeout(4500),headers:{"User-Agent":ua,Accept:accept}})}
  catch(e){throw new Diagnostic("ERROR","Network, DNS, TLS or timeout: "+(e.cause?.code||e.name))}
  if(r.headers.get("cf-mitigated")==="challenge"){await r.body?.cancel();throw new Diagnostic("BLOCKED","Cloudflare challenge",r.status)}
  if([401,402,403,407,429,451].includes(r.status)){await r.body?.cancel();throw new Diagnostic("BLOCKED","HTTP "+r.status,r.status)}
- if(r.status>=300&&r.status<400){await r.body?.cancel();throw new Diagnostic("REDIRECT","Redirect not followed",r.status)}
+ if(r.status>=300&&r.status<400){
+  const target=parsed(r.headers.get("location"),url);await r.body?.cancel();
+  const from=parsed(url);
+  const detail=target?target.hostname+target.pathname:"missing or invalid target";
+  if(!target||!from||!allowRedirect||host(target)!==host(from)||chain.length>=3||chain.includes(target.href))
+   throw new Diagnostic("REDIRECT","Redirect stopped: "+detail,r.status);
+  if(/\/(?:login|signin|auth|captcha|verify|challenge|age-verification)(?:\/|$)/i.test(target.pathname))
+   throw new Diagnostic("BLOCKED","Redirect to access verification",r.status);
+  if(authorize)await authorize(target);
+  return request(target.href,accept,limit,true,authorize,[...chain,url]);
+ }
  if(!r.ok){await r.body?.cancel();throw new Diagnostic("ERROR","HTTP "+r.status,r.status)}
  const body=await bounded(r,limit);
  if(/cf-chl-|<title>\s*(?:just a moment|access denied|captcha)/i.test(body))throw new Diagnostic("BLOCKED","Access challenge",r.status);
- return {body,http:r.status};
+ return {body,http:r.status,finalUrl:url,redirects:chain.length};
 }
 const robotsCache=new Map();
 async function permitted(u){
@@ -30,7 +40,7 @@ async function permitted(u){
  let p=robotsCache.get(origin);
  if(!p||Date.now()-p.time>300000){
    const robotsUrl=origin+"/robots.txt";let data;
-   try{data=await request(robotsUrl,"text/plain",512000)}
+   try{data=await request(robotsUrl,"text/plain",512000,true)}
    catch(e){if(e.http===404||e.http===410)data={body:""};else throw new Diagnostic("UNVERIFIED","Robots policy unavailable: "+e.message,e.http)}
    p={time:Date.now(),parser:robotsParser(robotsUrl,data.body)};
    if(robotsCache.size>24)robotsCache.clear();robotsCache.set(origin,p);
@@ -39,7 +49,7 @@ async function permitted(u){
 }
 async function publicGet(u,domain,accept){
  if(!same(u,domain))throw new Diagnostic("ERROR","Unexpected source host");
- await permitted(u);return request(u.href,accept);
+ await permitted(u);return request(u.href,accept,8_000_000,true,permitted);
 }
 const count=v=>{const n=Number(v);return Number.isInteger(n)&&n>0&&n<=100000?n:null};
 const number=v=>{if(v==null||!String(v).trim().match(/^\d+(?:[.,]\d+)?$/))return null;return Number(String(v).replace(",","."))};
@@ -108,16 +118,22 @@ module.exports=async(req,res)=>{
   const snap=JSON.parse((await request(endpoint+"?source="+id,"application/json")).body);
   if(snap.source!==name||!Array.isArray(snap.works))throw new Diagnostic("ERROR","Snapshot identity mismatch");
   const selected=req.query.work?String(req.query.work):null;
-  const w=snap.works.find(v=>v.source===name&&same(parsed(v.url),domain)&&(!selected||v.url===selected));
+  const w=snap.works.find(v=>v.source===name&&same(parsed(v.url),domain)&&(!selected||v.url===selected)&&!(name==="KuManga"&&/^\/manga\/(?:c|leer|reader|chapter)\/.+/i.test(parsed(v.url).pathname)));
   if(!w)throw new Diagnostic("EMPTY","No matching snapshot work");
   report.work={title:w.title,url:w.url};report.stage="chapter index";
   if(name==="MangaDex"){await mangaDex(w,report);return res.json(report)}
   const u=parsed(w.url);
-  const series=await publicGet(u,domain,"text/html");const idx=parseSeries(series.body,u,name);
+  const series=await publicGet(u,domain,"text/html");const idx=parseSeries(series.body,parsed(series.finalUrl)||u,name);
+  report.seriesTransport={http:series.http,redirects:series.redirects};
   report.index={status:idx.chapters.length?"OK":"EMPTY",title:idx.title,found:idx.chapters.length,expected:idx.expected,complete:idx.expected!==null&&idx.expected===idx.chapters.length,chapterNumbers:idx.chapters.slice(0,100).map(c=>c.number)};
-  if(!idx.chapters.length)return res.json(report);
+  if(!idx.chapters.length){
+   const $=load(series.body);const all=$("a[href]").toArray();
+   const signals={anchors:all.length,chapterLabels:0,chapterContainers:$(profiles[name].rows).length,iframes:$("iframe[src]").length,scripts:$("script[src]").length,numberedRows:$("[data-chapter-number],[data-chapter],[data-num]").length};
+   for(const a of all){if(/(?:cap[ií]tulo|chapter|episodio)\s*[\d]/i.test($(a).text().trim()))signals.chapterLabels++}
+   report.layoutSignals=signals;return res.json(report)
+  }
   const chapter=idx.chapters[0];report.sample={number:chapter.number};report.stage="chapter manifest";
-  const page=await publicGet(parsed(chapter.url),domain,"text/html");report.manifest=manifest(page.body,chapter.url,name);
+  const page=await publicGet(parsed(chapter.url),domain,"text/html");report.readerTransport={http:page.http,redirects:page.redirects};report.manifest=manifest(page.body,page.finalUrl||chapter.url,name);
   report.stage="complete";return res.json(report);
  }catch(e){report.failure={status:e.status||"ERROR",reason:String(e.message||"Unexpected response").slice(0,180),http:e.http??null};return res.json(report)}
 };
