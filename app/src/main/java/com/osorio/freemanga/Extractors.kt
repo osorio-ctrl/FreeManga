@@ -82,6 +82,16 @@ internal object DiscoveryLanguage {
         val other=b.artists.map(CatalogPolicy::titleKey).filter{it.isNotBlank()}.toSet()
         return authors.isEmpty()||other.isEmpty()||authors.intersect(other).isNotEmpty()
     }
+    // Preserve both Portuguese variants when building a reader index.
+    fun readerEditions(w:Work,language:String):List<Work>{
+        val target=base(language)
+        if(w.source!="MangaDex")return listOfNotNull(project(w,target))
+        val variants=w.availableLanguages.filter{base(it)==target}.distinct()
+        val projected=project(w,target)
+        return if(projected==null)emptyList() else variants.map{variant->
+            projected.copy(language=variant,title=w.localizedTitles[variant]?:projected.title)
+        }
+    }
     fun project(w:Work,language:String):Work?{
         val target=base(language)
         if(w.source=="MangaDex"){

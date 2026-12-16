@@ -53,6 +53,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -83,6 +85,7 @@ internal fun LocalComicReader(
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {}, onOpenPublishedReader: (() -> Unit)? = null,
     externalChapters:List<PublishedExternalChapter> = emptyList(),
     onExternalChapter:(PublishedExternalChapter)->Unit={},
+    selectedReaderLanguage:String?=null,languageSearching:Boolean=false,onReaderLanguage:(String)->Unit={},
     loadingContent: (@Composable () -> Unit)? = null,
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
 ) {
@@ -183,7 +186,7 @@ internal fun LocalComicReader(
                             alpha=progress
                             translationX=-18.dp.toPx()*(1f-progress)
                         }){
-                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,onRefreshIndex,externalChapters,onExternalChapter,{
+                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,onRefreshIndex,externalChapters,onExternalChapter,selectedReaderLanguage,languageSearching,onReaderLanguage,{
                                 mode=it
                                 prefs.edit().putString("view-mode",it).apply()
                                 closeMenu()
@@ -422,12 +425,13 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
     title: String, credit: String, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
     editions: List<ReaderEdition>, work: Work?, onSource: (String) -> Unit, indexNotice:String?,onRefreshIndex:(()->Unit)?,
     externalChapters:List<PublishedExternalChapter>,onExternalChapter:(PublishedExternalChapter)->Unit,
+    selectedReaderLanguage:String?,languageSearching:Boolean,onReaderLanguage:(String)->Unit,
     onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
     onEdition: (Work) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit
 ) {
-    var language by remember(chapter?.language) { mutableStateOf(chapter?.language.orEmpty()) }
-    val languages = chapters.mapNotNull(ChapterLink::language).filter(String::isNotBlank).distinct()
-    val choices = chapters.filter { language.isBlank() || it.language == language }
+    val language=selectedReaderLanguage?:DiscoveryLanguage.base(chapter?.language)
+    val choices=chapters.filter{language.isBlank()||DiscoveryLanguage.base(it.language)==language}
+    val externalChoices=externalChapters.filter{language.isBlank()||DiscoveryLanguage.base(it.language)==language}
     var details by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     LaunchedEffect(chapter, language, choices.size,details) {
@@ -476,15 +480,18 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
             Text(tr("Listado incompleto")+" · "+indexNotice.substringAfter(": "),color=ink,style=MaterialTheme.typography.bodySmall)
             if(onRefreshIndex!=null)TextButton(onClick={onDismiss();onRefreshIndex()}){Text(tr("Actualizar capítulos"))}
         }
-        if (!details && languages.size > 1) {
-            var expanded by remember { mutableStateOf(false) }
-            Box {
-                OutlinedButton(onClick = { expanded = true }) { Text(tr("Idioma")+" · "+language.ifBlank { tr("Todos") }) }
-                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                    (listOf("") + languages).forEach { value ->
-                        DropdownMenuItem(text = { Text(value.ifBlank { tr("Todos") }) }, onClick = { expanded = false; language = value })
+        if(work!=null){
+            Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+                listOf("en" to "🇺🇸","es" to "🇻🇪","pt" to "🇧🇷").forEach{(code,flag)->
+                    val selected=language==code
+                    val accessibility=tr(when(code){"en"->"Inglés";"pt"->"Portugués";else->"Español"})
+                    IconButton(onClick={details=false;onReaderLanguage(code)},
+                        modifier=Modifier.size(48.dp).semantics{contentDescription=accessibility;this.selected=selected},
+                        colors=IconButtonDefaults.iconButtonColors(containerColor=if(selected)ink.copy(alpha=.20f)else Color.Transparent)){
+                        Text(flag,style=MaterialTheme.typography.headlineSmall)
                     }
                 }
+                if(languageSearching)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
             }
         }
         if(details&&sourceWork!=null){
@@ -510,22 +517,42 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                     Text(sourceWork.genres.joinToString(" · ").ifBlank{tr("Sin información publicada")},color=ink)}
                 item("work-comments"){WorkCommentsPanel(sourceWork,editions.map{it.work})}
             }
-        }else if (choices.isNotEmpty()||externalChapters.isNotEmpty()) {
+        }else if (choices.isNotEmpty()||externalChoices.isNotEmpty()) {
             Text(tr("Capítulos"),color=ink,style=MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.weight(1f), state = list) {
-                items(externalChapters,key={it.url}){external->
-                    TextButton(onClick={onExternalChapter(external)},modifier=Modifier.fillMaxWidth()){
-                        Text((external.title.ifBlank{tr("Capítulo")+" "+external.number.orEmpty()})+" · "+PublishedExternalReader.provider(external.url)+" ↗",Modifier.weight(1f))
-                    }
-                }
-                items(choices, key = CatalogPolicy::chapterKey) { item ->
-                    TextButton(onClick = { onChapter(item) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(item.title.ifBlank { tr("Capítulo")+" "+item.number.orEmpty() } +
-                            if (item == chapter) " · actual" else "", modifier = Modifier.weight(1f),color=if(item==chapter)MaterialTheme.colorScheme.primary else ink)
+                // Sort all editions together by published chapter number, then by source.
+                val entries=(choices.map{it to null}+externalChoices.map{null to it}).sortedWith(
+                    compareBy<Pair<ChapterLink?,PublishedExternalChapter?>>{
+                        ChapterOrder.numeric(it.first?.number?:it.second?.number)==null
+                    }.thenBy{ChapterOrder.numeric(it.first?.number?:it.second?.number)?:java.math.BigDecimal.ZERO}
+                        .thenBy{ChapterOrder.numeric(it.first?.volume?:it.second?.volume)?:java.math.BigDecimal.ZERO}
+                        .thenBy{it.first?.source?:PublishedExternalReader.provider(it.second!!.url)})
+                items(entries,key={entry->entry.first?.let{CatalogPolicy.chapterKey(it)}?:"external:"+entry.second!!.url}){entry->
+                    val item=entry.first
+                    val external=entry.second
+                    if(item!=null){
+                        TextButton(onClick={onChapter(item)},modifier=Modifier.fillMaxWidth()){
+                            Column(Modifier.weight(1f)){
+                                Text(item.number?.let{tr("Capítulo")+" "+it}?:item.title,
+                                    color=if(item==chapter)MaterialTheme.colorScheme.primary else ink)
+                                Text(item.source+item.title.takeIf{it.isNotBlank()}?.let{" · "+it}.orEmpty(),
+                                    style=MaterialTheme.typography.labelSmall,color=ink.copy(alpha=.75f))
+                            }
+                        }
+                    }else if(external!=null){
+                        TextButton(onClick={onExternalChapter(external)},modifier=Modifier.fillMaxWidth()){
+                            Column(Modifier.weight(1f)){
+                                Text(external.number?.let{tr("Capítulo")+" "+it}?:external.title,color=ink)
+                                Text(PublishedExternalReader.provider(external.url)+" ↗",style=MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }
-        } else Spacer(Modifier.weight(1f))
+        }else{
+            if(work!=null&&!languageSearching)Text(tr("No hay capítulos en este idioma"),color=ink,style=MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.weight(1f))
+        }
         TextButton(onClick = onClose) { Text(tr("Salir del lector")) }
     }
 }

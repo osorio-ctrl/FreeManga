@@ -13,6 +13,12 @@ class DiscoveryLanguageTest {
         val popular=DiscoveryRanking.stamp(listOf(dex),"popular").single()
         assertNotNull(DiscoveryRanking.popularity(DiscoveryRanking.featuredForLanguage(listOf(spanish),listOf(popular),"pt").single()))
     }
+    @Test fun readerIncludesBothPortugueseEditions(){
+        val variants=dex.copy(availableLanguages=listOf("en","pt-br","pt","es"))
+        assertEquals(setOf("pt-br","pt"),DiscoveryLanguage.readerEditions(variants,"pt").map{it.language}.toSet())
+        assertEquals(listOf("en"),DiscoveryLanguage.readerEditions(variants,"en").map{it.language})
+        assertTrue(DiscoveryLanguage.readerEditions(dex,"fr").isEmpty())
+    }
     @Test fun existingWorkProjectsToAllPublishedTranslations(){
         assertEquals("Título brasileiro",DiscoveryLanguage.project(dex,"pt")?.title)
         assertEquals("English title",DiscoveryLanguage.project(dex,"en")?.title)

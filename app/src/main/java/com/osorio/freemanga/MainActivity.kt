@@ -66,6 +66,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 import okhttp3.OkHttpClient
 
 private val Cream: Color @Composable get() = LocalReaderTheme.current.background
@@ -377,6 +380,10 @@ class MainActivity : ComponentActivity() {
     var actualChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var selectedEditions by remember { mutableStateOf<List<Work>>(emptyList()) }
     var publisherReader by remember{mutableStateOf<PublishedExternalChapter?>(null)}
+    var readerLanguage by remember{mutableStateOf<String?>(null)}
+    var readerLanguageRequest by remember{mutableIntStateOf(0)}
+    var readerLanguageLoading by remember{mutableStateOf(false)}
+    var multilingualIndex by remember{mutableStateOf<ChapterResult?>(null)}
     var readingChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var readerResult by remember { mutableStateOf<ReaderResult?>(null) }
     var targetNumber by remember { mutableStateOf<String?>(null) }
@@ -387,6 +394,7 @@ class MainActivity : ComponentActivity() {
     fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
         if (selectedWork == work && chapter == null) return
         targetNumber = number
+        readerLanguage=null;readerLanguageLoading=false;multilingualIndex=null
         vaultIndexDialog=null
         editionIndices.clear()
         inspectedWork=null
@@ -469,6 +477,69 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+    // Language is local to this reader, independent of the application's catalog language.
+    // A new selection cancels the previous request; the currently displayed pages stay intact.
+    LaunchedEffect(selectedWork,readerLanguage,readerLanguageRequest){
+        val work=selectedWork?:return@LaunchedEffect
+        val target=readerLanguage?:return@LaunchedEffect
+        val current=actualChapter?:readingChapter
+        readerLanguageLoading=true
+        multilingualIndex=null
+        try{
+            val seed=inspectedWork?.takeIf{EditionCompatibility.sameWork(work,it)}?:work
+            val known=(listOf(work,seed)+selectedEditions+allLanguageIndex.identity.editions(work))
+                .distinctBy{CatalogStore.workKey(it)+"|"+it.language}
+            val localized=WrapperExtractor(discoveryLanguage=target)
+            val found=withTimeoutOrNull(45_000){localized.matchingEditions(seed,known)}.orEmpty()
+            val matched=(known+found).filter{
+                EditionCompatibility.sameWork(seed,it)||DiscoveryLanguage.samePublishedTitle(seed,it)
+            }
+            val enriched=DiscoveryRanking.combine(matched)
+            val editions=enriched.flatMap{edition->
+                DiscoveryLanguage.readerEditions(edition,target).ifEmpty{
+                    // Old MangaDex records may lack language metadata. Query the real feed
+                    // for the selected language instead of dropping the work.
+                    if(edition.source=="MangaDex"&&edition.availableLanguages.isEmpty())
+                        (if(target=="pt")listOf("pt-br","pt")else listOf(target)).map{edition.copy(language=it)}
+                    else emptyList()
+                }
+            }.distinctBy{CatalogStore.workKey(it)+"|"+it.language}
+            selectedEditions=(selectedEditions+editions).distinctBy{CatalogStore.workKey(it)+"|"+it.language}
+            val indexes=supervisorScope{
+                editions.map{edition->async{
+                    val result=withTimeoutOrNull(35_000){wrapper.inspect(edition)}
+                    if(result!=null)withContext(Dispatchers.IO){store.saveInspection(edition,result)}
+                    edition to result
+                }}.awaitAll()
+            }
+            val rows=indexes.flatMap{(edition,result)->
+                result?.chapters?.chapters.orEmpty().mapNotNull{chapter->
+                    val lang=chapter.language?.takeIf{it.isNotBlank()}
+                        ?:if(edition.source!="MangaDex")DiscoveryLanguage.published(edition.source,edition.url,edition.language) else null
+                    if(DiscoveryLanguage.base(lang)==target)chapter.copy(language=lang) else null
+                }
+            }
+            val external=indexes.flatMap{(_,result)->result?.chapters?.externalChapters.orEmpty()}
+                .filter{DiscoveryLanguage.base(it.language)==target}.distinctBy{it.url}
+            val sorted=ChapterOrder.sorted(rows)
+            multilingualIndex=ChapterResult(sorted,if(sorted.isEmpty()&&external.isEmpty())Status.EMPTY else Status.OK,
+                indexes.isNotEmpty()&&indexes.all{it.second?.chapters?.complete==true},externalChapters=external)
+            // Continue at the same numbered chapter only when the corresponding volume
+            // is compatible. If not, keep the current pages and let the user choose.
+            if(current!=null&&DiscoveryLanguage.base(current.language)!=target){
+                val equivalent=sorted.filter{candidate->
+                    ChapterOrder.numeric(current.number)?.let{it==ChapterOrder.numeric(candidate.number)}==true&&
+                        (current.volume.isNullOrBlank()||candidate.volume.isNullOrBlank()||
+                            ChapterOrder.numeric(current.volume)==ChapterOrder.numeric(candidate.volume))
+                }.let{matches->
+                    if(matches.mapNotNull{ChapterOrder.numeric(it.volume)}.distinct().size>1)emptyList()else matches
+                }.sortedByDescending{it.source==current.source}.firstOrNull()
+                if(equivalent!=null)readChapter(equivalent)
+            }else if(current==null&&sorted.isNotEmpty()){
+                readChapter(sorted.first())
+            }
+        }finally{readerLanguageLoading=false}
     }
     LaunchedEffect(readingChapter, readerAttempt) {
         val chapter = readingChapter ?: return@LaunchedEffect
@@ -655,9 +726,11 @@ class MainActivity : ComponentActivity() {
         val candidates = selectedEditions.map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
-            title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
+            title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
+            selectedReaderLanguage=readerLanguage?:DiscoveryLanguage.base((actualChapter?:chapter)?.language?:work.language).ifBlank{language},
+            languageSearching=readerLanguageLoading,onReaderLanguage={target->readerLanguage=target;readerLanguageRequest++},
             work=inspectedWork?:work,onSource=::open,
-            externalChapters=(alternateIndex?:chapterResult)?.externalChapters.orEmpty(),onExternalChapter=::openExternal,
+            externalChapters=(if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.externalChapters.orEmpty(),onExternalChapter=::openExternal,
             indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},
             onRefreshIndex=if(work.source=="MangaVault"){{vaultIndexDialog=inspectedWork?:work}}else null,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
@@ -699,7 +772,7 @@ class MainActivity : ComponentActivity() {
                     val changed = withContext(Dispatchers.IO) { readingLog.record(metadata, CatalogPolicy.chapterKey(pageChapter), page, total) }
                     if (changed) readingRevision++
                 }
-            }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
+            }, onClose = { selectedWork = null; readingChapter = null; readerResult = null;readerLanguage=null;multilingualIndex=null })
     }
     publisherReader?.let{published->OfficialCommunityDialog(published.url,publishedReader=true){publisherReader=null}}
     vaultIndexDialog?.let{series->
