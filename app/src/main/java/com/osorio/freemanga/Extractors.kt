@@ -619,7 +619,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     a.attr("title"),img?.attr("alt"),a.text()).filterNotNull().map{it.trim()}
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
-                Work(name, url.substringBefore('#'), source.name, cover, DiscoveryLanguage.published(source.name,url,lang),genres=a.select(profile.tags).eachText().distinct(),
+                Work(name, url.substringBefore('#'), source.name, cover,
+                    if(source.name=="WEBTOON")DiscoveryLanguage.published(source.name,url,lang) else lang?:DiscoveryLanguage.published(source.name,url,null),genres=a.select(profile.tags).eachText().distinct(),
                     artists=a.select("[itemprop=author], [itemprop=illustrator], .author-name, .artist-name").eachText().distinct())
                     .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.titleMatches(it, query) }
             })

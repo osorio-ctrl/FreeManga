@@ -27,7 +27,9 @@ private fun encode(w:Work):JSONObject {
         .put("aliases",clean(w.aliases)).put("category",w.category.take(500))
         .put("genres",clean(w.genres)).put("artists",clean(w.artists))
         .put("ranks",JSONObject(w.ranks.filterValues{it>0}.entries.take(50).associate{it.toPair()})).put("verified",false)
-        .put("availableLanguages",clean(w.availableLanguages)).put("localizedTitles",JSONObject(w.localizedTitles))
+        .put("availableLanguages",clean(w.availableLanguages.filter{it.matches(Regex("(?i)[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}"))}))
+        .put("localizedTitles",JSONObject(w.localizedTitles.filter{(k,v)->k.matches(Regex("(?i)[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}"))&&v.isNotBlank()}
+            .entries.take(100).associate{it.key to it.value.take(500)}))
 }
 private fun decode(o:JSONObject):Work{
     fun strings(k:String)=o.optJSONArray(k)?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty()
