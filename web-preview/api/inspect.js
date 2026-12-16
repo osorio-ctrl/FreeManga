@@ -126,6 +126,12 @@ module.exports=async(req,res)=>{
   const series=await publicGet(u,domain,"text/html");const idx=parseSeries(series.body,parsed(series.finalUrl)||u,name);
   report.seriesTransport={http:series.http,redirects:series.redirects};
   report.index={status:idx.chapters.length?"OK":"EMPTY",title:idx.title,found:idx.chapters.length,expected:idx.expected,complete:idx.expected!==null&&idx.expected===idx.chapters.length,chapterNumbers:idx.chapters.slice(0,100).map(c=>c.number)};
+  if(name==="MangaVault"){
+   const $=load(series.body);const nodes=$("a[href]").filter((i,e)=>/^\s*(?:cap[ií]tulo|cap\.?|chapter)\s*\d/i.test($(e).text().trim())).toArray();
+   const headings=$("h1,h2,h3,h4").map((i,e)=>$(e).text().trim()).get().filter(v=>/cap[ií]tulos/i.test(v)).slice(0,5);
+   report.vaultLayout={headings,chapterLabels:nodes.length,examples:nodes.slice(0,3).map(e=>({classes:$(e).attr("class")||"",pathShape:(parsed($(e).attr("href"),series.finalUrl)?.pathname||"").split("/").map(p=>p.length>24?":slug":p.replace(/[0-9a-f]{8,}/gi,":id").replace(/\d+/g,":n")).join("/"),parents:$(e).parents().slice(0,4).map((i,p)=>({tag:p.tagName,classes:($(p).attr("class")||"").slice(0,160)})).get()})),islands:$("astro-island").map((i,e)=>($(e).attr("component-url")||"").split("/").pop()).get().slice(0,12)};
+   return res.json(report);
+  }
   if(name==="Manga Oni"){
    const $=load(series.body);
    report.oniLayout=$("[data-chapter-number],[data-chapter],[data-num],[data-chapterno]").slice(0,12).map((i,e)=>{
