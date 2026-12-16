@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -262,13 +263,15 @@ class MainActivity : ComponentActivity() {
     }
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
-    val searchIndex by produceState(homeIndex, homeIndex, searchBatch.works, language, queries) {
-        value = if (!searchingCatalog) homeIndex else withContext(Dispatchers.Default) {
-            CatalogLocalIndex(localized(feedSeed + feedBatch.works + searchBatch.works).filter { work ->
+    val emptySearchIndex = remember(language) { CatalogLocalIndex(emptyList(), language) }
+    val indexedSearch by produceState(emptyList<String>() to emptySearchIndex, homeIndex, searchBatch.works, language, queries) {
+        value = if (!searchingCatalog) queries to homeIndex else withContext(Dispatchers.Default) {
+            queries to CatalogLocalIndex(localized(feedSeed + feedBatch.works + searchBatch.works).filter { work ->
                 queries.any { CatalogPolicy.titleMatches(work, it) }
             }, language)
         }
     }
+    val searchIndex = if (indexedSearch.first == queries) indexedSearch.second else emptySearchIndex
     fun sameSavedEdition(a: Work, b: Work) = ReadingLanguages.code(a.language) == ReadingLanguages.code(b.language) &&
         (homeIndex.identity.same(a, b) || searchIndex.identity.same(a, b) || EditionCompatibility.sameWork(a, b))
     fun isSaved(w: Work) = remote.any { sameSavedEdition(it, w) }
@@ -693,7 +696,7 @@ class MainActivity : ComponentActivity() {
                 search = false
                 navigate(NavigationPages.nextMenu(pager.currentPage, delta))
             }, modifier = Modifier.align(Alignment.CenterEnd))
-            if (showSearchBar) {
+            if (showSearchBar) key(groupSearch) {
                 val known = if (groupSearch) emptyList() else homeIndex.works
                 GlassSearchBar(backdrop, if (groupSearch) "Buscar grupo" else "Buscar por título",
                     if (groupSearch) groupQuery else query,

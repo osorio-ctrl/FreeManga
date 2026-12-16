@@ -44,7 +44,7 @@ internal object VisualTitleSearch {
             }
             var unreadable = 0
             var cached: List<Pair<String, Long>>? = null
-            val all = mutableListOf<String>()
+            val perImage = mutableListOf<List<String>>()
             try {
                 for (uri in images.distinct().take(SearchQueries.maxEntries)) {
                     ensureActive()
@@ -67,13 +67,16 @@ internal object VisualTitleSearch {
                         emptyList()
                     }
                     if (titles.isEmpty()) unreadable++
-                    all += titles
+                    perImage += titles
                 }
             } finally {
                 latin.close()
                 localized?.close()
             }
-            ImageTitleSuggestions(SearchQueries.entries(all, 24), unreadable)
+            val ordered = (0 until (perImage.maxOfOrNull { it.size } ?: 0)).flatMap { rank ->
+                perImage.mapNotNull { titles -> titles.getOrNull(rank) }
+            }
+            ImageTitleSuggestions(SearchQueries.entries(ordered, 24), unreadable)
         }
 
     private suspend fun recognize(recognizer: TextRecognizer, image: InputImage): List<List<String>> =
