@@ -451,6 +451,16 @@ internal object GroupsRepository {
     else if(!GroupsRepository.official(url)&&!(extraHost!=null&&Sources.host(url)==extraHost&&Sources.match(url)!=null))return
     var web by remember{mutableStateOf<WebView?>(null)}
     var title by remember{mutableStateOf(Sources.host(url).orEmpty())}
+    val diagnostics=remember(url){ReaderWebDiagnostics()}
+    var showDiagnostics by remember(url){mutableStateOf(false)}
+    LaunchedEffect(web,publishedReader){
+        val view=web?:return@LaunchedEffect
+        if(!publishedReader)return@LaunchedEffect
+        while(true){
+            if(view.progress>=80)diagnostics.sample(view)
+            delay(1800)
+        }
+    }
     val initial=Sources.host(url)
     fun permitted(value:String):Boolean{
         if(publishedReader)return PublishedExternalReader.permitsNavigation(url,value)
@@ -464,9 +474,11 @@ internal object GroupsRepository {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     IconButton(onClick={if(web?.canGoBack()==true)web?.goBack()else onClose()}){Icon(Icons.Outlined.ArrowBack,tr("Volver"))}
                     Text(title,Modifier.weight(1f),maxLines=1)
-                    IconButton(onClick={web?.reload()}){Icon(Icons.Outlined.Refresh,tr("Reintentar"))}
+                    if(publishedReader)IconButton(onClick={showDiagnostics=!showDiagnostics}){Icon(Icons.Outlined.Info,tr("Diagnóstico del lector"))}
+                    IconButton(onClick={diagnostics.clear();web?.reload()}){Icon(Icons.Outlined.Refresh,tr("Reintentar"))}
                     IconButton(onClick=onClose){Icon(Icons.Outlined.Close,tr("Cerrar"))}
                 }
+                if(publishedReader&&showDiagnostics)ReaderDiagnosticsPanel(diagnostics)
                 AndroidView(factory={ctx->WebView(ctx).apply{
                     web=this
                     settings.javaScriptEnabled=true;settings.domStorageEnabled=true
@@ -476,10 +488,32 @@ internal object GroupsRepository {
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this,false)
                     webViewClient=object:WebViewClient(){
-                        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean =
-                            request.isForMainFrame&&!permitted(request.url.toString())
+                        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
+                            val blocked=request.isForMainFrame&&!permitted(request.url.toString())
+                            if(publishedReader&&blocked)diagnostics.record("Navigation blocked",Sources.host(request.url.toString()).orEmpty())
+                            return blocked
+                        }
+                        override fun onPageFinished(view:WebView,url:String){
+                            if(publishedReader){diagnostics.record("Page finished",Sources.host(url).orEmpty());diagnostics.sample(view)}
+                        }
+                        override fun onReceivedHttpError(view:WebView,request:WebResourceRequest,response:android.webkit.WebResourceResponse){
+                            if(publishedReader)diagnostics.record("HTTP "+response.statusCode,
+                                (if(request.isForMainFrame)"Document · " else "Resource · ")+Sources.host(request.url.toString()).orEmpty())
+                        }
+                        override fun onReceivedError(view:WebView,request:WebResourceRequest,error:android.webkit.WebResourceError){
+                            if(publishedReader)diagnostics.record("Network "+error.errorCode,
+                                (if(request.isForMainFrame)"Document · " else "Resource · ")+Sources.host(request.url.toString()).orEmpty())
+                        }
+                        override fun onReceivedSslError(view:WebView,handler:android.webkit.SslErrorHandler,error:android.net.http.SslError){
+                            handler.cancel()
+                            if(publishedReader)diagnostics.record("TLS error",Sources.host(error.url).orEmpty())
+                        }
                     }
                     webChromeClient=object:WebChromeClient(){
+                        override fun onConsoleMessage(message:android.webkit.ConsoleMessage):Boolean{
+                            if(publishedReader)diagnostics.console(message)
+                            return true
+                        }
                         override fun onReceivedTitle(view:WebView?,value:String?){title=Sources.host(view?.url.orEmpty()).orEmpty()+" · "+value.orEmpty()}
                     }
                     loadUrl(url)

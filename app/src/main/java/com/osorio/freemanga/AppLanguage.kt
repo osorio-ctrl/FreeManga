@@ -11,6 +11,8 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Diagnóstico del lector" to ("Diagnóstico do leitor" to "Reader diagnostics"),
+    "Copiar diagnóstico" to ("Copiar diagnóstico" to "Copy diagnostics"),
     "No hay capítulos en este idioma" to ("Não há capítulos neste idioma" to "No chapters in this language"),
     "Capítulos disponibles en un lector oficial" to ("Capítulos disponíveis em um leitor oficial" to "Chapters available in an official reader"),
     "Lector oficial" to ("Leitor oficial" to "Official reader"),
