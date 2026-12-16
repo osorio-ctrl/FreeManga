@@ -140,12 +140,12 @@ internal object PublishedExternalReader{
         "kmanga.kodansha.com"->mapOf(checked to policyVersion,kmanga to 1)
         else->mapOf(checked to policyVersion)
     }
-    fun mergeFlags(incoming:Map<String,Int>,merged:Map<String,Int>):Map<String,Int>{
+    fun mergeFlags(previous:Map<String,Int>,incoming:Map<String,Int>,merged:Map<String,Int>):Map<String,Int>{
         val version=incoming[checked]?:0
-        if(version<1)return merged
-        // Older metadata must not erase a newer K MANGA exclusion.
-        val result=if(version>=policyVersion)merged-viz-kmanga else merged-viz
-        return result+incoming.filterKeys{it==checked||it==viz||it==kmanga}
+        val prior=previous[checked]?:0
+        // Older or incomplete snapshots cannot overwrite a newer publisher check.
+        val authoritative=if(version>=prior&&version>0)incoming else previous
+        return (merged-checked-viz-kmanga)+authoritative.filterKeys{it==checked||it==viz||it==kmanga}
     }
     fun allowed(url:String):Boolean{
         val host=Sources.host(url)?:return false
@@ -368,7 +368,7 @@ object CatalogPolicy {
             category = preferred.category.ifBlank { other.category },
             genres = (preferred.genres + other.genres).distinct(),
             artists = (preferred.artists + other.artists).distinct(),
-            ranks = PublishedExternalReader.mergeFlags(incoming.ranks,DiscoveryRanking.merge(previous.ranks,incoming.ranks)),
+            ranks = PublishedExternalReader.mergeFlags(previous.ranks,incoming.ranks,DiscoveryRanking.merge(previous.ranks,incoming.ranks)),
             verified = previous.verified || incoming.verified,
             synopsis=preferred.synopsis?:other.synopsis,
             availableLanguages=incoming.availableLanguages.ifEmpty{previous.availableLanguages},
