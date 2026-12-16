@@ -307,13 +307,8 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
     var feedLoading by remember(feedSession){mutableStateOf(false)}
     val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
         value=withContext(Dispatchers.Default){
-            val blockedKeys=searchArchive.filter(PublishedExternalReader::excluded).map{CatalogPolicy.canonical(it.url)}.toHashSet()
-            val archiveFallback = if (feedSeed.size + feedBatch.works.size < 80) searchArchive.take(300) else emptyList()
-            val visible = applyCorrections(feedSeed + feedBatch.works + archiveFallback)
-                .filter { it.source != "MangaVault" && CatalogPolicy.canonical(it.url) !in blockedKeys }
-            val localized = visible.mapNotNull { DiscoveryLanguage.discoveryProject(it, language) }
-            val fallback = if (localized.size < 24) DiscoveryRanking.ordered(visible.filterNot(PublishedExternalReader::excluded)).take(120) else emptyList()
-            CatalogLocalIndex(localized + fallback, language, false, enabledContent).also { it.shelves }
+            FeedCatalog.build(applyCorrections(feedSeed + feedBatch.works), searchArchive, language, enabledContent)
+                .also { it.shelves }
         }
     }
     val requested=if(search&&!groupSearch)query.trim() else ""
