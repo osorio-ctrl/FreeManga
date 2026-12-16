@@ -38,6 +38,7 @@ class ReaderIndexRegressionTest {
         val result = ChapterReader(http).load(index.chapters.chapters.last())
         assertEquals(Status.OK, result.status)
         assertEquals(3, result.chapter?.pages?.size)
+        assertEquals(source.root, result.chapter?.referer)
         assertTrue(result.chapter?.pages?.last()?.endsWith("/p3.webp") == true)
     }
 

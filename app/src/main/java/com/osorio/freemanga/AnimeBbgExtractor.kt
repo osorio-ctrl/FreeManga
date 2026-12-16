@@ -24,7 +24,7 @@ internal class AnimeBbgExtractor(override val source: Source, private val client
         val works = CatalogPolicy.unique(doc.select("main a[href^=/obras/], .p-body-main a[href^=/obras/]").mapNotNull { link ->
             val href = link.absUrl("href").toHttpUrlOrNull() ?: return@mapNotNull null
             if (Sources.match(href.toString()) != source || !workPath.matches(href.encodedPath)) return@mapNotNull null
-            val card = link.closest(".abbgBib-row, .search-comic-row, .search-comic-item, .abbgWorkCard, article")
+            val card = link.closest(".abbgBib-row, .search-comic, .abbgWorkCard, article")
             val img = (card ?: link).selectFirst("picture img, img[alt]")
             val title = card?.selectFirst(".abbgBib-row-title, h2, h3")?.text()
                 ?: link.text().ifBlank { img?.attr("alt").orEmpty() }
