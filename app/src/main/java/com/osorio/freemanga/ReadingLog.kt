@@ -85,7 +85,16 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
     fun stats(): ReadingStats {
         val db = readableDatabase
         val days = db.rawQuery("SELECT day,COUNT(*),COUNT(DISTINCT chapter) FROM pages GROUP BY day ORDER BY day", null).use { rows ->
-            buildList { while (rows.moveToNext()) add(ReadingDay(LocalDate.parse(rows.getString(0)), rows.getInt(1), rows.getInt(2))) }
+            buildList {
+                while (rows.moveToNext()) {
+                    val day = try {
+                        LocalDate.parse(rows.getString(0))
+                    } catch (_: java.time.format.DateTimeParseException) {
+                        continue
+                    }
+                    add(ReadingDay(day, rows.getInt(1), rows.getInt(2)))
+                }
+            }
         }
         val completed = db.rawQuery("SELECT COUNT(*) FROM (SELECT chapter FROM pages GROUP BY chapter HAVING COUNT(DISTINCT page) >= MAX(total))", null)
             .use { if (it.moveToFirst()) it.getInt(0) else 0 }

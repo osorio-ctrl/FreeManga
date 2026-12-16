@@ -1,9 +1,11 @@
 package com.osorio.freemanga
 
 import android.content.Intent
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,7 +74,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
-import okhttp3.OkHttpClient
 
 private val Cream: Color @Composable get() = LocalReaderTheme.current.background
 private val Paper: Color @Composable get() = LocalReaderTheme.current.paper
@@ -91,10 +92,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra("open_news", false)) newsIntent++
         CoverCache.install(applicationContext)
-        CatalogSyncWorker.schedule(applicationContext)
-        NewPipeBridge.install(OkHttpClient())
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                withContext(Dispatchers.IO) {
+                    try {
+                        CatalogSyncWorker.schedule(applicationContext)
+                    } catch (error: IllegalStateException) {
+                        Log.w("FreeManga", "Catalog sync could not be scheduled", error)
+                    }
+                }
+            }
             var theme by remember { mutableStateOf(readerThemes.firstOrNull { it.id == preferences.getString("theme", null) } ?: readerThemes.first()) }
             var gradient by remember { mutableStateOf(preferences.getBoolean("gradient", false)) }
             var languageChoice by remember { mutableStateOf(savedLanguage(this@MainActivity)) }
@@ -140,6 +149,16 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("open_news", false)) newsIntent++
     }
 }
+
+private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T): T =
+    withContext(Dispatchers.IO) {
+        try {
+            read()
+        } catch (error: SQLiteException) {
+            Log.w("FreeManga", "Local data unavailable: $label", error)
+            fallback
+        }
+    }
 
 @Composable private fun FreeManga(newsIntent:Int,theme:ReaderTheme,gradient:Boolean,onGradient:(Boolean)->Unit,onTheme:(ReaderTheme)->Unit,onLanguage:()->Unit){
     val pager=rememberPagerState(initialPage=if(newsIntent>0)2 else 0,pageCount={NavigationPages.count})
@@ -270,7 +289,9 @@ class MainActivity : ComponentActivity() {
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
     val allLanguageIndex by produceState(CatalogLocalIndex(emptyList()),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
-        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language)}
+        value=withContext(Dispatchers.Default){
+            CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language).also { it.shelves }
+        }
     }
     val archiveIndex = allLanguageIndex
     val searchIndex by produceState(archiveIndex, archiveIndex, searchBatch.works, language, requested, enabledContent) {
@@ -287,10 +308,10 @@ class MainActivity : ComponentActivity() {
         persistRemote()
     }
     LaunchedEffect(catalogRevision,language){
-        feedSeed = withContext(Dispatchers.IO) { StarterCatalog.combine(store.feedWorks()) }
-        withContext(Dispatchers.IO) { CatalogCloud(context.applicationContext,store).seedBundled() }
-        feedSeed = withContext(Dispatchers.IO) { StarterCatalog.combine(store.feedWorks()) }
-        searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
+        feedSeed = readLocalData("feed", feedSeed) { StarterCatalog.combine(store.feedWorks()) }
+        readLocalData("bundled catalog", Unit) { CatalogCloud(context.applicationContext,store).seedBundled() }
+        feedSeed = readLocalData("updated feed", feedSeed) { StarterCatalog.combine(store.feedWorks()) }
+        searchArchive = readLocalData("catalog archive", searchArchive, store::searchWorks)
     }
     // Fetch actual rankings for the selected language, including MangaDex's
     // followedCount endpoint, independently of the generic feed directory.
@@ -300,7 +321,7 @@ class MainActivity : ComponentActivity() {
             val rows=discoveryWrapper.discoveryRankings()
             if(rows.isNotEmpty()){
                 liveRankings=rows
-                withContext(Dispatchers.IO){
+                readLocalData("rankings", Unit) {
                     rows.groupBy{it.source}.forEach{(name,works)->
                         Sources.all.firstOrNull{it.name==name}?.let{store.save(CatalogResult(it,works,Status.OK))}
                     }
@@ -360,7 +381,10 @@ class MainActivity : ComponentActivity() {
     var readingStats by remember { mutableStateOf(ReadingStats()) }
     var gardenReady by remember{mutableStateOf(false)}
     var readingRevision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() };gardenReady=true }
+    LaunchedEffect(readingRevision) {
+        readingStats = readLocalData("reading statistics", readingStats, readingLog::stats)
+        gardenReady = true
+    }
     val garden=remember(readingStats.gardenUnits){GardenProgress.from(readingStats.gardenUnits)}
     // Rebuild once when the catalog or actual reading history changes, off the UI thread.
     val personalization by produceState(PersonalizedCatalog(homeIndex.shelves),homeIndex,allLanguageIndex,readingStats.activity,selectedWork==null){
@@ -373,7 +397,7 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(tracked, tab) {
         if (tab != 0) return@LaunchedEffect
         while (true) {
-            recentChapters = withContext(Dispatchers.IO) { store.recent(tracked) }
+            recentChapters = readLocalData("recent chapters", recentChapters) { store.recent(tracked) }
             delay(30_000)
         }
     }
@@ -794,8 +818,7 @@ class MainActivity : ComponentActivity() {
             delay(15 * 60 * 1000L)
         }
     }
-    val searchBackdrop=rememberGraphicsLayer()
-    val tabsBackdrop=rememberGraphicsLayer()
+    val pageBackdrop=rememberGraphicsLayer()
     val showSearchBar=(tab==0&&pager.settledPage in 0..1)||groupSearch
     val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
     Box(Modifier.fillMaxSize()){
@@ -821,14 +844,13 @@ class MainActivity : ComponentActivity() {
         }
     }){insets->
         Box(Modifier.padding(insets).fillMaxSize()){
-        Box(Modifier.fillMaxSize().then(if(showSearchBar)Modifier.drawWithContent{
-            searchBackdrop.record{this@drawWithContent.drawContent()}
-            drawLayer(searchBackdrop)
-        }else Modifier)){
-            HorizontalPager(state=pager,modifier=Modifier.fillMaxSize().drawWithContent{
-                tabsBackdrop.record{this@drawWithContent.drawContent()}
-                drawLayer(tabsBackdrop)
-            },verticalAlignment=Alignment.Top,beyondViewportPageCount=1,userScrollEnabled=!search){page->
+        Box(Modifier.fillMaxSize()){
+            val captureBackdrop = if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.drawWithContent {
+                pageBackdrop.record { this@drawWithContent.drawContent() }
+                drawLayer(pageBackdrop)
+            } else Modifier
+            HorizontalPager(state=pager,modifier=Modifier.fillMaxSize().then(captureBackdrop),
+                verticalAlignment=Alignment.Top,beyondViewportPageCount=1,userScrollEnabled=!search){page->
                 when(page){
                     0,1->HomeCatalog(homeIndex,false,"",
                         feedLoading,hasMore=feedBatch.hasMore,unavailable=feedBatch.unavailable,capped=feedBatch.capped,
@@ -878,7 +900,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            ProgressiveTabBackdrop(tabsBackdrop,Modifier.align(Alignment.TopCenter))
+            ProgressiveTabBackdrop(pageBackdrop,Modifier.align(Alignment.TopCenter))
             AnimatedContent(targetState=tab,label="menu tabs",
                 transitionSpec={
                     val direction=if(targetState>initialState)1 else -1
@@ -900,7 +922,7 @@ class MainActivity : ComponentActivity() {
         AnimatedVisibility(visible=showSearchBar,modifier=Modifier.align(Alignment.BottomCenter),
             enter=slideInVertically(spring(stiffness=Spring.StiffnessMediumLow)){it}+fadeIn(),
             exit=slideOutVertically(spring(stiffness=Spring.StiffnessMediumLow)){it}+fadeOut()){
-            BottomSearchBar(backdrop=searchBackdrop,placeholder=if(groupSearch)"Buscar grupos y publicaciones" else "Buscar por título",
+            BottomSearchBar(backdrop=pageBackdrop,placeholder=if(groupSearch)"Buscar grupos y publicaciones" else "Buscar por título",
                 onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
         }
         }

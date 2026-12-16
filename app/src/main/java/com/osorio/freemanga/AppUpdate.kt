@@ -67,8 +67,9 @@ internal class AppUpdate(private val context: Context) {
 
     suspend fun prepare(): UpdateStatus = lock.withLock {
         withContext(Dispatchers.IO) {
-            val cached = verifiedVersion(file)?.let { UpdateStatus.Ready(file, it) }
+            var cached: UpdateStatus.Ready? = null
             try {
+                cached = verifiedVersion(file)?.let { UpdateStatus.Ready(file, it) }
                 val meta = readManifest()
                 val expected = meta.getLong("versionCode")
                 check(expected > 0 && meta.getString("applicationId") == context.packageName)
