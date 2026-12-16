@@ -1,4 +1,4 @@
-name: Verify an English-only WEBTOON episode with Spanish selected
+name: Verify a full-length ZonaTMO page on Android
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -12,15 +12,18 @@ jobs:
       - name: Download the verified release and prepare the Android script
         run: |
           sudo chmod a+rw /dev/kvm
+          python -m pip install --quiet pillow
           for version in {1..36}; do
-            if curl -fsSL --max-time 45 https://github.com/osorio-ctrl/FreeManga/releases/download/android-175/FreeManga.apk -o /tmp/freemanga.apk; then
+            if curl -fsSL --max-time 45 https://github.com/osorio-ctrl/FreeManga/releases/download/android-176/FreeManga.apk -o /tmp/freemanga.apk; then
               break
             fi
             sleep 10
           done
           unzip -tqq /tmp/freemanga.apk
           cat >/tmp/reader-only.py <<'PY'
+          import io
           import re
+          from PIL import Image, ImageStat
           import subprocess
           import sys
           import time
@@ -81,21 +84,30 @@ jobs:
           tap("Home", "Inicio")
           tap("Buscar por título o género")
           time.sleep(1)
-          adb("shell", "input", "text", "goblin%sinc")
-          tap("Goblin Inc.", "Goblin Inc", limit=12)
-          tap("Elegir fuente o capítulo", limit=14)
-          locate("Español", prefix=True)
-          tap("🇺🇸 English", limit=12)
-          locate("Página 1", limit=12)
+          adb("shell", "input", "text", "Descendente")
+          tap("Descendente", limit=14)
+          locate("Página 1", limit=14)
           dims = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
           w,h = map(int,dims[-1])
-          adb("shell", "input", "swipe", str(int(w*.15)), str(h//2), str(int(w*.83)), str(h//2), "520")
-          locate("Español", prefix=True)
-          locate("🇺🇸 English", limit=10)
-          print("WEBTOON: public English episode opened without changing Spanish preference.", flush=True)
+          adb("shell", "input", "swipe", str(int(w*.15)), str(h//2), str(int(w*.83)), str(h//2), "530")
+          tap("Por página", "Paged", limit=8)
+          for page in range(2, 6):
+              adb("shell", "input", "swipe", str(w//2), str(h//2), str(int(w*.09)), str(h//2), "450")
+              time.sleep(1.0)
+              locate(f"Página {page}", limit=8)
+          for _ in range(8):
+              frame = Image.open(io.BytesIO(subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15))).convert("L")
+              top = ImageStat.Stat(frame.crop((w//2-4, 32, w//2+4, 56))).mean[0]
+              bottom = ImageStat.Stat(frame.crop((w//2-4, h-56, w//2+4, h-32))).mean[0]
+              if top > 22 and bottom > 22:
+                  break
+              time.sleep(1)
+          else:
+              raise AssertionError(("The full-height page did not show artwork at both ends", top, bottom))
+          print(f"ZonaTMO: Descendente chapter 1, page 5 opened and drew artwork near both ends ({top:.0f}, {bottom:.0f}).", flush=True)
           PY
           python -m py_compile /tmp/reader-only.py
-      - name: Open the public episode from its per-chapter language option
+      - name: Open the 15800-pixel ZonaTMO strip and check both ends
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "36"
