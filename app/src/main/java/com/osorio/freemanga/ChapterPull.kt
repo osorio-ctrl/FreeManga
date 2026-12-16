@@ -39,21 +39,33 @@ internal class ChapterPull(private val threshold: Float) {
 
     fun cancel() { distance = 0f }
 
-    fun connection(previous: () -> Boolean, next: () -> Boolean, onChapter: (Int) -> Unit) =
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
-                if (source == NestedScrollSource.UserInput && distance * available.y < 0f)
-                    Offset(0f, push(available.y, previous(), next())) else Offset.Zero
+    fun connection(
+        previous: () -> Boolean,
+        next: () -> Boolean,
+        onChapter: (Int) -> Unit,
+        horizontal: Boolean = false,
+        reverse: Boolean = false,
+    ) = object : NestedScrollConnection {
+        private val direction = if (reverse) -1f else 1f
 
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
-                if (source == NestedScrollSource.UserInput) Offset(0f, push(available.y, previous(), next()))
-                else Offset.Zero
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (distance == 0f) return Velocity.Zero
-                val move = release()
-                if (move != 0) onChapter(move)
-                return available
-            }
+        private fun pull(available: Offset, onlyReturn: Boolean): Offset {
+            val delta = if (horizontal) available.x * direction else available.y
+            if (onlyReturn && delta * distance >= 0f) return Offset.Zero
+            val used = push(delta, previous(), next())
+            return if (horizontal) Offset(used * direction, 0f) else Offset(0f, used)
         }
+
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+            if (source == NestedScrollSource.UserInput) pull(available, onlyReturn = true) else Offset.Zero
+
+        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+            if (source == NestedScrollSource.UserInput) pull(available, onlyReturn = false) else Offset.Zero
+
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            if (distance == 0f) return Velocity.Zero
+            val move = release()
+            if (move != 0) onChapter(move)
+            return available
+        }
+    }
 }

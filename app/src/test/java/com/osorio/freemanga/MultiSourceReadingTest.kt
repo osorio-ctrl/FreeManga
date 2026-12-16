@@ -44,6 +44,17 @@ class MultiSourceReadingTest {
         assertTrue(rows[1].contains(french))
     }
 
+    @Test fun horizontalReaderReservesTheEmptySpaceAroundFittedArtwork() {
+        val wide = horizontalReaderArtwork(1_000f, 800f, 25f, 2f)
+        assertEquals(0f, wide.left, 0f)
+        assertEquals(150f, wide.top, 0f)
+        assertEquals(650f, wide.bottom, 0f)
+        val tall = horizontalReaderArtwork(1_000f, 800f, 25f, .5f)
+        assertEquals(312.5f, tall.left, 0f)
+        assertEquals(25f, tall.top, 0f)
+        assertEquals(775f, tall.bottom, 0f)
+    }
+
     @Test fun historyExpiryShowsItsThreeDayAndOneDayWarningsAndMigratesOldReads() {
         val started = 60 * HistoryRetention.day
         val expires = started + HistoryRetention.duration

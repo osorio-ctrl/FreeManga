@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size as DrawSize
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
@@ -74,6 +75,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+private val horizontalReaderGutter = 24.dp
+
+internal fun horizontalReaderArtwork(width: Float, height: Float, gutter: Float, aspect: Float?): Rect {
+    val availableHeight = (height - 2 * gutter).coerceAtLeast(0f)
+    val imageWidth = if (aspect == null) width else minOf(width, availableHeight * aspect)
+    val imageHeight = if (aspect == null) availableHeight else minOf(availableHeight, width / aspect)
+    val left = (width - imageWidth) / 2
+    val top = (height - imageHeight) / 2
+    return Rect(left, top, left + imageWidth, top + imageHeight)
+}
+
 @Composable
 internal fun LocalComicReader(
     pages: List<Uri>, progressKey: String? = null, referer: String? = null,
@@ -92,6 +104,7 @@ internal fun LocalComicReader(
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
     var menuOpen by remember { mutableStateOf(false) }
     var commentsOpen by remember { mutableStateOf(false) }
+    var horizontalAspect by remember(progressKey, mode) { mutableStateOf<Float?>(null) }
     var lastManifestRefresh by remember(progressKey) { mutableLongStateOf(-30_000L) }
     val refreshManifest = onRefreshPages?.let { refresh ->
         {
@@ -154,18 +167,25 @@ internal fun LocalComicReader(
         BackHandler(menuOpen) {
             if (commentsOpen) commentsOpen = false else menuOpen = false
         }
-        val readerGesture = Modifier.pointerInput(mode, menuOpen) {
+        val horizontalReading = mode != "vertical" && pages.isNotEmpty() && error == null && !loading
+        val readerGesture = Modifier.pointerInput(mode, menuOpen, horizontalReading) {
             awaitEachGesture {
                 val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                val threshold = if (menuOpen) (size.width * .28f).coerceAtLeast(56.dp.toPx())
-                    else if (mode == "vertical") 56.dp.toPx() else size.width * .43f
+                val outsideArtwork = !menuOpen && horizontalReading
+                if (outsideArtwork) {
+                    val artwork = horizontalReaderArtwork(size.width.toFloat(), size.height.toFloat(),
+                        horizontalReaderGutter.toPx(), horizontalAspect)
+                    if (artwork.contains(first.position)) return@awaitEachGesture
+                    first.consume()
+                }
+                val threshold = if (menuOpen) (size.width * .28f).coerceAtLeast(56.dp.toPx()) else 56.dp.toPx()
                 do {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == first.id } ?: break
                     val dx = (change.position.x - first.position.x) * if (menuOpen) -1 else 1
                     val dy = change.position.y - first.position.y
                     val accepted = dx >= threshold && dx > abs(dy) * 1.55f
-                    if (accepted) change.consume()
+                    if (outsideArtwork || accepted) change.consume()
                     if (!change.pressed) {
                         if (accepted) changeMenu()
                         break
@@ -197,7 +217,7 @@ internal fun LocalComicReader(
                     else -> key(progressKey ?: pages) {
                         ReaderPages(pages, referer, progressKey, mode, !menuOpen, onReadStarted, onPageRead,
                             fallbackPages, chapter?.source == "MangaDex", refreshManifest, onAlternateCopy,
-                            previous?.displayed, next?.displayed, turnChapter)
+                            previous?.displayed, next?.displayed, turnChapter, onHorizontalAspect = { horizontalAspect = it })
                     }
                 }
             }
@@ -229,7 +249,7 @@ internal fun LocalComicReader(
     pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
     onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri>,
     isMangaDex: Boolean, onRefresh: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, previous: ChapterLink?, next: ChapterLink?,
-    onChapter: (ChapterLink) -> Unit,
+    onChapter: (ChapterLink) -> Unit, onHorizontalAspect: (Float?) -> Unit,
 ) {
     val context = LocalContext.current
     val loader = remember(context, isMangaDex) {
@@ -244,6 +264,11 @@ internal fun LocalComicReader(
     val startedCallback by rememberUpdatedState(onReadStarted)
     var started by remember { mutableStateOf(false) }
     val vertical = mode == "vertical"
+    val rtl = mode == "rtl"
+    if (!vertical) {
+        val artworkAspect = loaded[pager.settledPage]
+        SideEffect { onHorizontalAspect(artworkAspect) }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val displayWidth = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }.coerceAtLeast(1)
@@ -297,20 +322,29 @@ internal fun LocalComicReader(
     }
     val threshold = with(LocalDensity.current) { 118.dp.toPx() }
     val pull = remember(threshold, mode) { ChapterPull(threshold) }
+    val sidePull = remember(threshold, mode) { ChapterPull(threshold) }
     val go = rememberUpdatedState<(Int) -> Unit> { direction ->
         (if (direction < 0) previous else next)?.let(onChapter)
     }
     val before by rememberUpdatedState(previous != null)
     val after by rememberUpdatedState(next != null)
     val nested = remember(pull) {
-        pull.connection({ before && !scroll.canScrollBackward }, { after && !scroll.canScrollForward }) { go.value(it) }
+        pull.connection({ before && !scroll.canScrollBackward }, { after && !scroll.canScrollForward }, { go.value(it) })
     }
+    val horizontalNested = remember(sidePull, rtl) {
+        sidePull.connection({ before && !pager.canScrollBackward }, { after && !pager.canScrollForward },
+            { go.value(it) }, horizontal = true, reverse = rtl)
+    }
+    val physicalSidePull = sidePull.distance * if (rtl) -1f else 1f
+    val easedSideDistance by animateFloatAsState(physicalSidePull * .46f, label = "Horizontal chapter pull")
     val easedDistance by animateFloatAsState(pull.distance * .46f, label = "Chapter pull")
     val pulled = Modifier.fillMaxSize().graphicsLayer {
         val stretch = (abs(easedDistance) / threshold).coerceAtMost(.55f)
+        translationX = easedSideDistance
         translationY = easedDistance
         scaleY = 1f + stretch * .09f
-        transformOrigin = TransformOrigin(.5f, if (easedDistance >= 0) 0f else 1f)
+        scaleX = 1f + (abs(easedSideDistance) / threshold).coerceAtMost(.55f) * .09f
+        transformOrigin = TransformOrigin(if (easedSideDistance >= 0f) 0f else 1f, if (easedDistance >= 0f) 0f else 1f)
     }
     Box(Modifier.fillMaxSize()) {
         if (vertical) {
@@ -324,29 +358,36 @@ internal fun LocalComicReader(
                 }
             }
         } else {
-            HorizontalPager(state = pager, reverseLayout = mode == "rtl", beyondViewportPageCount = 1,
-                userScrollEnabled = qualify, modifier = pulled.pointerInput(pull, qualify) {
-                    if (!qualify) return@pointerInput
-                    detectVerticalDragGestures(onDragEnd = {
-                        val direction = pull.release()
-                        if (direction != 0) go.value(direction)
-                    }, onDragCancel = pull::cancel) { change, delta ->
-                        if (pull.push(delta, before && pager.currentPage == 0, after && pager.currentPage == pages.lastIndex) != 0f)
-                            change.consume()
-                    }
-                }) { index ->
-                val rtl = mode == "rtl"
-                ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize()
-                    .chapterEdgeFade(first = index == (if (rtl) pages.lastIndex else 0),
-                        last = index == (if (rtl) 0 else pages.lastIndex), horizontal = true,
-                        aspectRatio = loaded[index]),
-                    loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
+            CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+                HorizontalPager(state = pager, reverseLayout = rtl, beyondViewportPageCount = 1,
+                    userScrollEnabled = qualify, modifier = pulled.nestedScroll(horizontalNested).pointerInput(pull, qualify) {
+                        if (!qualify) return@pointerInput
+                        detectVerticalDragGestures(onDragEnd = {
+                            val direction = pull.release()
+                            if (direction != 0) go.value(direction)
+                        }, onDragCancel = pull::cancel) { change, delta ->
+                            if (pull.push(delta, before && pager.currentPage == 0, after && pager.currentPage == pages.lastIndex) != 0f)
+                                change.consume()
+                        }
+                    }) { index ->
+                    ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize()
+                        .padding(vertical = horizontalReaderGutter).chapterEdgeFade(first = index == (if (rtl) pages.lastIndex else 0),
+                            last = index == (if (rtl) 0 else pages.lastIndex), horizontal = true,
+                            aspectRatio = loaded[index]),
+                        loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
+                }
             }
         }
-        if (pull.distance != 0f) {
-            CircularProgressIndicator(progress = { pull.fraction },
-                modifier = Modifier.align(if (pull.distance > 0f) Alignment.TopCenter else Alignment.BottomCenter)
-                    .padding(11.dp).size(31.dp),
+        val chapterPullAlignment = when {
+            physicalSidePull > 0f -> Alignment.CenterStart
+            physicalSidePull < 0f -> Alignment.CenterEnd
+            pull.distance > 0f -> Alignment.TopCenter
+            pull.distance < 0f -> Alignment.BottomCenter
+            else -> null
+        }
+        if (chapterPullAlignment != null) {
+            CircularProgressIndicator(progress = { if (physicalSidePull != 0f) sidePull.fraction else pull.fraction },
+                modifier = Modifier.align(chapterPullAlignment).padding(11.dp).size(31.dp),
                 strokeWidth = 3.dp, color = Color.White, trackColor = Color.White.copy(alpha = .24f))
         }
     }
@@ -536,10 +577,11 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
                                 color = Color.White, modifier = Modifier.weight(1f))
                         }
                     } else {
+                        val fallbackDescription = tr("Disponible en otros idiomas") + " · $name"
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)) {
                             Text("⚠  $name" + if (row.contains(chapter)) "  ✓" else "",
                                 color = Color(0xFFFFC66D), style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.semantics { contentDescription = tr("Disponible en otros idiomas") + " · $name" })
+                                modifier = Modifier.semantics { contentDescription = fallbackDescription })
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 row.translations.forEach { alternative ->
                                     val lang = alternative.language

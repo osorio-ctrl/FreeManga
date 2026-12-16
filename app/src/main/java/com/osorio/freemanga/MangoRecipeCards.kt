@@ -1,7 +1,9 @@
 package com.osorio.freemanga
 
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -159,13 +161,20 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
             window?.apply {
                 WindowCompat.setDecorFitsSystemWindows(this, false)
                 WindowCompat.getInsetsController(this, view).isAppearanceLightStatusBars = false
-                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                decorView.setPadding(0, 0, 0, 0)
                 attributes = attributes.apply {
-                    dimAmount = .68f
-                    if (Build.VERSION.SDK_INT >= 28) {
-                        layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30)
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                        else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    width = WindowManager.LayoutParams.MATCH_PARENT
+                    height = WindowManager.LayoutParams.MATCH_PARENT
+                    dimAmount = .24f
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        setFitInsetsTypes(0)
+                        setFitInsetsSides(0)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
                     if (Build.VERSION.SDK_INT >= 31) setBlurBehindRadius(44)
                 }
@@ -173,7 +182,7 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
             }
             onDispose { }
         }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = entrance * .16f))
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = entrance * .62f))
             .pointerInput(Unit) { detectTapGestures { closing = true } },
             contentAlignment = Alignment.Center) {
             Column(Modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 22.dp).heightIn(max = 730.dp)
