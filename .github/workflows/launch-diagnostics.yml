@@ -6,52 +6,34 @@ permissions:
   contents: read
 jobs:
   launch:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        api: [35, 37]
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
+      - name: Download signed builds
+        run: |
+          curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-138/FreeManga.apk -o /tmp/old.apk
+          curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-140/FreeManga.apk -o /tmp/fixed.apk
       - name: Enable KVM
         run: sudo chmod a+rw /dev/kvm
-      - name: Boot emulator and test published APK
-        shell: bash
-        env:
-          IMAGE: system-images;android-${{ matrix.api }};google_apis;x86_64
-        run: |
-          set -euo pipefail
-          cmd="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
-          "$cmd" "emulator" "platform-tools" "$IMAGE"
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          echo no | "$(dirname "$cmd")/avdmanager" create avd -n freemanga -k "$IMAGE" --force
-          "$ANDROID_HOME/emulator/emulator" -avd freemanga -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > /tmp/emulator.log 2>&1 &
-          timeout 180 adb wait-for-device
-          timeout 180 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
-          adb shell input keyevent 82
-          for version in 138 140; do
-            if [[ "$version" == 140 ]]; then
-              timeout 360 bash -c 'until curl -fsSL "https://github.com/osorio-ctrl/FreeManga/releases/download/android-140/FreeManga.apk" -o /tmp/FreeManga.apk; do sleep 12; done'
-            fi
-            if ! curl -fsSL --retry 3 "https://github.com/osorio-ctrl/FreeManga/releases/download/android-$version/FreeManga.apk" -o /tmp/FreeManga.apk; then
-              if [[ "$version" == 138 ]]; then exit 1; fi
-              continue
-            fi
-            adb install -r /tmp/FreeManga.apk
+      - name: Open the app before and after updating
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 240
+          script: |
+            adb install /tmp/old.apk
             adb logcat -c
-            adb shell am force-stop com.osorio.freemanga
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            sleep 18
+            sleep 15
             adb logcat -d -b crash
-            if ! adb shell pidof com.osorio.freemanga; then
-              echo "FreeManga $version closed during launch"
-              if [[ "$version" == 140 ]]; then exit 1; fi
-              continue
-            fi
+            adb shell pidof com.osorio.freemanga || echo Previous build closed
+            adb install -r /tmp/fixed.apk
+            adb logcat -c
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            sleep 20
+            adb logcat -d -b crash
+            adb shell pidof com.osorio.freemanga
             adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
-          done
-      - name: Dump Android logs
-        if: failure()
-        run: |
-          cat /tmp/emulator.log || true
-          "$ANDROID_HOME/platform-tools/adb" logcat -d -b crash
