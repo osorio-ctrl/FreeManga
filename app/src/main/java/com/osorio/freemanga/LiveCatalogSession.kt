@@ -18,10 +18,11 @@ internal class LiveCatalogSession(
     private val records=linkedMapOf<String,Work>()
     private val lock=Mutex()
     data class Batch(val works:List<Work>,val hasMore:Boolean,val unavailable:Int,val capped:Boolean)
-    suspend fun next():Batch=lock.withLock {
+    suspend fun next(onPartial:suspend (Batch)->Unit = {}):Batch=lock.withLock {
         if(records.size>=maxRecords)return@withLock snapshot()
         val pending=positions.filterValues{!it.ended&&!it.failed}.keys.toList()
-        for(group in pending.chunked(3)){
+        val groups=pending.chunked(3)
+        for((groupIndex,group) in groups.withIndex()){
             val results=supervisorScope{group.map{s->async(Dispatchers.IO){
                 val cursor=positions.getValue(s)
                 s to fetch(s,query,cursor.next)
@@ -41,8 +42,10 @@ internal class LiveCatalogSession(
                 cursor.next=page.next
                 if(page.next==null||page.next in cursor.visited)cursor.ended=true
             }
+            // Publish each bounded group without waiting for slow or unavailable sources.
+            onPartial(snapshot())
             if(records.size>=maxRecords)break
-            if(group!=pending.chunked(3).last())delay(pauseMs)
+            if(groupIndex<groups.lastIndex)delay(pauseMs)
         }
         snapshot()
     }

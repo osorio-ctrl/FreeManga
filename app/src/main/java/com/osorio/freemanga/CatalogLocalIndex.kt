@@ -2,7 +2,14 @@ package com.osorio.freemanga
 
 /** Immutable local index; grouping and normalization run once per snapshot. */
 internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"){
-    val identity=WorkIdentity(input,preferredLanguage)
+    // Merge newly discovered metadata for identical URLs without changing arrival order.
+    private val merged=linkedMapOf<String,Work>().apply{
+        for(w in input){
+            val key=CatalogPolicy.canonical(w.url)
+            put(key,get(key)?.let{CatalogPolicy.mergeMetadata(it,w)}?:w)
+        }
+    }.values.toList()
+    val identity=WorkIdentity(merged,preferredLanguage)
     val works=identity.works
     private val fields=works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)

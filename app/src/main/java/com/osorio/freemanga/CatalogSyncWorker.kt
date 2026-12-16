@@ -48,7 +48,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
             }
             // Publish a coherent local snapshot once, rather than per result.
             changes.value=changes.value+1
-            withTimeoutOrNull(30_000){CoverCache.warm(applicationContext,StarterCatalog.combine(store.feedWorks()))}
+            withTimeoutOrNull(30_000){CoverCache.warm(applicationContext,StarterCatalog.combine(store.feedWorks()).filter{it.cover!=null})}
             val prefs=applicationContext.getSharedPreferences("library",0)
             val saved=runCatching{
                 val a=JSONArray(prefs.getString("remote","[]"));(0 until a.length()).mapNotNull{i->

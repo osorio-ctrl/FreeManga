@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -182,15 +183,18 @@ class MainActivity : ComponentActivity() {
     val feedSession=remember(catalogRevision){LiveCatalogSession(Sources.all,null,wrapper::discoveryPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
-    val homeIndex=remember(feedSeed,feedBatch,language){
-        CatalogLocalIndex(feedSeed+feedBatch.works,language)
+    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language),feedSeed,feedBatch.works,language){
+        value=withContext(Dispatchers.Default){CatalogLocalIndex(feedSeed+feedBatch.works,language)}
     }
     val requested=if(search)query.trim() else ""
     val searchSession=remember(requested){LiveCatalogSession(Sources.all,requested,wrapper::discoveryPage)}
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
-    val searchIndex=remember(feedSeed,feedBatch,searchBatch,language,requested){
-        CatalogLocalIndex((feedSeed+feedBatch.works+searchBatch.works).filter{CatalogPolicy.titleMatches(it,requested)},language)
+    val searchIndex by produceState(homeIndex,homeIndex,searchBatch.works,language,requested){
+        value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
+            // Use every original edition from the feed, not just the displayed representative.
+            CatalogLocalIndex((feedSeed+feedBatch.works+searchBatch.works).filter{CatalogPolicy.titleMatches(it,requested)},language)
+        }
     }
     fun isSaved(w:Work)=remote.any{homeIndex.identity.same(it,w)||searchIndex.identity.same(it,w)}
     fun toggleWork(w:Work){
@@ -207,7 +211,7 @@ class MainActivity : ComponentActivity() {
         if(feedLoading||!feedBatch.hasMore)return
         feedLoading=true
         liveScope.launch{
-            try{feedBatch=feedSession.next()}finally{feedLoading=false}
+            try{feedBatch=feedSession.next{feedBatch=it}}finally{feedLoading=false}
         }
     }
     // Requests are tied to the query/session. Changing the text cancels the old effect.
@@ -217,7 +221,7 @@ class MainActivity : ComponentActivity() {
         if(requested.isBlank())return@LaunchedEffect
         if(searchRequest==0)delay(850)
         searchingSources=true
-        try{searchBatch=searchSession.next()}finally{searchingSources=false}
+        try{searchBatch=searchSession.next{searchBatch=it}}finally{searchingSources=false}
     }
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
@@ -507,7 +511,6 @@ class MainActivity : ComponentActivity() {
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
-    val context=LocalContext.current
     // No per-work detail request on browsing. Only published cover URLs are displayed.
     val cover=coverModel(w,w.cover)
     var failed by remember(cover){mutableStateOf(false)}
@@ -631,7 +634,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             item("search"){
                 AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
                     OutlinedTextField(query,onQuery,modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,
-                        placeholder={Text(tr("Buscar por obra, género o artista"))})
+                        placeholder={Text(tr("Buscar por título"))})
                 }
             }
             if(requested.isBlank())item("featured"){
@@ -646,7 +649,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 }
             }
             if(requested.isNotBlank()){
-                item("results"){Text("$resultsLabel · ${matches.size}",style=MaterialTheme.typography.titleSmall)}
+                item("results"){Text("$resultsLabel · ${matches.size}"+if(hasMore)"+" else "",style=MaterialTheme.typography.titleSmall)}
                 if(matches.isEmpty())item("empty"){Text(tr(if(refreshing)"Buscando obras disponibles…" else "Sin obras disponibles en esta sección"))}
                 items(matches.chunked(3),key={row->"search:"+CatalogStore.workKey(row.first())}){row->
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){

@@ -43,7 +43,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         return Sources.all.flatMap{source->
             val table=if(hasFeed(source))"rotating_feed" else "works"
             db.rawQuery("SELECT payload FROM "+table+" WHERE source=? ORDER BY seen DESC LIMIT 125",arrayOf(source.name)).use{c->
-                buildList<Work>{while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf(::valid)?.let{add(it)}}
+                buildList<Work>{while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it)}?.let{add(it)}}
             }
         }
     }
