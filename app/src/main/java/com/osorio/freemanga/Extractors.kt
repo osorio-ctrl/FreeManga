@@ -6,6 +6,8 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -63,7 +65,9 @@ data class Work(val title: String, val url: String, val source: String, val cove
     val availableLanguages:List<String> = emptyList(), val localizedTitles:Map<String,String> = emptyMap())
 /** Publication/translation language, not the language of a title string or UI. */
 internal object DiscoveryLanguage {
-    fun base(raw:String?)=raw.orEmpty().trim().lowercase(Locale.ROOT).replace('_','-').substringBefore('-')
+    fun base(raw:String?)=when(val lang=raw.orEmpty().trim().lowercase(Locale.ROOT).replace('_','-').substringBefore('-')){
+        "eng"->"en";"spa"->"es";"por"->"pt";else->lang
+    }
     private val fixed=mapOf("KuManga" to "es","Manga Oni" to "es","MangaVault" to "es",
         "Uchuujin Mangas" to "es","ZonaTMO" to "es","MGeko" to "en","NovelCool" to "en")
     fun sourceAllowed(source:Source,language:String)=fixed[source.name]?.let{it==base(language)}?:true
@@ -75,9 +79,9 @@ internal object DiscoveryLanguage {
     /** Only link an old title to a different source using a distinctive exact title/alias
      * and no conflicting published creators. Do not invent translated titles. */
     fun samePublishedTitle(a:Work,b:Work):Boolean{
-        val names=(listOf(a.title)+a.aliases).map(CatalogPolicy::titleKey).filter{it.length>=9}.toSet()
-        val shared=names.intersect((listOf(b.title)+b.aliases).map(CatalogPolicy::titleKey).toSet())
-        if(shared.none{it.length>=12||' ' in it})return false
+        val names=PublishedTitleAliases.names(a).map(CatalogPolicy::titleKey).filter(PublishedTitleAliases::distinctive).toSet()
+        val shared=names.intersect(PublishedTitleAliases.names(b).map(CatalogPolicy::titleKey).toSet())
+        if(shared.isEmpty())return false
         val authors=a.artists.map(CatalogPolicy::titleKey).filter{it.isNotBlank()}.toSet()
         val other=b.artists.map(CatalogPolicy::titleKey).filter{it.isNotBlank()}.toSet()
         return authors.isEmpty()||other.isEmpty()||authors.intersect(other).isNotEmpty()
@@ -681,7 +685,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val type = doc.selectFirst("[itemprop=bookFormat], .book-type, .series-type")?.text().orEmpty()
         val result = work.copy(title = title, cover = cover, genres = tags.ifEmpty { work.genres },
             artists = artists.ifEmpty { work.artists }, category = type.ifBlank { work.category },
-            aliases = (work.aliases + work.title).filter { it != title }.distinct(), synopsis=publishedSynopsis(doc)?:work.synopsis)
+            aliases = (work.aliases + work.title + PublishedTitleAliases.fromDocument(doc)).filter { it != title }.distinct(), synopsis=publishedSynopsis(doc)?:work.synopsis)
         return WorkInspection(result, ChapterResult(ChapterOrder.sorted(rows),
             if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead,partialReason?:if(rows.isEmpty()) "No published chapter links matched this source layout" else null))
     }
@@ -929,23 +933,27 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         }
     }
     internal suspend fun matchingEditions(work:Work,known:List<Work>):List<Work> = supervisorScope{
-        val queries=(listOf(work.title)+work.aliases).filter{CatalogPolicy.titleKey(it).length>=3}
-            .distinctBy(CatalogPolicy::titleKey).take(3)
-        val existing=(listOf(work)+known).filter{EditionCompatibility.sameWork(work,it)||DiscoveryLanguage.samePublishedTitle(work,it)}
-        val discovered=adapters.map{adapter->async{
+        // Identify the work in language-independent bibliographic databases first.
+        // Never translate a title literally and treat it as a published edition.
+        val resolved=TitleResolver.resolve(work,known,client)
+        val existing=(listOf(resolved)+known).filter{EditionCompatibility.sameWork(resolved,it)||DiscoveryLanguage.samePublishedTitle(resolved,it)}
+        val discovered=adapters.filter{discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage)}.map{adapter->async{
             limit.withPermit{
                 val result=mutableListOf<Work>()
-                for(query in queries){
-                    val response=try{adapter.search(query)}catch(e:CancellationException){throw e}catch(_:Exception){continue}
-                    if(response.status==Status.BLOCKED)break
-                    result+=response.works.filter{EditionCompatibility.sameWork(work,it)||DiscoveryLanguage.samePublishedTitle(work,it)}
-                    if(result.isNotEmpty())break
-                    delay(650)
+                // Give each source its own budget. Keep matches even when later searches time out.
+                withTimeoutOrNull(22_000){
+                    for(query in PublishedTitleAliases.queries(resolved,discoveryLanguage)){
+                        val response=try{adapter.search(query)}catch(e:CancellationException){throw e}catch(_:Exception){continue}
+                        if(response.status==Status.BLOCKED)break
+                        result+=response.works.filter{EditionCompatibility.sameWork(resolved,it)||DiscoveryLanguage.samePublishedTitle(resolved,it)}
+                        if(result.isNotEmpty())break
+                        delay(650)
+                    }
                 }
                 result
             }
         }}.awaitAll().flatten()
-        CatalogPolicy.unique(existing+discovered)
+        DiscoveryRanking.combine(existing+discovered)
     }
     internal suspend fun discoveryRankings():List<Work> = supervisorScope{
         adapters.filter{discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage)}.map{adapter->async{

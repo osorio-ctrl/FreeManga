@@ -16,7 +16,7 @@ kotlin {
         kotlin.srcDir("../app/src/main/java")
         kotlin.include("com/osorio/freemanga/Extractors.kt", "com/osorio/freemanga/TmoExtractor.kt",
             "com/osorio/freemanga/PublishedImages.kt", "com/osorio/freemanga/EpisodeIndex.kt", "com/osorio/freemanga/ChapterReader.kt",
-            "com/osorio/freemanga/CatalogSnapshotMain.kt", "com/osorio/freemanga/GenreTags.kt", "com/osorio/freemanga/EditionCompatibility.kt")
+            "com/osorio/freemanga/CatalogSnapshotMain.kt", "com/osorio/freemanga/GenreTags.kt", "com/osorio/freemanga/EditionCompatibility.kt", "com/osorio/freemanga/TitleResolver.kt")
     }
 }
 application { mainClass.set("com.osorio.freemanga.CatalogSnapshotMainKt") }

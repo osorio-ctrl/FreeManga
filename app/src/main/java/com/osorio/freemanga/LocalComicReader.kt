@@ -85,7 +85,7 @@ internal fun LocalComicReader(
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {}, onOpenPublishedReader: (() -> Unit)? = null,
     externalChapters:List<PublishedExternalChapter> = emptyList(),
     onExternalChapter:(PublishedExternalChapter)->Unit={},
-    selectedReaderLanguage:String?=null,languageSearching:Boolean=false,onReaderLanguage:(String)->Unit={},
+    selectedReaderLanguage:String?=null,languageSearching:Boolean=false,languageSearchIncomplete:Boolean=false,onReaderLanguage:(String)->Unit={},
     loadingContent: (@Composable () -> Unit)? = null,
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
 ) {
@@ -186,7 +186,7 @@ internal fun LocalComicReader(
                             alpha=progress
                             translationX=-18.dp.toPx()*(1f-progress)
                         }){
-                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,onRefreshIndex,externalChapters,onExternalChapter,selectedReaderLanguage,languageSearching,onReaderLanguage,{
+                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,onRefreshIndex,externalChapters,onExternalChapter,selectedReaderLanguage,languageSearching,languageSearchIncomplete,onReaderLanguage,{
                                 mode=it
                                 prefs.edit().putString("view-mode",it).apply()
                                 closeMenu()
@@ -425,7 +425,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
     title: String, credit: String, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
     editions: List<ReaderEdition>, work: Work?, onSource: (String) -> Unit, indexNotice:String?,onRefreshIndex:(()->Unit)?,
     externalChapters:List<PublishedExternalChapter>,onExternalChapter:(PublishedExternalChapter)->Unit,
-    selectedReaderLanguage:String?,languageSearching:Boolean,onReaderLanguage:(String)->Unit,
+    selectedReaderLanguage:String?,languageSearching:Boolean,languageSearchIncomplete:Boolean,onReaderLanguage:(String)->Unit,
     onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
     onEdition: (Work) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit
 ) {
@@ -550,7 +550,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                 }
             }
         }else{
-            if(work!=null&&!languageSearching)Text(tr("No hay capítulos en este idioma"),color=ink,style=MaterialTheme.typography.bodySmall)
+            if(work!=null&&!languageSearching)Text(tr(if(languageSearchIncomplete)"Búsqueda incompleta. Toca la bandera para reintentar." else "No se encontraron capítulos en las fuentes consultadas"),color=ink,style=MaterialTheme.typography.bodySmall)
             Spacer(Modifier.weight(1f))
         }
         TextButton(onClick = onClose) { Text(tr("Salir del lector")) }

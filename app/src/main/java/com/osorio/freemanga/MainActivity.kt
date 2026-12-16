@@ -489,17 +489,19 @@ class MainActivity : ComponentActivity() {
         val target=readerLanguage?:return@LaunchedEffect
         val current=actualChapter?:readingChapter
         readerLanguageLoading=true
-        multilingualIndex=null
+        val initialIndex=alternateIndex?:chapterResult
+        multilingualIndex=initialIndex?.copy(chapters=initialIndex.chapters.filter{DiscoveryLanguage.base(it.language?:work.language)==target},externalChapters=initialIndex.externalChapters.filter{DiscoveryLanguage.base(it.language)==target})
         try{
             val seed=inspectedWork?.takeIf{EditionCompatibility.sameWork(work,it)}?:work
             val known=(listOf(work,seed)+selectedEditions+allLanguageIndex.identity.editions(work))
                 .distinctBy{CatalogStore.workKey(it)+"|"+it.language}
             val localized=WrapperExtractor(discoveryLanguage=target)
-            val found=withTimeoutOrNull(45_000){localized.matchingEditions(seed,known)}.orEmpty()
-            val matched=(known+found).filter{
+            // matchingEditions has already validated against the resolved multilingual identity.
+            // Rechecking against the old single-language title would discard true translations.
+            val found=localized.matchingEditions(seed,known)
+            val enriched=DiscoveryRanking.combine(known.filter{
                 EditionCompatibility.sameWork(seed,it)||DiscoveryLanguage.samePublishedTitle(seed,it)
-            }
-            val enriched=DiscoveryRanking.combine(matched)
+            }+found)
             val editions=enriched.flatMap{edition->
                 DiscoveryLanguage.readerEditions(edition,target).ifEmpty{
                     // Old MangaDex records may lack language metadata. Query the real feed
@@ -517,18 +519,19 @@ class MainActivity : ComponentActivity() {
                     edition to result
                 }}.awaitAll()
             }
-            val rows=indexes.flatMap{(edition,result)->
+            val rows=multilingualIndex?.chapters.orEmpty()+indexes.flatMap{(edition,result)->
                 result?.chapters?.chapters.orEmpty().mapNotNull{chapter->
                     val lang=chapter.language?.takeIf{it.isNotBlank()}
                         ?:if(edition.source!="MangaDex")DiscoveryLanguage.published(edition.source,edition.url,edition.language) else null
                     if(DiscoveryLanguage.base(lang)==target)chapter.copy(language=lang) else null
                 }
             }
-            val external=indexes.flatMap{(_,result)->result?.chapters?.externalChapters.orEmpty()}
+            val external=(multilingualIndex?.externalChapters.orEmpty()+indexes.flatMap{(_,result)->result?.chapters?.externalChapters.orEmpty()})
                 .filter{DiscoveryLanguage.base(it.language)==target}.distinctBy{it.url}
             val sorted=ChapterOrder.sorted(rows)
-            multilingualIndex=ChapterResult(sorted,if(sorted.isEmpty()&&external.isEmpty())Status.EMPTY else Status.OK,
-                indexes.isNotEmpty()&&indexes.all{it.second?.chapters?.complete==true},externalChapters=external)
+            val incomplete=indexes.isEmpty()||indexes.any{it.second==null||it.second?.chapters?.status in setOf(Status.ERROR,Status.BLOCKED)||it.second?.chapters?.complete!=true}
+            multilingualIndex=ChapterResult(sorted,if(sorted.isNotEmpty()||external.isNotEmpty())Status.OK else if(incomplete)Status.ERROR else Status.EMPTY,
+                !incomplete,if(incomplete)"Language search incomplete" else null,externalChapters=external)
             // Continue at the same numbered chapter only when the corresponding volume
             // is compatible. If not, keep the current pages and let the user choose.
             if(current!=null&&DiscoveryLanguage.base(current.language)!=target){
@@ -733,7 +736,7 @@ class MainActivity : ComponentActivity() {
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             selectedReaderLanguage=readerLanguage?:DiscoveryLanguage.base((actualChapter?:chapter)?.language?:work.language).ifBlank{language},
-            languageSearching=readerLanguageLoading,onReaderLanguage={target->readerLanguage=target;readerLanguageRequest++},
+            languageSearching=readerLanguageLoading,languageSearchIncomplete=readerLanguage!=null&&multilingualIndex?.complete==false,onReaderLanguage={target->readerLanguage=target;readerLanguageRequest++},
             work=inspectedWork?:work,onSource=::open,
             externalChapters=(if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.externalChapters.orEmpty(),onExternalChapter=::openExternal,
             indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},

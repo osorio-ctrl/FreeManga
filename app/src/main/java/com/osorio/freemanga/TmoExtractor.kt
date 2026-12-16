@@ -79,7 +79,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             cover=doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.absUrl("content")
                 ?.takeIf(PublishedImages::validUrl)?:work.cover,
             genres=tags.ifEmpty{work.genres},
-            aliases=(work.aliases+work.title).filter{it!=pageTitle}.distinct())
+            aliases=(work.aliases+work.title+PublishedTitleAliases.fromDocument(doc)).filter{it!=pageTitle}.distinct())
         val declared=declaredChapterCount(doc)
         // Preserve the published upload link. The chapter marker can be on the
         // anchor, inside it, or on a containing row rather than only an li.
