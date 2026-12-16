@@ -36,8 +36,11 @@ class MangoAndDiscoveryTest {
 
     @Test fun claimingARecipeNeedsBothTheChallengeAndUnspentMangoes() {
         assertEquals(30, MangoRecipes.all.size)
+        assertTrue(MangoRecipes.all.filter { it.goal == ReadingGoal.Genres }.all { it.target(MangoRecipes.maxTier) <= 20 })
         val recipe = MangoRecipes.all.first()
         val full = MangoProgress().afterReading(PagesPerMango)
+        assertTrue(MangoProgress().challengeComplete(recipe, PagesPerMango))
+        assertFalse(MangoProgress().canUnlock(recipe, PagesPerMango))
         assertEquals(1, full.available)
         assertEquals(full, full.redeem(recipe, recipe.target(1) - 1))
         val claimed = full.redeem(recipe, recipe.target(1))

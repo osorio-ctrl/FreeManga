@@ -20,7 +20,8 @@ internal enum class ReadingGoal(val label: String) {
 
 internal data class MangoRecipe(val id: Int, val title: String, val method: String,
     val goal: ReadingGoal, val baseGoal: Int, val baseCost: Int) {
-    fun target(tier: Int) = kotlin.math.ceil(baseGoal * 1.37.pow(tier - 1)).toInt() + tier - 1
+    fun target(tier: Int) = if (goal == ReadingGoal.Genres) baseGoal + tier - 1
+        else kotlin.math.ceil(baseGoal * 1.37.pow(tier - 1)).toInt() + tier - 1
     fun cost(tier: Int) = baseCost + (tier - 1) * (tier + 2) / 4
 }
 
@@ -70,10 +71,13 @@ internal data class MangoProgress(val harvested: Int = 0, val spent: Int = 0, va
 
     fun afterReading(uniquePages: Int) = copy(harvested = maxOf(harvested, uniquePages / PagesPerMango))
 
-    fun canUnlock(recipe: MangoRecipe, progress: Int): Boolean {
+    fun challengeComplete(recipe: MangoRecipe, progress: Int): Boolean {
         val tier = (levels[recipe.id] ?: 0) + 1
-        return tier <= MangoRecipes.maxTier && progress >= recipe.target(tier) && available >= recipe.cost(tier)
+        return tier <= MangoRecipes.maxTier && progress >= recipe.target(tier)
     }
+
+    fun canUnlock(recipe: MangoRecipe, progress: Int): Boolean =
+        challengeComplete(recipe, progress) && available >= recipe.cost((levels[recipe.id] ?: 0) + 1)
 
     fun redeem(recipe: MangoRecipe, progress: Int): MangoProgress {
         val tier = (levels[recipe.id] ?: 0) + 1

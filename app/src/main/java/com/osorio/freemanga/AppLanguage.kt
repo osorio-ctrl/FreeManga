@@ -25,6 +25,7 @@ private val messages=mapOf(
     "Preparar receta" to ("Preparar receita" to "Prepare recipe"),
     "Por preparar" to ("A preparar" to "To prepare"),
     "%s disponibles" to ("%s disponíveis" to "%s available"),
+    "Desafío completado" to ("Desafio concluído" to "Challenge complete"),
     "Requisitos de la carta" to ("Requisitos da carta" to "Card requirements"),
     "Disponible para comprar" to ("Disponível para comprar" to "Available to buy"),
     "Colección completa" to ("Coleção completa" to "Collection complete"),

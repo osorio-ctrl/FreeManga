@@ -99,7 +99,7 @@ internal fun MangoRecipeShelf(stats: ReadingStats, progress: MangoProgress, onRe
     val motion = rememberCardLighting(progress.levels.values.any { it >= 6 })
     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 9.dp)) {
         items(list, key = MangoRecipe::id) { recipe ->
-            MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, recipe.goal.measure(stats), Modifier.width(155.dp), motion, canUnlock = progress.canUnlock(recipe, recipe.goal.measure(stats))) { chosen = recipe to it }
+            MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, recipe.goal.measure(stats), Modifier.width(155.dp), motion, challengeComplete = progress.challengeComplete(recipe, recipe.goal.measure(stats))) { chosen = recipe to it }
         }
     }
     if (collection) Dialog(onDismissRequest = { collection = false },
@@ -113,7 +113,7 @@ internal fun MangoRecipeShelf(stats: ReadingStats, progress: MangoProgress, onRe
                 LazyVerticalGrid(GridCells.Adaptive(145.dp), contentPadding = PaddingValues(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(list, key = MangoRecipe::id) { recipe ->
-                        MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, recipe.goal.measure(stats), Modifier.fillMaxWidth(), motion, canUnlock = progress.canUnlock(recipe, recipe.goal.measure(stats))) { chosen = recipe to it }
+                        MangoRecipeCard(recipe, progress.levels[recipe.id] ?: 0, recipe.goal.measure(stats), Modifier.fillMaxWidth(), motion, challengeComplete = progress.challengeComplete(recipe, recipe.goal.measure(stats))) { chosen = recipe to it }
                     }
                 }
             }
@@ -135,6 +135,7 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
     var alternateAngle by remember { mutableStateOf(false) }
     val tier = progress.levels[recipe.id] ?: 0
     val reading = recipe.goal.measure(stats)
+    val challengeComplete = progress.challengeComplete(recipe, reading)
     val unlocked = progress.canUnlock(recipe, reading)
     val next = tier + 1
     val motion = rememberCardLighting(true)
@@ -197,14 +198,14 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
                                 dragY = (dragY + offset.x * .24f).coerceIn(-38f, 38f)
                                 dragX = (dragX - offset.y * .24f).coerceIn(-34f, 34f)
                             }
-                        }, motion, canUnlock = unlocked, previewAngle = { (angleY - angleX * .45f) / 38f })
+                        }, motion, challengeComplete = challengeComplete, previewAngle = { (angleY - angleX * .45f) / 38f })
                 }
                 Surface(Modifier.fillMaxWidth().graphicsLayer { alpha = entrance }
                     .pointerInput(Unit) { detectTapGestures { } }, shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = .97f)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         Text(tr(if (tier == MangoRecipes.maxTier) "Colección completa" else if (unlocked)
-                            "Disponible para comprar" else "Requisitos de la carta"),
+                            "Disponible para comprar" else if (challengeComplete) "Desafío completado" else "Requisitos de la carta"),
                             style = MaterialTheme.typography.titleMedium)
                         Text(recipe.method, style = MaterialTheme.typography.bodyMedium)
                         if (next <= MangoRecipes.maxTier) {
@@ -226,9 +227,9 @@ private fun MangoRecipePreview(recipe: MangoRecipe, origin: Rect, stats: Reading
 
 @Composable
 private fun MangoRecipeCard(recipe: MangoRecipe, tier: Int, progress: Int, modifier: Modifier,
-    lighting: CardLighting, canUnlock: Boolean = false, previewAngle: (() -> Float)? = null, open: ((Rect) -> Unit)? = null) {
+    lighting: CardLighting, challengeComplete: Boolean = false, previewAngle: (() -> Float)? = null, open: ((Rect) -> Unit)? = null) {
     var position by remember { mutableStateOf(Rect.Zero) }
-    val inactive = tier == 0 && !canUnlock
+    val inactive = tier == 0 && !challengeComplete
     val dimmed = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(.53f) }) }
     val next = (tier + 1).coerceAtMost(MangoRecipes.maxTier)
     val ink = if (tier == 13) Color(0xFFFFEACF) else RecipeInk
