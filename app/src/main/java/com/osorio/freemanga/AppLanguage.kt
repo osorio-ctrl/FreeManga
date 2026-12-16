@@ -11,6 +11,7 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Capítulos disponibles en un lector oficial" to ("Capítulos disponíveis em um leitor oficial" to "Chapters available in an official reader"),
     "Lector oficial" to ("Leitor oficial" to "Official reader"),
     "Comentarios de todas las fuentes" to ("Comentários de todas as fontes" to "Comments across sources"),
     "Buscando comentarios públicos…" to ("Buscando comentários públicos…" to "Finding public comments…"),

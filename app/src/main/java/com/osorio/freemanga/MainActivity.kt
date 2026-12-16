@@ -376,6 +376,7 @@ class MainActivity : ComponentActivity() {
     }
     var actualChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var selectedEditions by remember { mutableStateOf<List<Work>>(emptyList()) }
+    var publisherReader by remember{mutableStateOf<PublishedExternalChapter?>(null)}
     var readingChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var readerResult by remember { mutableStateOf<ReaderResult?>(null) }
     var targetNumber by remember { mutableStateOf<String?>(null) }
@@ -406,6 +407,11 @@ class MainActivity : ComponentActivity() {
         actualChapter=null
         alternateIndex=null
         readingChapter = chapter
+    }
+    fun openExternal(chapter:PublishedExternalChapter){
+        if(!PublishedExternalReader.allowed(chapter.url))return
+        val native=PublishedExternalReader.nativeChapter(chapter)
+        if(native!=null)readChapter(native) else publisherReader=chapter
     }
     LaunchedEffect(selectedWork, indexAttempt) {
         val work = selectedWork ?: return@LaunchedEffect
@@ -651,19 +657,19 @@ class MainActivity : ComponentActivity() {
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             work=inspectedWork?:work,onSource=::open,
-            externalChapters=(alternateIndex?:chapterResult)?.externalChapters.orEmpty(),
+            externalChapters=(alternateIndex?:chapterResult)?.externalChapters.orEmpty(),onExternalChapter=::openExternal,
             indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},
             onRefreshIndex=if(work.source=="MangaVault"){{vaultIndexDialog=inspectedWork?:work}}else null,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
                 readerResult?.reason != null -> readerResult?.reason
-                chapter == null && chapterResult != null -> work.source+" · "+tr("No se encontraron capítulos accesibles.")+
+                chapter == null && chapterResult != null -> if(chapterResult?.externalChapters?.isNotEmpty()==true)tr("Capítulos disponibles en un lector oficial") else work.source+" · "+tr("No se encontraron capítulos accesibles.")+
                     (chapterResult?.reason?.let{"\n"+it}?:"")
                 else -> null
             },
             onOpenPublishedReader = chapter?.takeIf {
                 it.source in setOf("MangaVault","Manga Oni") && Sources.match(it.url)?.name == it.source
-            }?.let { published -> { open(published.url) } } ?: chapterResult?.externalChapters?.firstOrNull()?.let{published->{open(published.url)}},
+            }?.let { published -> { open(published.url) } } ?: chapterResult?.externalChapters?.firstOrNull{it.url==chapter?.url}?.let{published->{publisherReader=published}} ?: chapterResult?.externalChapters?.firstOrNull()?.let{published->{openExternal(published)}},
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
             loadingContent = if (chapter != null && isMangaVaultChapter(chapter)) {
@@ -695,6 +701,7 @@ class MainActivity : ComponentActivity() {
                 }
             }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
     }
+    publisherReader?.let{published->OfficialCommunityDialog(published.url,publishedReader=true){publisherReader=null}}
     vaultIndexDialog?.let{series->
         MangaVaultIndexDialog(series,onClose={vaultIndexDialog=null},onImport={visible->
             val current=chapterResult

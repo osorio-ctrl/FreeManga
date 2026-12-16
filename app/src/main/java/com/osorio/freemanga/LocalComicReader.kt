@@ -82,6 +82,7 @@ internal fun LocalComicReader(
     loading: Boolean = false, error: String? = null, indexNotice: String? = null, onRefreshIndex:(()->Unit)?=null,
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {}, onOpenPublishedReader: (() -> Unit)? = null,
     externalChapters:List<PublishedExternalChapter> = emptyList(),
+    onExternalChapter:(PublishedExternalChapter)->Unit={},
     loadingContent: (@Composable () -> Unit)? = null,
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
 ) {
@@ -182,7 +183,7 @@ internal fun LocalComicReader(
                             alpha=progress
                             translationX=-18.dp.toPx()*(1f-progress)
                         }){
-                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,onRefreshIndex,externalChapters,{
+                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,onRefreshIndex,externalChapters,onExternalChapter,{
                                 mode=it
                                 prefs.edit().putString("view-mode",it).apply()
                                 closeMenu()
@@ -420,7 +421,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
 @Composable private fun ReaderMenu(
     title: String, credit: String, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
     editions: List<ReaderEdition>, work: Work?, onSource: (String) -> Unit, indexNotice:String?,onRefreshIndex:(()->Unit)?,
-    externalChapters:List<PublishedExternalChapter>,
+    externalChapters:List<PublishedExternalChapter>,onExternalChapter:(PublishedExternalChapter)->Unit,
     onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
     onEdition: (Work) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit
 ) {
@@ -513,8 +514,8 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
             Text(tr("Capítulos"),color=ink,style=MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.weight(1f), state = list) {
                 items(externalChapters,key={it.url}){external->
-                    TextButton(onClick={onSource(external.url)},modifier=Modifier.fillMaxWidth()){
-                        Text((external.title.ifBlank{tr("Capítulo")+" "+external.number.orEmpty()})+" · "+tr("Lector oficial")+" ↗",Modifier.weight(1f))
+                    TextButton(onClick={onExternalChapter(external)},modifier=Modifier.fillMaxWidth()){
+                        Text((external.title.ifBlank{tr("Capítulo")+" "+external.number.orEmpty()})+" · "+PublishedExternalReader.provider(external.url)+" ↗",Modifier.weight(1f))
                     }
                 }
                 items(choices, key = CatalogPolicy::chapterKey) { item ->

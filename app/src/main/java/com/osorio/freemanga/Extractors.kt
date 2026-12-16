@@ -103,9 +103,38 @@ data class ChapterLink(val id: String, val title: String, val number: String?, v
 data class ChapterResult(val chapters: List<ChapterLink>, val status: Status, val complete: Boolean,
     val reason: String? = null, val externalChapters:List<PublishedExternalChapter> = emptyList())
 
-data class PublishedExternalChapter(val title:String,val number:String?,val language:String?,val url:String)
+data class PublishedExternalChapter(val title:String,val number:String?,val language:String?,val url:String,
+    val id:String="",val volume:String?=null)
 internal object PublishedExternalReader{
-    fun allowed(url:String)=Sources.host(url) in setOf("mangaplus.shueisha.co.jp","viz.com","shonenjump.com","kodansha.us","kmanga.kodansha.com","azuki.co","webtoons.com","mangadex.org")
+    private val publishers=mapOf(
+        "mangaplus.shueisha.co.jp" to "MANGA Plus","viz.com" to "VIZ / Shonen Jump",
+        "shonenjump.com" to "Shonen Jump","kodansha.us" to "Kodansha",
+        "kmanga.kodansha.com" to "K MANGA","azuki.co" to "Azuki",
+        "comikey.com" to "Comikey","mangaup.com" to "MANGA UP!",
+        "webtoons.com" to "WEBTOON")
+    fun allowed(url:String):Boolean{
+        val host=Sources.host(url)?:return false
+        return host in publishers||Sources.match(url)?.name?.let{it!="MangaDex"}==true
+    }
+    fun provider(url:String)=publishers[Sources.host(url)]?:Sources.match(url)?.name?:Sources.host(url).orEmpty()
+    // Reuse only a configured native reader; publisher-only links stay on their
+    // official site, with its own subscriptions, regions and login restrictions.
+    fun nativeChapter(chapter:PublishedExternalChapter):ChapterLink?{
+        if(!allowed(chapter.url))return null
+        val source=Sources.match(chapter.url)?.takeIf{it.name!="MangaDex"}?:return null
+        val path=chapter.url.toHttpUrlOrNull()?.encodedPath.orEmpty()
+        if(source.name=="WEBTOON"&&!path.endsWith("/viewer"))return null
+        if(source.name!="WEBTOON"&&!Regex("(?i)(chapter|capitulo|capítulo|/leer/|/reader/|/ch-|/c/|/lectura/)").containsMatchIn(path))return null
+        return ChapterLink(chapter.id.ifBlank{CatalogPolicy.canonical(chapter.url)},chapter.title,
+            chapter.number,chapter.volume,chapter.language,chapter.url,source.name)
+    }
+    fun permitsNavigation(initial:String,target:String):Boolean{
+        if(!allowed(initial)||!allowed(target))return false
+        val from=Sources.host(initial);val to=Sources.host(target)
+        if(from==to)return true
+        // VIZ explicitly directs readers in other territories to its official partner.
+        return from in setOf("viz.com","shonenjump.com")&&to=="mangaplus.shueisha.co.jp"
+    }
 }
 
 internal data class WorkInspection(val work: Work, val chapters: ChapterResult)
@@ -763,11 +792,13 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
             val url = "https://api.mangadex.org/manga/$id/feed".toHttpUrl().newBuilder()
                 .addQueryParameter("limit","100").addQueryParameter("offset",offset.toString())
                 .addQueryParameter("order[volume]","asc").addQueryParameter("order[chapter]","asc")
+                // Leave includeExternalUrl unset: 1 means ONLY external chapters.
+                .addQueryParameter("includeFuturePublishAt","0")
                 .addQueryParameter("contentRating[]","safe").addQueryParameter("contentRating[]","suggestive")
                 .apply{work.language?.takeIf{it.isNotBlank()}?.let{addQueryParameter("translatedLanguage[]",it)}}
                 .build()
             val fetched=fetchPublic(client,url.toString(),"application/json")
-            if(fetched.status!=Status.OK) return ChapterResult(ChapterOrder.sorted(found),fetched.status,false,fetched.reason)
+            if(fetched.status!=Status.OK) return ChapterResult(ChapterOrder.sorted(found),fetched.status,false,fetched.reason,external.distinctBy{it.url})
             try {
                 val json=JSONObject(fetched.body);val data=json.getJSONArray("data")
                 for(i in 0 until data.length()){
@@ -776,7 +807,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
                     val externalUrl=field("externalUrl")
                     if(!externalUrl.isNullOrBlank()){
                         if(PublishedExternalReader.allowed(externalUrl))external+=PublishedExternalChapter(
-                            field("title").orEmpty(),field("chapter"),field("translatedLanguage"),externalUrl)
+                            field("title").orEmpty(),field("chapter"),field("translatedLanguage"),externalUrl,cid,field("volume"))
                         continue
                     }
                     if(a.optInt("pages",0)<=0){withoutPages++;continue}
