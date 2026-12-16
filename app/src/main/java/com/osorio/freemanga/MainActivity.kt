@@ -61,6 +61,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import androidx.compose.foundation.pager.PagerState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -937,6 +939,32 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }}
     val gardenExtra=with(density){gardenPull.toDp()}
     val gardenVisible by remember(shelfScroll){derivedStateOf{shelfScroll.firstVisibleItemIndex==0}}
+    // Own the featured data and pager state at screen scope, not inside the
+    // recyclable LazyColumn item. Scrolling away must not reset the hero's height.
+    val ranked=remember(index,popularWorks,language,mixed){
+        if(!mixed)emptyList() else {
+            val available=popularWorks.ifEmpty{DiscoveryRanking.featuredForLanguage(works,emptyList(),language)}
+                .mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
+            WorkIdentity(available,language).works.filter{DiscoveryRanking.score(it)>0}.take(20)
+        }
+    }
+    val popularPager=rememberPagerState(initialPage=0){ranked.size}
+    val coverContext=LocalContext.current
+    // Warm the same Coil cache used by WorkCover at the carousel's maximum
+    // display size. Limit prefetch to the featured row, never the entire feed.
+    val coverWidth=with(density){174.dp.roundToPx()}
+    val coverHeight=with(density){205.dp.roundToPx()}
+    DisposableEffect(coverContext,ranked,coverWidth,coverHeight,mixed,activePage){
+        val requests=if(mixed&&activePage)ranked.mapNotNull{w->
+            val data=bundledCover(w)?:w.cover?:return@mapNotNull null
+            val request=coil.request.ImageRequest.Builder(coverContext)
+                .data(data).size(coverWidth,coverHeight).scale(coil.size.Scale.FILL)
+                .apply{Sources.match(w.url)?.let{setHeader("Referer",it.root)}}
+                .build()
+            coverContext.imageLoader.enqueue(request)
+        }else emptyList()
+        onDispose{requests.forEach{it.dispose()}}
+    }
     val latestMore by rememberUpdatedState(onMore)
     // A scroll position change, not a recomposition or a size change, triggers the prefetch.
     LaunchedEffect(activePage,requested,expanded){
@@ -1000,7 +1028,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
                     style=MaterialTheme.typography.labelSmall)}
             }else{
-                if(mixed)item("featured"){FeedFeatured(index,popularWorks,language,garden,isSaved,onOpen,onSave,gardenExtra,activePage&&gardenVisible,rankingLoading)}
+                if(mixed)item("featured"){FeedFeatured(ranked,popularPager,garden,isSaved,onOpen,onSave,gardenExtra,activePage&&gardenVisible,rankingLoading)}
                 if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
                     Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
@@ -1050,23 +1078,14 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
 }
 
-@Composable private fun FeedFeatured(index:CatalogLocalIndex,popularWorks:List<Work>,language:String,garden:GardenProgress,
+@Composable private fun FeedFeatured(ranked:List<Work>,popularPager:PagerState,garden:GardenProgress,
     isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit,
     extra:androidx.compose.ui.unit.Dp=0.dp,animateTree:Boolean=true,rankingLoading:Boolean=false){
-    val works=index.works
-                val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
-                    value=withContext(Dispatchers.Default){
-                        val available=popularWorks.ifEmpty{DiscoveryRanking.featuredForLanguage(works,emptyList(),language)}
-                            .mapNotNull{DiscoveryLanguage.project(it,language)}
-                        // Keep the rotating priority order; WorkCover already has a missing-cover fallback.
-                        WorkIdentity(available,language).works.filter{DiscoveryRanking.score(it)>0}.take(20)
-                    }
-                }
                 Column{
                     Box(Modifier.fillMaxWidth().height((if(ranked.isNotEmpty())430.dp else 300.dp)+extra)){
                         GardenHero(garden,Modifier.fillMaxWidth().height(300.dp+extra).align(Alignment.TopCenter),animateTree)
                         if(ranked.isNotEmpty())Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()){
-                            PopularCoverFlow(ranked,isSaved,onOpen,onSave)
+                            PopularCoverFlow(ranked,popularPager,isSaved,onOpen,onSave)
                         }
                     }
                     val title=when{
@@ -1091,8 +1110,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 }
 
 /** Centered cover-flow with depth and rotation derived from the continuous swipe offset. */
-@Composable private fun PopularCoverFlow(works:List<Work>,isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit){
-    val state=rememberPagerState(initialPage=0){works.size}
+@Composable private fun PopularCoverFlow(works:List<Work>,state:PagerState,isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit){
     BoxWithConstraints(Modifier.fillMaxWidth().height(230.dp)){
         val cardWidth=(maxWidth*.48f).coerceIn(110.dp,174.dp)
         val side=((maxWidth-cardWidth)/2).coerceAtLeast(0.dp)
