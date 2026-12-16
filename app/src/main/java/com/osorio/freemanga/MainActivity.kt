@@ -186,9 +186,11 @@ class MainActivity : ComponentActivity() {
     }
     var settings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(newsIntent) { if(newsIntent>0)navigate(2) }
-    LaunchedEffect(pager.settledPage){if(pager.settledPage !in 0..1)search=false}
+    LaunchedEffect(pager.settledPage){if(pager.settledPage !in listOf(0,1,6))search=false}
     val context = LocalContext.current
     val searchHistory=remember{SearchHistory(context)}
+    val communitySearch=remember{CommunitySearchState()}
+    val groupSearch=pager.settledPage==6
     var visualMatches by remember{mutableStateOf<List<Work>>(emptyList())}
     var searchBusy by remember{mutableStateOf(false)}
     var searchMessage by remember{mutableStateOf<String?>(null)}
@@ -243,7 +245,7 @@ class MainActivity : ComponentActivity() {
             CatalogLocalIndex(visible+extra,language,true,enabledContent)
         }
     }
-    val requested=if(search)query.trim() else ""
+    val requested=if(search&&!groupSearch)query.trim() else ""
     val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage)}
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
@@ -618,7 +620,7 @@ class MainActivity : ComponentActivity() {
     }
     val searchBackdrop=rememberGraphicsLayer()
     val tabsBackdrop=rememberGraphicsLayer()
-    val showSearchBar=tab==0&&pager.settledPage in 0..1
+    val showSearchBar=(tab==0&&pager.settledPage in 0..1)||groupSearch
     val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
     Box(Modifier.fillMaxSize()){
     Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp).clearAndSetSemantics{} else Modifier),containerColor=Cream,contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom),bottomBar={
@@ -663,7 +665,7 @@ class MainActivity : ComponentActivity() {
                         onChapter={work,chapter->selectBook(work,chapter)},filterIndex=archiveIndex)
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
-                    6->ClubsScreen(enabledContent=enabledContent,active=pager.settledPage==6,isSaved=::isSaved,onWork={selectBook(it)},onSave=::toggleWork,onSettings={settings=true})
+                    6->ClubsScreen(enabledContent=enabledContent,communitySearch=communitySearch,knownWorks=searchArchive,active=pager.settledPage==6,isSaved=::isSaved,onWork={selectBook(it)},onSave=::toggleWork,onSettings={settings=true})
                     else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)){
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
@@ -714,7 +716,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if(showSearchBar)BottomSearchBar(backdrop=searchBackdrop,modifier=Modifier.align(Alignment.BottomCenter),
+        if(showSearchBar)BottomSearchBar(backdrop=searchBackdrop,modifier=Modifier.align(Alignment.BottomCenter),placeholder=if(groupSearch)"Buscar grupos y publicaciones" else "Buscar por título",
             onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
         }
     }
@@ -723,13 +725,13 @@ class MainActivity : ComponentActivity() {
             progress=searchProgress,active=search,query=query,
             onQuery={query=it;visualMatches=emptyList();searchMessage=null},
             index=searchIndex,archive=archiveIndex,history=searchHistory,visualMatches=visualMatches.filter{ContentVisibility.allows(it,enabledContent)},
-            busy=searchBusy,remoteLoading=searchingSources,hasMore=searchBatch.hasMore,
-            message=searchMessage,onMore=::moreSearch,
+            busy=searchBusy,remoteLoading=if(groupSearch)communitySearch.loading else searchingSources,hasMore=if(groupSearch)communitySearch.hasMore else searchBatch.hasMore,
+            message=searchMessage,onMore={if(groupSearch)communitySearch.requestMore() else moreSearch()},
             onBusy={searchBusy=it},onMessage={searchMessage=it},
             onVisual={text,matches->query=text;visualMatches=matches},
             onClose={search=false;query="";visualMatches=emptyList();searchMessage=null},
             onOpen={work->searchHistory.record(query);search=false;query="";visualMatches=emptyList();selectBook(work)},
-            isSaved=::isSaved,onSave=::toggleWork)
+            isSaved=::isSaved,onSave=::toggleWork,community=if(groupSearch)communitySearch else null)
     }
     }
     GardenCelebration(garden,enabled=gardenReady&&pager.settledPage==0&&selectedWork==null&&localPages.isEmpty()&&!search)

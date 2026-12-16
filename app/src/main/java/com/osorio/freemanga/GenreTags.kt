@@ -36,7 +36,7 @@ internal object GenreTags {
         "harem" to listOf("Harén","Harém","Harem","harem"),
         "reverse harem" to listOf("Harén inverso","Harém reverso","Reverse harem","harem inverso","harem reverso"),
         "ecchi" to listOf("Ecchi","Ecchi","Ecchi","etchi"),
-        "adult" to listOf("Adulto","Adulto","Adult","adultos","adult only","18+","mayores de 18","mature","sexual content","contenido sexual","conteúdo sexual","sexual themes","smut","nsfw","erotica","erótico","erotico","suggestive","explicit","hentai","pornographic"),
+        "adult" to listOf("Adulto","Adulto","Adult","adultos","adult only","18+","r18","r-18","r 18","+18","mayores de 18","mature","sexual content","contenido sexual","conteúdo sexual","sexual themes","smut","nsfw","erotica","erótico","erotico","suggestive","explicit","hentai","pornographic"),
         "gore" to listOf("Gore","Gore","Gore","sangriento","graphic violence","violencia gráfica","violência gráfica","blood and gore","guro","extreme violence"),
         "survival" to listOf("Supervivencia","Sobrevivência","Survival","sobrevivencia"),
         "military" to listOf("Militar","Militar","Military","militares"),

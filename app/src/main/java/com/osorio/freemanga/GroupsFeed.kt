@@ -47,9 +47,33 @@ internal data class CommunityPost(val url:String,val source:String,val author:St
     val title:String,val body:String,val media:List<String>,val likes:String?=null,val comments:String?=null,
     val profile:String?=null,val replies:List<CommunityReply> = emptyList())
 internal data class CommunityPage<T>(val items:List<T>,val next:String?,val status:Status)
+internal object CommunityVisibility{
+    fun verified(w:Work)=w.genres.any{GenreTags.isGenre(GenreTags.key(it))}
+    fun allows(group:CommunityGroup,enabled:Set<String>):Boolean{
+        if(!ContentVisibility.groupAllowed(group.name+" "+group.description,enabled))return false
+        if(enabled.containsAll(ContentVisibility.categories))return true
+        // Do not display unknown covers or a group with restricted projects.
+        return group.detailLoaded&&group.works.isNotEmpty()&&group.works.all{
+            verified(it)&&ContentVisibility.allows(it,enabled)
+        }
+    }
+    fun allows(post:CommunityPost,enabled:Set<String>):Boolean=
+        ContentVisibility.groupAllowed(post.title+" "+post.body,enabled)
+}
+internal class CommunitySearchState{
+    var groups by mutableStateOf<List<CommunityGroup>>(emptyList())
+    var posts by mutableStateOf<List<CommunityPost>>(emptyList())
+    var loading by mutableStateOf(false)
+    var hasMore by mutableStateOf(false)
+    var requestMore:()->Unit={}
+    var openGroup:(CommunityGroup)->Unit={}
+    var openPost:(CommunityPost)->Unit={}
+}
+
 internal object GroupsRepository {
     private val client=OkHttpClient.Builder().callTimeout(15,TimeUnit.SECONDS).followRedirects(false).build()
     private val permit=Semaphore(3)
+    private val groupPermit=Semaphore(2)
     private val zona=Sources.all.first{it.name=="ZonaTMO"}
     private val dex=Sources.all.first{it.name=="MangaDex"}
     private val groupPath=Regex("/groups/\\d+/[^/]+/?")
@@ -132,27 +156,36 @@ internal object GroupsRepository {
             CommunityPage(items,next?.toString(),Status.OK)
         }.getOrElse{CommunityPage(emptyList(),null,Status.ERROR)}
     }
-    suspend fun details(group:CommunityGroup,language:String):CommunityGroup{
+    suspend fun details(group:CommunityGroup,language:String,known:Map<String,Work> = emptyMap()):CommunityGroup=groupPermit.withPermit{
         if(group.source=="ZonaTMO"){
             val r=get(group.url)
-            if(r.status!=Status.OK)return group
+            if(r.status!=Status.OK)return@withPermit group
             val doc=Jsoup.parse(r.body,r.finalUrl?:group.url);clean(doc)
             val banner=image(doc.selectFirst("img[class*=banner], .group-banner img, .group-cover img, img[class*=header-cover]"))
             val avatar=image(doc.selectFirst("img[class*=avatar], .group-avatar img, .group-logo img"))
                 ?:doc.selectFirst("meta[property=og:image]")?.absUrl("content")?.takeIf(PublishedImages::validUrl)
             val description=doc.selectFirst("meta[property=og:description]")?.attr("content")?:doc.selectFirst("main p")?.text().orEmpty()
             val followers=doc.selectFirst("[data-followers-count], .followers-count")?.let{count(it,"data-followers-count")}
-            return group.copy(banner=banner?:group.banner,avatar=avatar?:group.avatar,description=description.take(500),
-                followers=followers,works=zonaWorks(doc),detailLoaded=true)
+            val raw=zonaWorks(doc).take(12)
+            val classified=coroutineScope{raw.map{work->async{
+                val cached=known[CatalogPolicy.canonical(work.url)]
+                val merged=cached?.let{CatalogPolicy.mergeMetadata(work,it)}?:work
+                if(CommunityVisibility.verified(merged))merged else permit.withPermit{
+                    val metadata=publicWorkMetadata(client,zona,merged)
+                    metadata.works.firstOrNull()?:merged
+                }
+            }}.awaitAll()}
+            return@withPermit group.copy(banner=banner?:group.banner,avatar=avatar?:group.avatar,description=description.take(500),
+                followers=followers,works=classified,detailLoaded=true)
         }
-        val id=group.url.toHttpUrlOrNull()?.pathSegments?.getOrNull(1)?.takeIf{uuid.matches(it)}?:return group
+        val id=group.url.toHttpUrlOrNull()?.pathSegments?.getOrNull(1)?.takeIf{uuid.matches(it)}?:return@withPermit group
         val url="https://api.mangadex.org/chapter".toHttpUrl().newBuilder().addQueryParameter("limit","100")
             .addQueryParameter("groups[]",id).addQueryParameter("order[publishAt]","desc")
             .addQueryParameter("contentRating[]","safe").addQueryParameter("contentRating[]","suggestive")
             .apply{(if(language=="pt")listOf("pt-br","pt")else listOf(language)).forEach{addQueryParameter("translatedLanguage[]",it)}}.build().toString()
         val r=get(url,"application/json")
-        if(r.status!=Status.OK)return group
-        return runCatching{
+        if(r.status!=Status.OK)return@withPermit group
+        return@withPermit runCatching{
             val ids=JSONObject(r.body).getJSONArray("data").objects().flatMap{row->
                 row.optJSONArray("relationships")?.objects().orEmpty().filter{it.optString("type")=="manga"}.map{it.optString("id")}
             }.filter{uuid.matches(it)}.distinct().take(24)
@@ -226,7 +259,7 @@ internal object GroupsRepository {
     }
 }
 
-@Composable internal fun ClubsScreen(enabledContent:Set<String> = emptySet(),active:Boolean,isSaved:(Work)->Boolean,onWork:(Work)->Unit,onSave:(Work)->Unit,onSettings:()->Unit){
+@Composable internal fun ClubsScreen(enabledContent:Set<String> = emptySet(),communitySearch:CommunitySearchState?=null,knownWorks:List<Work> = emptyList(),active:Boolean,isSaved:(Work)->Boolean,onWork:(Work)->Unit,onSave:(Work)->Unit,onSettings:()->Unit){
     val context=LocalContext.current
     val language=LocalAppLanguage.current
     val prefs=remember{context.getSharedPreferences("followed-clubs",0)}
@@ -242,12 +275,12 @@ internal object GroupsRepository {
         prefs.edit().putString("groups",json.toString()).apply()
     }
     val groups=remember(language){mutableStateListOf<CommunityGroup>().apply{
-        runCatching{JSONArray(context.getSharedPreferences("groups-cache-v2",0).getString(language,"[]")).objects().forEach{
+        runCatching{JSONArray(context.getSharedPreferences("groups-cache-v3",0).getString(language,"[]")).objects().forEach{
             val url=it.getString("url");val source=it.getString("source")
             if(GroupsRepository.official(url)&&source in setOf("ZonaTMO","MangaDex")){
                 val works=it.optJSONArray("works")?.objects().orEmpty().mapNotNull{w->runCatching{CatalogStore.decodeWork(w)}.getOrNull()}
                 add(CommunityGroup(it.getString("name"),url,source,it.optString("banner").ifBlank{null},
-                    it.optString("avatar").ifBlank{null},it.optString("description"),it.optString("followers").ifBlank{null},works,false))
+                    it.optString("avatar").ifBlank{null},it.optString("description"),it.optString("followers").ifBlank{null},works,it.optBoolean("classified")))
             }
         }}
     }}
@@ -260,12 +293,12 @@ internal object GroupsRepository {
     var postError by remember(language){mutableStateOf(false)}
     var loading by remember(language){mutableStateOf(false)}
     var filter by remember{mutableStateOf("Todos")}
-    var query by remember{mutableStateOf("")}
     var officialPage by remember{mutableStateOf<String?>(null)}
     var selected by remember{mutableStateOf<CommunityPost?>(null)}
     val list=rememberLazyListState()
     val scope=rememberCoroutineScope()
-    val hydrated=remember(language){mutableStateMapOf<String,CommunityGroup>()}
+    val hydrated=remember(language){mutableStateMapOf<String,CommunityGroup>().apply{groups.filter{it.detailLoaded}.forEach{put(it.url,it)}}}
+    val known=remember(knownWorks){knownWorks.associateBy{CatalogPolicy.canonical(it.url)}}
     val pending=remember(language){mutableSetOf<String>()}
     val visitedGroups=remember(language){mutableSetOf<String>()}
     val visitedPosts=remember(language){mutableSetOf<String>()}
@@ -276,13 +309,13 @@ internal object GroupsRepository {
             val works=JSONArray();g.works.take(20).forEach{works.put(CatalogStore.encodeWork(it))}
             json.put(JSONObject().put("name",g.name).put("url",g.url).put("source",g.source)
                 .put("banner",g.banner.orEmpty()).put("avatar",g.avatar.orEmpty()).put("description",g.description)
-                .put("followers",g.followers.orEmpty()).put("works",works))
+                .put("followers",g.followers.orEmpty()).put("classified",g.detailLoaded).put("works",works))
         }
-        context.getSharedPreferences("groups-cache-v2",0).edit().putString(language,json.toString()).apply()
+        context.getSharedPreferences("groups-cache-v3",0).edit().putString(language,json.toString()).apply()
     }
     fun hydrate(rows:List<CommunityGroup>){
         rows.filter{it.url !in hydrated&&pending.add(it.url)}.forEach{g->scope.launch{
-            try{val result=GroupsRepository.details(g,language);hydrated[g.url]=result;if(result.detailLoaded)persistGroups()}
+            try{val result=GroupsRepository.details(g,language,known);hydrated[g.url]=result;if(result.detailLoaded)persistGroups()}
             finally{pending.remove(g.url)}
         }}
     }
@@ -300,7 +333,7 @@ internal object GroupsRepository {
                         else{
                             groups.addAll(result.items.filter{g->groups.none{it.url==g.url}})
                             groupCursor=result.next;moreGroups=result.next!=null
-                            hydrate(groups.take(10));persistGroups()
+                            hydrate(groups.filter{it.url !in hydrated}.take(6));persistGroups()
                         }
                     }
                     if(morePosts)launch{
@@ -322,21 +355,36 @@ internal object GroupsRepository {
         }
     }
     LaunchedEffect(active,language){if(active&&visitedGroups.isEmpty())load()}
-    val visibleGroups=(if(filter=="Seguidos")followed else groups).filter{it.name.contains(query,true)&&ContentVisibility.groupAllowed(it.name,enabledContent)}
-    val visiblePosts=if(filter=="Seguidos")emptyList() else posts.filter{query.isBlank()||(it.title+" "+it.body+" "+it.author).contains(query,true)}
+    val verifiedGroups=(groups+followed).distinctBy{it.url}.map{hydrated[it.url]?:it}
+        .filter{CommunityVisibility.allows(it,enabledContent)}
+    val verifiedPosts=posts.filter{CommunityVisibility.allows(it,enabledContent)}
+    val visibleGroups=if(filter=="Seguidos")verifiedGroups.filter{g->followed.any{it.url==g.url}} else verifiedGroups
+    val visiblePosts=if(filter=="Seguidos")emptyList() else verifiedPosts
     val entries=buildList<Any>{
         val count=maxOf(visibleGroups.size,visiblePosts.size)
         for(i in 0 until count){visibleGroups.getOrNull(i)?.let{add(it)};visiblePosts.getOrNull(i)?.let{add(it)}}
     }
-    LaunchedEffect(active,list,filter,query,entries.size,loading,moreGroups,morePosts){
-        if(!active)return@LaunchedEffect
-        snapshotFlow{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0}.collect{last->
-            val upcoming=entries.drop((last-2).coerceAtLeast(0)).take(14).filterIsInstance<CommunityGroup>()
-            hydrate(upcoming)
-            if(!loading&&filter=="Todos"&&(moreGroups||morePosts)&&last>=entries.size-10)load()
+    SideEffect{
+        communitySearch?.let{state->
+            state.groups=verifiedGroups;state.posts=verifiedPosts
+            state.loading=loading||pending.isNotEmpty()
+            state.hasMore=moreGroups||morePosts||groups.any{it.url !in hydrated}
+            state.requestMore={load()}
+            state.openGroup={officialPage=it.url}
+            state.openPost={selected=it}
         }
     }
-    LazyColumn(Modifier.fillMaxSize(),state=list,contentPadding=PaddingValues(start=16.dp,end=16.dp,top=56.dp+WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),bottom=26.dp),
+    LaunchedEffect(active,list,filter,entries.size,loading,moreGroups,morePosts,hydrated.size,groups.size){
+        if(!active)return@LaunchedEffect
+        snapshotFlow{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0}.collect{last->
+            if(last>=entries.size-10){
+                val waiting=(if(filter=="Seguidos")followed else groups).filter{it.url !in hydrated&&it.url !in pending}
+                if(pending.size<4&&waiting.isNotEmpty())hydrate(waiting.take(6-pending.size))
+                else if(!loading&&pending.isEmpty()&&waiting.isEmpty()&&filter=="Todos"&&(moreGroups||morePosts))load()
+            }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(),state=list,contentPadding=PaddingValues(start=16.dp,end=16.dp,top=56.dp+WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),bottom=84.dp),
         verticalArrangement=Arrangement.spacedBy(16.dp)){
         item("controls"){
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -344,7 +392,6 @@ internal object GroupsRepository {
                     listOf("Todos","Seguidos").forEach{name->FilterChip(filter==name,{filter=name},label={Text(tr(name))});Spacer(Modifier.width(6.dp))}
                     Spacer(Modifier.weight(1f));IconButton(onClick=onSettings){Icon(Icons.Outlined.Settings,tr("Ajustes"))}
                 }
-                OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(tr("Buscar grupos y publicaciones"))})
             }
         }
         items(entries,key={if(it is CommunityGroup)"group:"+it.url else "post:"+(it as CommunityPost).url}){item->
@@ -362,7 +409,7 @@ internal object GroupsRepository {
                         IconButton(onClick={toggle(group)}){Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,tr(if(saved)"Dejar de seguir" else "Seguir grupo"))}
                     }
                     if(group.description.isNotBlank())Text(group.description,style=MaterialTheme.typography.bodySmall,maxLines=3)
-                    val allowedWorks=group.works.filter{ContentVisibility.allows(it,enabledContent)}
+                    val allowedWorks=group.works.filter{CommunityVisibility.verified(it)&&ContentVisibility.allows(it,enabledContent)}
                     if(allowedWorks.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)){
                         items(allowedWorks,key=CatalogStore::workKey){w->WorkCover(w,Modifier.width(104.dp).height(148.dp),isSaved(w),{onWork(w)},{onSave(w)})}
                     }else if(!group.detailLoaded&&item.url !in hydrated){
@@ -523,4 +570,41 @@ internal object GroupsRepository {
         }
     }
     DisposableEffect(Unit){onDispose{web?.stopLoading();web?.destroy();web=null;CookieManager.getInstance().flush()}}
+}
+
+internal fun LazyListScope.communitySearchResults(state:CommunitySearchState,query:String,ink:androidx.compose.ui.graphics.Color){
+    val q=CatalogPolicy.searchKey(query)
+    val groups=state.groups.filter{CatalogPolicy.searchKey(it.name+" "+it.description).contains(q)}
+    val posts=state.posts.filter{CatalogPolicy.searchKey(it.title+" "+it.body+" "+it.author).contains(q)}
+    item("community-count"){Text(tr("Resultados")+" · "+(groups.size+posts.size),color=ink)}
+    if(groups.isNotEmpty()){
+        item("community-groups"){Text(tr("Grupos"),color=ink,style=MaterialTheme.typography.titleMedium)}
+        val lanes=if(groups.size>3)2 else 1
+        for(lane in 0 until lanes)item("community-group-lane:"+lane){
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                items(groups.filterIndexed{i,_->i%lanes==lane},key={it.url}){group->
+                    Surface(Modifier.width(170.dp).clickable{state.openGroup(group)},shape=MaterialTheme.shapes.medium){
+                        Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            (group.banner?:group.avatar)?.let{AsyncImage(it,null,Modifier.fillMaxWidth().height(78.dp),contentScale=ContentScale.Crop)}
+                            Text(group.name,maxLines=2,style=MaterialTheme.typography.titleSmall)
+                            Text(group.source,style=MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if(posts.isNotEmpty()){
+        item("community-posts"){Text(tr("Publicaciones"),color=ink,style=MaterialTheme.typography.titleMedium)}
+        val lanes=if(posts.size>3)2 else 1
+        for(lane in 0 until lanes)item("community-post-lane:"+lane){
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                items(posts.filterIndexed{i,_->i%lanes==lane},key={it.url}){post->
+                    Box(Modifier.width(248.dp)){
+                        CommunityPostCard(post,onOpen={state.openPost(post)},onOfficial={state.openPost(post)})
+                    }
+                }
+            }
+        }
+    }
 }

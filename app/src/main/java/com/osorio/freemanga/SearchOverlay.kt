@@ -65,7 +65,7 @@ internal class SearchHistory(context:Context){
     fun clear(){entries=emptyList();prefs.edit().remove("entries").apply()}
 }
 
-@Composable internal fun BottomSearchBar(backdrop:GraphicsLayer,modifier:Modifier=Modifier,onOpen:()->Unit){
+@Composable internal fun BottomSearchBar(backdrop:GraphicsLayer,modifier:Modifier=Modifier,placeholder:String="Buscar por título",onOpen:()->Unit){
     val theme=LocalReaderTheme.current
     val shape=RoundedCornerShape(28.dp)
     Box(modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=7.dp).height(54.dp)
@@ -80,7 +80,7 @@ internal class SearchHistory(context:Context){
         Box(Modifier.matchParentSize().background(theme.background.copy(alpha=if(android.os.Build.VERSION.SDK_INT>=31).48f else .83f)))
         Row(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
             Icon(Icons.Outlined.Search,null,tint=theme.ink)
-            Text(tr("Buscar por título"),Modifier.weight(1f).padding(start=12.dp),color=theme.ink.copy(alpha=.85f))
+            Text(tr(placeholder),Modifier.weight(1f).padding(start=12.dp),color=theme.ink.copy(alpha=.85f))
             Icon(Icons.Outlined.Mic,null,tint=theme.ink)
             Spacer(Modifier.width(16.dp))
             Icon(Icons.Outlined.PhotoCamera,null,tint=theme.ink)
@@ -92,7 +92,7 @@ internal class SearchHistory(context:Context){
     index:CatalogLocalIndex,archive:CatalogLocalIndex,history:SearchHistory,visualMatches:List<Work>,
     busy:Boolean,remoteLoading:Boolean,hasMore:Boolean,message:String?,onMore:()->Unit,onBusy:(Boolean)->Unit,
     onMessage:(String?)->Unit,onVisual:(String,List<Work>)->Unit,onClose:()->Unit,onOpen:(Work)->Unit,
-    isSaved:(Work)->Boolean,onSave:(Work)->Unit){
+    isSaved:(Work)->Boolean,onSave:(Work)->Unit,community:CommunitySearchState?=null){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val ink=Color(0xFFF8F5EF)
@@ -164,7 +164,7 @@ internal class SearchHistory(context:Context){
                     Icon(Icons.Outlined.Add,tr("Adjuntar archivo"),tint=ink)
                 }
                 TextField(query,onQuery,modifier=Modifier.weight(1f).focusRequester(requester),singleLine=true,
-                    placeholder={Text(tr("Buscar por título"),color=ink.copy(alpha=.7f))},
+                    placeholder={Text(tr(if(community==null)"Buscar por título" else "Buscar grupos y publicaciones"),color=ink.copy(alpha=.7f))},
                     colors=TextFieldDefaults.colors(focusedTextColor=ink,unfocusedTextColor=ink,
                         focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,
                         focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,cursorColor=ink),
@@ -205,6 +205,7 @@ internal class SearchHistory(context:Context){
                         }
                     }
                 }else{
+                    if(community!=null){communitySearchResults(community,query,ink)}else{
                     item{Text(tr("Resultados")+" · "+sections.values.flatten().distinctBy(CatalogStore::workKey).size,color=ink)}
                     sections.forEach{(name,works)->
                         item("heading:"+name){Text(tr(name)+" · "+works.size,color=ink,style=MaterialTheme.typography.titleMedium)}
@@ -224,6 +225,7 @@ internal class SearchHistory(context:Context){
                                 }
                             }
                         }
+                    }
                     }
                     if(remoteLoading)item{CircularProgressIndicator(Modifier.size(20.dp),color=ink,strokeWidth=2.dp)}
                     if(hasMore&&!remoteLoading&&query.isNotBlank())item{TextButton(onClick=onMore){Text(tr("Más obras"),color=ink)}}
