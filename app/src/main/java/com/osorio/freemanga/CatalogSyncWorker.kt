@@ -29,22 +29,29 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
             cloud.seedBundled()
             val cloudSources=cloud.sync()
             var ok=cloudSources.isNotEmpty()
-            // Only sources missing from the central snapshot need on-device discovery.
+            // Continue the local directory even when cloud snapshots already exist.
+            // One page per source per cycle, with persistent cursors and backoff.
             val missing=Sources.all.map{it.name}.toSet()-cloudSources
-            if(missing.isNotEmpty()){
+            if(wrapper.adapters.isNotEmpty()){
                 val cursors=applicationContext.getSharedPreferences("rotating-feed-cursors-v1",0)
-                for(adapter in wrapper.adapters.filter{it.source.name in missing}){
+                for(adapter in wrapper.adapters){
                     val name=adapter.source.name
                     if(System.currentTimeMillis()<cursors.getLong("retry:$name",0))continue
                     val cursor=cursors.getString(name,null)
                     val page=wrapper.discoveryPage(adapter.source,null,cursor)
                     if(page.status==Status.OK||page.status==Status.EMPTY){
-                        val featured=adapter.featured()
-                        val cycle=System.currentTimeMillis()/TimeUnit.HOURS.toMillis(2)
-                        val window=DiscoveryRanking.window(featured.works,page.works,cycle,limit=300,previous=previousFeed[name].orEmpty())
-                        store.save(CatalogResult(adapter.source,DiscoveryRanking.combine(featured.works+page.works),Status.OK))
-                        if(store.replaceFeed(adapter.source,window))ok=true
-                        cursors.edit().putString(name,page.next?.takeIf{it!=cursor}).apply()
+                        store.save(page.copy(status=Status.OK))
+                        if(page.works.isNotEmpty())ok=true
+                        if(name in missing){
+                            val featured=adapter.featured()
+                            val cycle=System.currentTimeMillis()/TimeUnit.HOURS.toMillis(2)
+                            val pool=DiscoveryRanking.combine(featured.works+page.works+previousFeed[name].orEmpty())
+                            val window=DiscoveryRanking.window(pool,emptyList(),cycle,limit=300,previous=previousFeed[name].orEmpty())
+                            store.save(CatalogResult(adapter.source,pool,Status.OK))
+                            if(store.replaceFeed(adapter.source,window))ok=true
+                        }
+                        // Commit after saving the page; interrupted jobs can safely repeat it.
+                        cursors.edit().putString(name,page.next?.takeIf{it!=cursor}).commit()
                     }else if(page.status==Status.BLOCKED){
                         cursors.edit().putLong("retry:$name",System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6)).apply()
                     }
@@ -150,6 +157,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
     companion object{
         private val syncLock=Mutex()
         private val changes=MutableStateFlow(0L)
+        internal fun notifyCatalogChanged(){changes.value=changes.value+1}
         val revision=changes.asStateFlow()
         private val network=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         fun schedule(context:Context){

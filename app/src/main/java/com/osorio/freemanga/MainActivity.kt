@@ -162,8 +162,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    var search by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
+    val searchResume=LocalContext.current.getSharedPreferences("search-resume-v1",0)
+    var search by rememberSaveable { mutableStateOf(newsIntent==0&&searchResume.getBoolean("active",false)) }
+    var query by rememberSaveable { mutableStateOf(searchResume.getString("query","").orEmpty()) }
     var navigationHistory by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
     var lastVisitedPage by rememberSaveable { mutableIntStateOf(pager.settledPage) }
     LaunchedEffect(pager.settledPage,navigationDestination) {
@@ -235,7 +236,11 @@ class MainActivity : ComponentActivity() {
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
     val liveScope=rememberCoroutineScope()
-    val feedSession=remember(catalogRevision,language,enabledContent){LiveCatalogSession(discoverySources,null,discoveryWrapper::discoveryPage)}
+    // Background writes must not reset the current foreground cursor.
+    val persistPage:suspend (CatalogResult)->Unit={page->
+        if(page.status==Status.OK&&page.works.isNotEmpty())withContext(Dispatchers.IO+kotlinx.coroutines.NonCancellable){store.save(page)}
+    }
+    val feedSession=remember(language,enabledContent){LiveCatalogSession(discoverySources,null,discoveryWrapper::discoveryPage,onPage=persistPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
     val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
@@ -249,7 +254,17 @@ class MainActivity : ComponentActivity() {
         }
     }
     val requested=if(search&&!groupSearch)query.trim() else ""
-    val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage)}
+    val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage,onPage=persistPage)}
+    SideEffect{
+        val active=search&&!groupSearch
+        searchResume.edit().putBoolean("active",active).putString("query",if(active)query.take(180)else "").apply()
+    }
+    LaunchedEffect(requested,language){
+        if(CatalogPolicy.titleKey(requested).length>=3){
+            delay(1000)
+            BackgroundTitleSearch.enqueue(context.applicationContext,requested,language)
+        }
+    }
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
     val allLanguageIndex by produceState(CatalogLocalIndex(emptyList()),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
@@ -316,11 +331,7 @@ class MainActivity : ComponentActivity() {
         liveScope.launch{
             try{
                 feedBatch=feedSession.next{feedBatch=it}
-                val batch=feedBatch.works
-                withContext(Dispatchers.IO){batch.groupBy{it.source}.forEach{(name,rows)->
-                    Sources.all.firstOrNull{it.name==name}?.let{store.save(CatalogResult(it,rows,Status.OK))}
-                }}
-                searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
+                 searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
             }finally{feedLoading=false}
         }
     }
@@ -349,10 +360,7 @@ class MainActivity : ComponentActivity() {
             }
             val found=searchBatch.works
             if(found.isNotEmpty()){
-                withContext(Dispatchers.IO){found.groupBy{it.source}.forEach{(name,rows)->
-                    Sources.all.firstOrNull{it.name==name}?.let{store.save(CatalogResult(it,rows,Status.OK))}
-                }}
-                searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
+                 searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
             }
         }finally{searchingSources=false}
     }

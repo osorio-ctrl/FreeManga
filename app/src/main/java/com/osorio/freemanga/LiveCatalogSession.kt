@@ -10,7 +10,8 @@ internal class LiveCatalogSession(
     private val query:String?,
     private val fetch:suspend (Source,String?,String?)->CatalogResult,
     private val pauseMs:Long=1500L,
-    private val maxRecords:Int=12000
+    private val maxRecords:Int=12000,
+    private val onPage:suspend (CatalogResult)->Unit={}
 ){
     private data class Cursor(var next:String?=null,var ended:Boolean=false,
         var failed:Boolean=false,val visited:MutableSet<String?> = mutableSetOf())
@@ -45,7 +46,7 @@ internal class LiveCatalogSession(
                     val page=fetch(s,query,positions.getValue(s).next)
                     results.send(s to page)
                 }}
-                repeat(pending.size){val (source,page)=results.receive();accept(source,page);onPartial(snapshot())}
+                repeat(pending.size){val (source,page)=results.receive();onPage(page);accept(source,page);onPartial(snapshot())}
                 results.close()
             }
         }else{
@@ -54,7 +55,7 @@ internal class LiveCatalogSession(
                 val results=supervisorScope{group.map{s->async(Dispatchers.IO){
                     s to fetch(s,null,positions.getValue(s).next)
                 }}.awaitAll()}
-                for((source,page) in results)accept(source,page)
+                for((source,page) in results){onPage(page);accept(source,page)}
                 onPartial(snapshot())
                 if(records.size>=maxRecords)break
                 if(groupIndex<groups.lastIndex)delay(pauseMs)
