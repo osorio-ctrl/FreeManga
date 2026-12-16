@@ -1,4 +1,4 @@
-name: Verify navigation and multilingual reader
+name: Verify card dimming and horizontal reader gestures
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -12,15 +12,18 @@ jobs:
       - name: Download the verified release and prepare the Android script
         run: |
           sudo chmod a+rw /dev/kvm
+          python -m pip install --quiet pillow
           for version in {1..36}; do
-            if curl -fsSL --max-time 45 https://github.com/osorio-ctrl/FreeManga/releases/download/android-173/FreeManga.apk -o /tmp/freemanga.apk; then
+            if curl -fsSL --max-time 45 https://github.com/osorio-ctrl/FreeManga/releases/download/android-174/FreeManga.apk -o /tmp/freemanga.apk; then
               break
             fi
             sleep 10
           done
           unzip -tqq /tmp/freemanga.apk
           cat >/tmp/reader-only.py <<'PY'
+          import io
           import re
+          from PIL import Image, ImageStat
           import subprocess
           import sys
           import time
@@ -130,7 +133,14 @@ jobs:
               swipe()
               tap("Cap. 2 · Muy hermosa · AnimeBbg", "Cap. 2",prefix=True)
               locate("Página 1",limit=10)
-              print("Reader: chapter 2 available in Spanish; reverse swipe closes menu; image view opened.",flush=True)
+              swipe()
+              tap("Paged", "Por página")
+              locate("Página 1", limit=10)
+              swipe()
+              assert not any(label in ("Exit reader", "Salir del lector") for node in nodes() for label in names(node)), "inside swipe opened settings"
+              adb("shell","input","swipe",str(int(w*.15)),"26",str(int(w*.83)),"26","520")
+              locate("Exit reader", "Salir del lector")
+              print("Reader: Spanish chapter 2 opened. The image receives page swipes and the margin opens settings.",flush=True)
           
           def verify_webtoon():
               launch()
@@ -155,8 +165,35 @@ jobs:
               assert spanish.get("selected") == "true", spanish.attrib
               print("WEBTOON: public English episode opened without changing Spanish preference.", flush=True)
           
-          launch()
-          benchmark(173)
+          def verify_card():
+              launch()
+              tap("Account", "Cuenta")
+              tap("Profile", "Perfil")
+              w,h = map(int,re.findall(r"(\d+)x(\d+)", adb("shell","wm","size"))[-1])
+              for _ in range(9):
+                  try:
+                      card = locate("Parfait de mango", limit=1)
+                      break
+                  except AssertionError:
+                      adb("shell","input","swipe",str(w//2),str(int(.78*h)),str(w//2),str(int(.34*h)),"460")
+                      time.sleep(.6)
+              else:
+                  raise AssertionError("Card not visible")
+              def top_luminance():
+                  data = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=20)
+                  frame = Image.open(io.BytesIO(data)).convert("L")
+                  return ImageStat.Stat(frame.crop((int(.35*w), 4, int(.65*w), 34))).mean[0]
+              before = top_luminance()
+              x,y = center(card)
+              adb("shell","input","tap",str(x),str(y))
+              locate("Card requirements", "Requisitos de la carta", "Requisitos da carta", limit=5)
+              time.sleep(.5)
+              after = top_luminance()
+              print(f"Recipe preview upper system bar luminance {before:.1f} → {after:.1f}", flush=True)
+              assert after < before * .8, (before, after)
+          
+          verify_card()
+          benchmark(174)
           verify_reader()
           verify_webtoon()
           PY
