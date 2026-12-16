@@ -143,20 +143,23 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun FreeManga(newsIntent:Int,theme:ReaderTheme,gradient:Boolean,onGradient:(Boolean)->Unit,onTheme:(ReaderTheme)->Unit,onLanguage:()->Unit){
     val pager=rememberPagerState(initialPage=if(newsIntent>0)2 else 0,pageCount={NavigationPages.count})
-    val tab=NavigationPages.menu(pager.settledPage)
+    val tab=NavigationPages.menu(pager.currentPage)
     val navigationScope=rememberCoroutineScope()
     var navigationJob by remember{mutableStateOf<Job?>(null)}
     var navigationDestination by remember{mutableStateOf<Int?>(null)}
+    var navigationGeneration by remember{mutableIntStateOf(0)}
     fun navigate(page:Int){
         val target=page.coerceIn(0,NavigationPages.count-1)
+        if(navigationDestination==target&&navigationJob?.isActive==true)return
+        val generation=++navigationGeneration
         navigationJob?.cancel()
         navigationDestination=target
         navigationJob=navigationScope.launch{
             try{
-                // A menu tap selects the destination, not a series of simulated swipes.
-                // Manual dragging still uses HorizontalPager's normal interactive animation.
-                pager.scrollToPage(target)
-            }finally{if(navigationDestination==target)navigationDestination=null}
+                pager.scrollToMenuSmoothly(target)
+            }finally{
+                if(navigationGeneration==generation)navigationDestination=null
+            }
         }
     }
     var search by rememberSaveable { mutableStateOf(false) }
@@ -703,8 +706,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ProgressiveTabBackdrop(tabsBackdrop,Modifier.align(Alignment.TopCenter))
-            Crossfade(targetState=tab,animationSpec=tween(180),label="menu tabs",
-                modifier=Modifier.align(Alignment.TopCenter).statusBarsPadding()){group->
+            AnimatedContent(targetState=tab,label="menu tabs",
+                transitionSpec={
+                    val direction=if(targetState>initialState)1 else -1
+                    val enter=slideInHorizontally(spring(stiffness=Spring.StiffnessMediumLow,dampingRatio=Spring.DampingRatioNoBouncy)){direction*it}
+                    val exit=slideOutHorizontally(spring(stiffness=Spring.StiffnessMediumLow,dampingRatio=Spring.DampingRatioNoBouncy)){-direction*it}
+                    (enter togetherWith exit).using(SizeTransform(clip=true))
+                },modifier=Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth()){group->
                 val labels=NavigationPages.labels[group]
                 val first=NavigationPages.starts[group]
                 TabRow(selectedTabIndex=(pager.currentPage-first).coerceIn(0,labels.lastIndex),
@@ -716,8 +724,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if(showSearchBar)BottomSearchBar(backdrop=searchBackdrop,modifier=Modifier.align(Alignment.BottomCenter),placeholder=if(groupSearch)"Buscar grupos y publicaciones" else "Buscar por título",
-            onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
+        AnimatedVisibility(visible=showSearchBar,modifier=Modifier.align(Alignment.BottomCenter),
+            enter=slideInVertically(spring(stiffness=Spring.StiffnessMediumLow)){it}+fadeIn(),
+            exit=slideOutVertically(spring(stiffness=Spring.StiffnessMediumLow)){it}+fadeOut()){
+            BottomSearchBar(backdrop=searchBackdrop,placeholder=if(groupSearch)"Buscar grupos y publicaciones" else "Buscar por título",
+                onOpen={query="";visualMatches=emptyList();searchMessage=null;search=true})
+        }
         }
     }
     if(search||searchProgress>0f){
@@ -1198,5 +1210,29 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 Text(emoji,style=MaterialTheme.typography.titleLarge,modifier=Modifier.alpha(if(checked)1f else .35f))
             }
         }
+    }
+}
+
+/** Use the same Compose scroll state and physics as a finger swipe. The stock
+ * pager can pre-jump for distant targets, so traverse that distance continuously
+ * in one scroll mutation instead of teleporting or chaining multiple swipes. */
+private suspend fun PagerState.scrollToMenuSmoothly(target:Int){
+    if(kotlin.math.abs(target-currentPage)<=1||layoutInfo.pageSize<=0){
+        animateScrollToPage(target,animationSpec=spring(dampingRatio=Spring.DampingRatioNoBouncy,
+            stiffness=Spring.StiffnessMediumLow))
+        return
+    }
+    scroll{
+        val pageStep=(layoutInfo.pageSize+layoutInfo.pageSpacing).toFloat()
+        val distance=(target-currentPage-currentPageOffsetFraction)*pageStep
+        var previous=0f
+        animate(initialValue=0f,targetValue=distance,
+            animationSpec=spring(dampingRatio=Spring.DampingRatioNoBouncy,stiffness=Spring.StiffnessMediumLow)){value,_->
+            scrollBy(value-previous)
+            previous=value
+        }
+        // Correct subpixel rounding without a visible jump or a new animation.
+        val remaining=(target-currentPage-currentPageOffsetFraction)*pageStep
+        if(kotlin.math.abs(remaining)>.01f)scrollBy(remaining)
     }
 }
