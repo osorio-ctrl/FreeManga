@@ -507,6 +507,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                     Text(sourceWork.synopsis?.takeIf{it.isNotBlank()}?:tr("Sin información publicada"),color=ink)}
                 item{Text(tr("Géneros y etiquetas"),color=ink,style=MaterialTheme.typography.titleMedium)
                     Text(sourceWork.genres.joinToString(" · ").ifBlank{tr("Sin información publicada")},color=ink)}
+                item("work-comments"){WorkCommentsPanel(sourceWork,editions.map{it.work})}
             }
         }else if (choices.isNotEmpty()||externalChapters.isNotEmpty()) {
             Text(tr("Capítulos"),color=ink,style=MaterialTheme.typography.titleMedium)

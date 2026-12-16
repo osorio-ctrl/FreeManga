@@ -444,16 +444,16 @@ internal object GroupsRepository {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-@Composable private fun OfficialCommunityDialog(url:String,onClose:()->Unit){
+@Composable internal fun OfficialCommunityDialog(url:String,extraHost:String?=null,onClose:()->Unit){
     // The publisher's own sign-in and reaction UI remains authoritative.
     // No native credential fields, JS bridge, cookie export or fabricated write endpoints.
-    if(!GroupsRepository.official(url))return
+    if(!GroupsRepository.official(url)&&!(extraHost!=null&&Sources.host(url)==extraHost&&Sources.match(url)!=null))return
     var web by remember{mutableStateOf<WebView?>(null)}
     var title by remember{mutableStateOf(Sources.host(url).orEmpty())}
     val initial=Sources.host(url)
     fun permitted(value:String):Boolean{
         val host=Sources.host(value)
-        return if(initial=="zonatmo.org")host=="zonatmo.org" else host in setOf("mangadex.org","forums.mangadex.org","auth.mangadex.org")
+        return if(extraHost!=null&&initial==extraHost&&extraHost !in setOf("mangadex.org","forums.mangadex.org"))host==extraHost else if(initial=="zonatmo.org")host=="zonatmo.org" else host in setOf("mangadex.org","forums.mangadex.org","auth.mangadex.org")
     }
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
         BackHandler{if(web?.canGoBack()==true)web?.goBack()else onClose()}

@@ -11,6 +11,22 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Lector oficial" to ("Leitor oficial" to "Official reader"),
+    "Comentarios de todas las fuentes" to ("Comentários de todas as fontes" to "Comments across sources"),
+    "Buscando comentarios públicos…" to ("Buscando comentários públicos…" to "Finding public comments…"),
+    "Likes de los comentarios cargados" to ("Curtidas dos comentários carregados" to "Likes on loaded comments"),
+    "Sin comentarios públicos extraídos" to ("Nenhum comentário público extraído" to "No public comments retrieved"),
+    "Comentarios no verificables" to ("Comentários não verificáveis" to "Comments could not be verified"),
+    "Traducir automáticamente" to ("Traduzir automaticamente" to "Automatically translate"),
+    "Mostrar original" to ("Mostrar original" to "Show original"),
+    "Mostrar traducción" to ("Mostrar tradução" to "Show translation"),
+    "Traduciendo…" to ("Traduzindo…" to "Translating…"),
+    "Traducción automática" to ("Tradução automática" to "Machine translation"),
+    "Comentar en la fuente" to ("Comentar na fonte" to "Comment at source"),
+    "Responder en la fuente" to ("Responder na fonte" to "Reply at source"),
+    "Más comentarios" to ("Mais comentários" to "More comments"),
+    "El sitio puede requerir una cuenta." to ("O site pode exigir uma conta." to "The site may require an account."),
+    "No se suman likes no publicados." to ("Curtidas não publicadas não são somadas." to "Unpublished like counts are not included."),
     "Publicaciones recientes" to ("Publicações recentes" to "Recent releases"),
     "Populares y recientes" to ("Populares e recentes" to "Popular and recent"),
     "Suelta para continuar" to ("Solte para continuar" to "Release to continue"),
