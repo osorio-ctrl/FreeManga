@@ -1,19 +1,69 @@
-name: Android launch diagnostics
+name: Compare historical FreeManga versions
 on:
   push:
     branches: [diagnostics/android-launch]
 permissions:
   contents: read
 jobs:
-  launch:
+  compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 13
+    timeout-minutes: 26
     steps:
-      - name: Download the known failing APK
+      - name: Enable KVM
+        run: sudo chmod a+rw /dev/kvm
+      - name: Prepare the catalog and startup checks
+        shell: bash
         run: |
-          curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-140/FreeManga.apk -o /tmp/base.apk
-          sudo chmod a+rw /dev/kvm
-      - name: Confirm the carousel fix on Android 17
+          cat > /tmp/check-ui.py <<'PY'
+          import re, sys, subprocess, xml.etree.ElementTree as ET
+          subprocess.run(["adb","shell","uiautomator","dump","/sdcard/catalog-ui.xml"], check=True, stdout=subprocess.DEVNULL, timeout=8)
+          raw=subprocess.check_output(["adb","exec-out","cat","/sdcard/catalog-ui.xml"],timeout=5)
+          nodes=list(ET.fromstring(raw).iter("node"))
+          if sys.argv[1]=="tab":
+              for n in nodes:
+                  if (n.get("text") or "").casefold() in {"mangas","manga"}:
+                      l,t,r,b=map(int,re.findall(r"\d+",n.attrib["bounds"]))
+                      subprocess.run(["adb","shell","input","tap",str((l+r)//2),str((t+b)//2)],check=True)
+                      break
+              else:
+                  print("Mangas tab not visible")
+          else:
+              texts=[(n.get("text") or "").strip() for n in nodes]
+              totals=[int(m[1]) for text in texts if (m:=re.search(r"(?:all works|todas las obras|todas as obras).*?(\d+)",text,re.I))]
+              print("total="+str(max(totals) if totals else "unknown"))
+              print("first labels: "+ " | ".join(x for x in texts if x)[:520])
+          PY
+          cat > /tmp/compare.sh <<'SH'
+          set -u
+          pkg=com.osorio.freemanga
+          adb root
+          adb wait-for-device
+          for version in 107 113 115 127 129 130 132 134 136 137 138 139 140 142; do
+            echo "====== BUILD $version ======"
+            curl -fsSL --max-time 45 "https://github.com/osorio-ctrl/FreeManga/releases/download/android-$version/FreeManga.apk" -o /tmp/probe.apk || continue
+            adb uninstall "$pkg" >/dev/null 2>&1 || true
+            adb install /tmp/probe.apk || continue
+            adb logcat -c
+            adb shell am start -W -n "$pkg/.MainActivity" || true
+            sleep 7
+            if adb shell pidof "$pkg" >/dev/null; then
+              timeout 12 python /tmp/check-ui.py tab || true
+              timeout 12 python /tmp/check-ui.py count || true
+              sleep 10
+              timeout 12 python /tmp/check-ui.py count || true
+            fi
+            adb logcat -d -b crash | grep -E 'FATAL EXCEPTION|Process: com.osorio.freemanga|IndexOutOfBoundsException|PopularCoverFlow|SQLiteException' | head -14
+            adb shell pidof "$pkg" >/dev/null && echo "OPEN build $version" || echo "CLOSED build $version"
+            addr="/data/data/$pkg/databases/catalog-v1.db"
+            adb shell am force-stop "$pkg"
+            rm -f /tmp/catalog.db /tmp/catalog.db-wal /tmp/catalog.db-shm
+            if adb pull "$addr" /tmp/catalog.db >/dev/null 2>&1; then
+              adb pull "$addr-wal" /tmp/catalog.db-wal >/dev/null 2>&1 || true
+              python -c 'import sqlite3; db=sqlite3.connect("/tmp/catalog.db"); print("Indexed works:",db.execute("select source,count(*) from works group by source order by source").fetchall()); print("Feed works:",db.execute("select source,count(*) from rotating_feed group by source order by source").fetchall())' || true
+            fi
+          done
+          SH
+      - name: Run each released build on the same clean Android 17 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "37.0"
@@ -23,26 +73,4 @@ jobs:
           ram-size: 3072M
           emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
           emulator-boot-timeout: 210
-          script: |
-            adb install /tmp/base.apk
-            adb logcat -c
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            sleep 25
-            adb logcat -d -b crash
-            adb shell pidof com.osorio.freemanga || echo The prior APK closed during startup
-            timeout 480 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-142/FreeManga.apk -o /tmp/fixed.apk; do sleep 12; done'
-            adb install -r /tmp/fixed.apk
-            adb logcat -c
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            sleep 25
-            adb logcat -d -b crash
-            adb shell pidof com.osorio.freemanga
-            adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
-            adb uninstall com.osorio.freemanga
-            adb install /tmp/fixed.apk
-            adb logcat -c
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            sleep 25
-            adb logcat -d -b crash
-            adb shell pidof com.osorio.freemanga
-            adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
+          script: bash /tmp/compare.sh
