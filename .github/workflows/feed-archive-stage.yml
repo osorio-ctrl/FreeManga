@@ -1,7 +1,7 @@
-name: Verify archived feed stage
+name: Verify cached feed pagination
 on:
   push:
-    branches: [rebuild/feed-archive]
+    branches: [rebuild/feed-pagination]
 permissions:
   contents: read
 jobs:
@@ -28,7 +28,43 @@ jobs:
           python scripts/bundle-catalog-seed.py
           gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
           sudo chmod a+rw /dev/kvm
-      - name: Check the real catalog on the Manga tab
+      - name: Prepare the offline pagination check
+        shell: bash
+        run: |
+          cat > /tmp/feed-paginate.py <<'PY'
+          import re, subprocess as sp, time, xml.etree.ElementTree as ET
+          def adb(*args):
+              return sp.check_output(("adb", *args), timeout=20)
+          def screen():
+              adb("shell", "uiautomator", "dump", "/sdcard/manga.xml")
+              return list(ET.fromstring(adb("exec-out","cat","/sdcard/manga.xml")).iter("node"))
+          def count():
+              for n in screen():
+                  m = re.search(r"All works.*?([0-9]+)", n.get("text",""), re.I)
+                  if m:
+                      return int(m[1])
+              return None
+          before = count()
+          assert before is not None and before >= 100, before
+          adb("shell","svc","wifi","disable")
+          adb("shell","svc","data","disable")
+          for _ in range(13):
+              found = next((n for n in screen() if n.get("text","").casefold() == "more works"), None)
+              if found is not None:
+                  l,t,r,b=map(int,re.findall(r"[0-9]+",found.attrib["bounds"]))
+                  adb("shell","input","tap",str((l+r)//2),str((t+b)//2))
+                  break
+              adb("shell","input","swipe","220","735","220","285","340")
+          else:
+              raise AssertionError("No More works button in the first 13 catalog sections")
+          for _ in range(14):
+              adb("shell","input","swipe","220","270","220","760","180")
+          time.sleep(4)
+          after = count()
+          print(f"Offline catalog after tapping More works: {before} → {after}")
+          assert after is not None and after > before, (before,after)
+          PY
+      - name: Grow the catalog on the Manga tab while offline
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "37.0"
@@ -46,8 +82,6 @@ jobs:
             sleep 12
             adb shell input tap 210 50
             sleep 20
-            timeout 24 adb shell uiautomator dump /sdcard/feed-stage.xml
-            adb pull /sdcard/feed-stage.xml /tmp/feed-stage.xml
-            python -c 'import re,xml.etree.ElementTree as e; nodes=list(e.parse("/tmp/feed-stage.xml").iter("node")); labels=[n.get("text","") for n in nodes]; print(labels); m=next((re.search(r"All works.*?([0-9]+)",label,re.I) for label in labels if "all works" in label.lower()),None); assert m and int(m[1])>=100,labels'
+            python /tmp/feed-paginate.py
             adb shell pidof com.osorio.freemanga
             adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
