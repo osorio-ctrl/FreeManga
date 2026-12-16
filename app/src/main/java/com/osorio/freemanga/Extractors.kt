@@ -35,12 +35,12 @@ object Sources {
         "Uchuujin Mangas" to 5,"ZonaTMO" to 11,"WEBTOON" to 12,"MGeko" to 13,"NovelCool" to 14)
     fun snapshotId(source:Source)=slots.getValue(source.name)
     // KuManga's homepage publishes both individual chapter links and series links.
-    // Only the observed numeric series detail route belongs in the work catalog.
+    // Reject known reader routes without discarding previously valid series URLs.
     fun isCatalogWork(work:Work):Boolean {
         if(match(work.url)?.name!=work.source)return false
         if(work.source!="KuManga")return true
         val path=work.url.toHttpUrlOrNull()?.encodedPath?:return false
-        return Regex("/manga/[0-9]+/[^/]+/?").matches(path)
+        return path.startsWith("/manga/")&&!Regex("(?i)/manga/(?:c|leer|reader|chapter)/.+").matches(path)
     }
     val preferred=all.sortedBy{if(it.name=="ZonaTMO")0 else 1}
     fun host(url: String): String? = runCatching {
