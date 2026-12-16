@@ -27,7 +27,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
     override suspend fun catalog(cursor: String?): CatalogResult {
         val page = cursor?.toIntOrNull()?.takeIf { it > 0 } ?: 1
         val url = if (lector) "${source.root}api/mangas?page=$page" else "${source.root}biblioteca?page=$page"
-        val response = fetchPublic(client, url, if (lector) "application/json" else "text/html")
+        val response = fetchPublic(client, url, if (lector) "application/json" else "text/html",sameHostRedirects=true)
         if (response.status != Status.OK) return CatalogResult(source, emptyList(), response.status, response.reason)
         return try {
             val (works, next) = if (lector) {
@@ -50,7 +50,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
     }
 
     override suspend fun popular(): CatalogResult {
-        val response = fetchPublic(client, source.root, "text/html", 12_000_000L)
+        val response = fetchPublic(client, source.root, "text/html", 12_000_000L,sameHostRedirects=true)
         if (response.status != Status.OK) return CatalogResult(source, emptyList(), response.status, response.reason)
         val doc = Jsoup.parse(response.body, source.root)
         val rankings = if (lector) lectorRankings(doc, source) else listOf("Populares", "En tendencia")
@@ -68,17 +68,17 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
     override suspend fun inspect(work: Work): WorkInspection {
         if(Sources.match(work.url)!=source||work.source!=source.name)
             return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Work/source identity mismatch"))
-        val response = fetchPublic(client, work.url, "text/html", 12_000_000L)
+        val response = fetchPublic(client, work.url, "text/html", 12_000_000L,sameHostRedirects=true)
         if (response.status != Status.OK)
             return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
-        return inspectPublished(work,response.body)
+        return inspectPublished(work,response.body,response.finalUrl?:work.url)
     }
 
     /** One public series document yields both metadata and an index under the same work URL. */
-    internal fun inspectPublished(work:Work,html:String):WorkInspection {
+    internal fun inspectPublished(work:Work,html:String,baseUrl:String=work.url):WorkInspection {
         if(Sources.match(work.url)!=source||work.source!=source.name)
             return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Work/source identity mismatch"))
-        val doc=Jsoup.parse(html,work.url)
+        val doc=Jsoup.parse(html,baseUrl)
         val pageTitle=sequenceOf(
             doc.selectFirst(if(lector)"main h1, h1" else "h1.zt-hd__title")?.text(),
             doc.selectFirst("meta[property=og:title]")?.attr("content")

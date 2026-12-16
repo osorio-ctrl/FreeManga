@@ -121,33 +121,60 @@ object CatalogPolicy {
             else listOf("number",c.volume.orEmpty(),number,c.language.lowercase(Locale.ROOT)).joinToString("|")
         }.values.toList()
 }
-internal data class Fetch(val status: Status, val body: String = "", val reason: String? = null)
-internal suspend fun fetchPublic(client: OkHttpClient, url: String, accept: String, maxBytes: Long = 2_000_000L): Fetch =
-    withContext(Dispatchers.IO) {
-        // Only ordinary public requests. Never retry access restrictions or rate limits.
-        for (attempt in 0..1) {
-            try {
-                val result = client.newCall(Request.Builder().url(url)
-                    .header("User-Agent", "FreeManga/0.2 (public catalog client)")
-                    .header("Accept", accept).build()).execute().use { r ->
-                    val bytes=r.peekBody(maxBytes+1).bytes()
-                    val body=bytes.toString(Charsets.UTF_8)
-                    val status = CatalogPolicy.status(r.code, body,
-                        r.header("cf-mitigated").equals("challenge", true))
-                    if(status==Status.OK&&bytes.size.toLong()>maxBytes) Fetch(Status.ERROR,reason="Response too large")
-                    else if (status == Status.OK) Fetch(status, body)
-                    else Fetch(status, reason = if(status==Status.BLOCKED&&r.code==200)"Access challenge" else "HTTP "+r.code)
+internal data class Fetch(val status: Status, val body: String = "", val reason: String? = null,
+    val finalUrl:String?=null)
+internal suspend fun fetchPublic(client:OkHttpClient,url:String,accept:String,maxBytes:Long=2_000_000L,
+    sameHostRedirects:Boolean=false):Fetch=withContext(Dispatchers.IO){
+    val origin=Sources.host(url)?:return@withContext Fetch(Status.ERROR,reason="Invalid HTTPS URL")
+    // Always inspect each redirect before following it. No cookies, authorization,
+    // browser impersonation, challenge solving or access-control retries.
+    val transport=client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    var current=url
+    val visited=mutableSetOf<String>()
+    for(hop in 0..4){
+        if(!visited.add(current))return@withContext Fetch(Status.ERROR,reason="Redirect loop")
+        try{
+            var next:String?=null
+            val result=transport.newCall(Request.Builder().url(current)
+                .header("User-Agent","FreeManga/0.2 (public catalog client)")
+                .header("Accept",accept).build()).execute().use{r->
+                val challenge=r.header("cf-mitigated").equals("challenge",true)
+                val code=r.code
+                val server=if(r.header("server")?.contains("cloudflare",true)==true)" (Cloudflare response)" else ""
+                if(challenge)return@use Fetch(Status.BLOCKED,reason="HTTP $code: Cloudflare challenge",finalUrl=current)
+                if(code in setOf(301,302,303,307,308)){
+                    val target=r.header("Location")?.let{r.request.url.resolve(it)?.toString()}
+                    if(sameHostRedirects&&target!=null&&Sources.host(target)==origin&&hop<4){
+                        next=target
+                        return@use Fetch(Status.ERROR,reason="Redirect pending")
+                    }
+                    return@use Fetch(Status.ERROR,reason="HTTP $code: redirect not permitted or limit reached",finalUrl=current)
                 }
-                if (result.status != Status.ERROR || result.reason !in listOf("HTTP 500","HTTP 502","HTTP 504") || attempt == 1)
-                    return@withContext result
-            } catch (e: CancellationException) { throw e }
-              catch (e: IOException) { if (attempt == 1) return@withContext Fetch(Status.ERROR, reason="Network error") }
-              catch (_: Exception) { return@withContext Fetch(Status.ERROR, reason="Invalid response") }
-            delay(1500)
-        }
-        Fetch(Status.ERROR, reason="Temporary server failure")
+                if(code in setOf(401,402,403,407,429,451))
+                    return@use Fetch(Status.BLOCKED,reason="HTTP $code$server",finalUrl=current)
+                val bytes=r.peekBody(maxBytes+1).bytes()
+                val body=bytes.toString(Charsets.UTF_8)
+                val status=CatalogPolicy.status(code,body,false)
+                when{
+                    status==Status.BLOCKED->Fetch(status,reason="HTTP $code: access challenge$server",finalUrl=current)
+                    status!=Status.OK->Fetch(status,reason="HTTP $code$server",finalUrl=current)
+                    bytes.size.toLong()>maxBytes->Fetch(Status.ERROR,reason="Response too large",finalUrl=current)
+                    accept=="application/json"&&r.header("Content-Type")?.contains("html",true)==true->
+                        Fetch(Status.ERROR,reason="Expected JSON; received HTML",finalUrl=current)
+                    else->Fetch(Status.OK,body,finalUrl=current)
+                }
+            }
+            if(next==null)return@withContext result
+            current=next!!
+        }catch(ex:CancellationException){throw ex}
+        catch(ex:java.net.UnknownHostException){return@withContext Fetch(Status.ERROR,reason="DNS resolution failed",finalUrl=current)}
+        catch(ex:javax.net.ssl.SSLException){return@withContext Fetch(Status.ERROR,reason="TLS validation or handshake failed",finalUrl=current)}
+        catch(ex:java.net.SocketTimeoutException){return@withContext Fetch(Status.ERROR,reason="Network timeout",finalUrl=current)}
+        catch(ex:IOException){return@withContext Fetch(Status.ERROR,reason="Network I/O error",finalUrl=current)}
+        catch(ex:Exception){return@withContext Fetch(Status.ERROR,reason="Invalid response",finalUrl=current)}
     }
-
+    Fetch(Status.ERROR,reason="Redirect limit reached",finalUrl=current)
+}
 internal interface CatalogExtractor {
     val source: Source
     suspend fun search(query: String): CatalogResult

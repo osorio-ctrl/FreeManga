@@ -42,11 +42,11 @@ class ChapterReader {
         if(Sources.match(chapter.url)?.name!=chapter.source)
             return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")
         if (chapter.source != "MangaDex") {
-            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L)
+            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=chapter.source in setOf("LectorTMO","ZonaTMO"))
             if (response.status != Status.OK) return@withContext ReaderResult(reason =
-                if (response.status == Status.BLOCKED) "La fuente restringe este episodio."
+                if (response.status == Status.BLOCKED) "La fuente restringe este episodio. "+response.reason.orEmpty()
                 else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
-            val manifest=PublishedImages.manifest(response.body,chapter)
+            val manifest=PublishedImages.manifest(response.body,chapter.copy(url=response.finalUrl?:chapter.url))
             return@withContext if(manifest.reason!=null)
                 ReaderResult(reason=chapter.source+": "+manifest.reason,status=Status.EMPTY)
             else ReaderResult(ReadableChapter(manifest.urls,chapter.source,Sources.match(chapter.url)?.root),status=Status.OK)

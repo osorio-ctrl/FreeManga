@@ -1,0 +1,27 @@
+name: TMO connectivity checks (no APK)
+on:
+  push:
+    branches: [tmo-connectivity-check]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.ref == 'refs/heads/tmo-connectivity-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test transport with synthetic fixtures and probe public homepages
+        env:
+          FREEMANGA_LIVE_PROBE: '1'
+        run: gradle -p catalog-indexer test --no-daemon --info
