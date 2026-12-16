@@ -80,12 +80,19 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             genres=tags.ifEmpty{work.genres},
             aliases=(work.aliases+work.title).filter{it!=pageTitle}.distinct())
         val declared=declaredChapterCount(doc)
-        val chapters = doc.select("li[data-chapter-number] a[href]").mapNotNull { link ->
+        // Preserve the published upload link. The chapter marker can be on the
+        // anchor, inside it, or on a containing row rather than only an li.
+        val chapters = doc.select("a[href]").mapNotNull { link ->
+            if(link.parents().any{it.tagName() in setOf("aside","nav","footer") || it.attr("role")=="advertisement"})return@mapNotNull null
             val url = link.absUrl("href")
             val path = url.toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null
             if (Sources.match(url) != source || !zonaUpload.matches(path)) return@mapNotNull null
-            val number = link.closest("[data-chapter-number]")?.attr("data-chapter-number")
-                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val markers=(listOfNotNull(link.closest("[data-chapter-number]"))+
+                link.select("[data-chapter-number]")).mapNotNull{
+                    it.attr("data-chapter-number").trim().takeIf{n->n.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
+                        ?.let(ChapterOrder::numeric)
+                }.distinct()
+            val number=markers.singleOrNull()?.toPlainString()?:return@mapNotNull null
             ChapterLink(path.trimEnd('/').substringAfterLast('/'), "Capítulo $number", number, null, "es", url, source.name)
         }
         val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists},
