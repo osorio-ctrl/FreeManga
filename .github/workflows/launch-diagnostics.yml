@@ -1,7 +1,7 @@
-name: Compare historical FreeManga versions
+name: Check the rollback baseline
 on:
   push:
-    branches: [diagnostics/android-launch]
+    branches: [diagnostics/stable-anchor]
 permissions:
   contents: read
 jobs:
@@ -38,7 +38,7 @@ jobs:
           pkg=com.osorio.freemanga
           adb root
           adb wait-for-device
-          for version in 107 113 115 127 129 130 132 134 136 137 138 139 140 142; do
+          for version in 89 90 113; do
             echo "====== BUILD $version ======"
             curl -fsSL --max-time 45 "https://github.com/osorio-ctrl/FreeManga/releases/download/android-$version/FreeManga.apk" -o /tmp/probe.apk || continue
             adb uninstall "$pkg" >/dev/null 2>&1 || true
