@@ -271,23 +271,27 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
 
     override suspend fun inspect(work: Work): WorkInspection {
         if (Sources.match(work.url) != source) return WorkInspection(work, ChapterResult(emptyList(), Status.ERROR, false, "Invalid source"))
-        val response = fetchPublic(client, work.url, "text/html")
+        val response = fetchPublic(client, work.url, "text/html",12_000_000L)
         if(response.status != Status.OK) return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
         val doc = Jsoup.parse(response.body, work.url)
         val rows = EpisodeIndex.parse(response.body, work, source).toMutableList()
         val visited = mutableSetOf(work.url)
         val workPath = work.url.toHttpUrlOrNull()?.encodedPath
-        var next = doc.selectFirst("a[rel=next]")?.absUrl("href")
-        var lastPageRead = false
+        var next = CatalogNavigation.next(doc,source,work.url)
+        var pagesRead=1
+        var partialReason:String?=null
         while (next != null && workPath == next.toHttpUrlOrNull()?.encodedPath &&
-            Sources.match(next) == source && visited.add(next)) {
-            val page = fetchPublic(client, next, "text/html")
-            if (page.status != Status.OK) break
+            Sources.match(next) == source && visited.add(next) && pagesRead<100) {
+            val page = fetchPublic(client, next, "text/html",12_000_000L)
+            if (page.status != Status.OK){partialReason=page.reason;break}
             rows += EpisodeIndex.parse(page.body, work, source)
-            next = Jsoup.parse(page.body, next).selectFirst("a[rel=next]")?.absUrl("href")
-            lastPageRead = next == null
-            if (next != null) delay(400)
+            val current=next
+            next = CatalogNavigation.next(Jsoup.parse(page.body,current),source,current)
+            pagesRead++
+            if (next != null) delay(1000)
         }
+        if(next!=null&&partialReason==null)partialReason="Chapter index continuation remains"
+        val lastPageRead=next==null&&partialReason==null
         // The WEBTOON reader often publishes its full index in the episode menu.
         if (source.name == "WEBTOON") {
             val first = rows.firstOrNull { it.number == "1" }
@@ -296,7 +300,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                 if (viewer.status == Status.OK) rows += EpisodeIndex.parse(viewer.body, work, source)
             }
         }
-        val title = doc.selectFirst("main h1, h1, .subj")?.text()?.ifBlank { null } ?: work.title
+        val title = doc.selectFirst(ContentProfiles.get(source.name)?.title?.ifBlank{"main h1, h1"}?:"main h1, h1")
+            ?.text()?.takeIf(PublishedTitle::valid) ?: work.title
         val cover = doc.selectFirst("meta[property=og:image]")?.absUrl("content")
             ?.takeIf(PublishedImages::validUrl) ?: work.cover
         val tags = doc.select("[rel=tag], .manga-genres a, .genres a, a[href*=/genre/]").eachText().distinct()
@@ -305,8 +310,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val result = work.copy(title = title, cover = cover, genres = tags.ifEmpty { work.genres },
             artists = artists.ifEmpty { work.artists }, category = type.ifBlank { work.category },
             aliases = (work.aliases + work.title).filter { it != title }.distinct())
-        return WorkInspection(result, ChapterResult(rows.distinctBy(CatalogPolicy::chapterKey).sortedBy { it.number?.toBigDecimalOrNull() },
-            if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead))
+        return WorkInspection(result, ChapterResult(ChapterOrder.sorted(rows),
+            if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead,partialReason))
     }
     companion object {
         fun parse(html: String, source: Source, query: String, url: String = source.root): List<Work> {
@@ -324,9 +329,9 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     path.contains("/reader", true) || path.contains("/lector", true) || path.contains("/leer/", true)) return@mapNotNull null
                 val img = a.selectFirst("img")
                 val profile=CatalogProfiles.get(source)
-                val name = a.selectFirst(profile.title+", h2, .subj")?.text().orEmpty()
-                    .ifBlank { a.attr("title") }.ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }.trim()
-                if (name.length !in 1..180) return@mapNotNull null
+                val name = sequenceOf(a.selectFirst(profile.title+", h2, .subj")?.text(),
+                    a.attr("title"),img?.attr("alt"),a.text()).filterNotNull().map{it.trim()}
+                    .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct())
                     .takeIf { CatalogPolicy.matches(it, query) }
@@ -391,26 +396,27 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
         repeat(20) {
             val url = "https://api.mangadex.org/manga/$id/feed".toHttpUrl().newBuilder()
                 .addQueryParameter("limit","100").addQueryParameter("offset",offset.toString())
+                .addQueryParameter("order[volume]","asc").addQueryParameter("order[chapter]","asc")
                 .addQueryParameter("contentRating[]","safe").addQueryParameter("contentRating[]","suggestive")
                 .build()
             val fetched=fetchPublic(client,url.toString(),"application/json")
-            if(fetched.status!=Status.OK) return ChapterResult(found.distinctBy(CatalogPolicy::chapterKey),fetched.status,false,fetched.reason)
+            if(fetched.status!=Status.OK) return ChapterResult(ChapterOrder.sorted(found),fetched.status,false,fetched.reason)
             try {
                 val json=JSONObject(fetched.body);val data=json.getJSONArray("data")
                 for(i in 0 until data.length()){
                     val row=data.getJSONObject(i);val cid=row.getString("id");val a=row.getJSONObject("attributes")
                     fun field(k:String)=if(a.isNull(k))null else a.optString(k).takeIf{it.isNotBlank()}
                     if (!field("externalUrl").isNullOrBlank() || a.optInt("pages", 0) <= 0) continue
-                    found.add(ChapterLink(cid,field("title").orEmpty(),field("chapter"),field("volume"),field("translatedLanguage"),"https://mangadex.org/chapter/$cid",source.name))
+                    found.add(ChapterLink(cid,field("title").orEmpty(),field("chapter"),field("volume"),field("translatedLanguage"),"https://mangadex.org/chapter/$cid",source.name,a.optInt("pages").takeIf{it>0}))
                 }
                 offset+=data.length()
                 if(data.length()==0 || offset>=json.optInt("total",offset))
-                    return ChapterResult(found.distinctBy(CatalogPolicy::chapterKey),if(found.isEmpty())Status.EMPTY else Status.OK,true)
+                    return ChapterResult(ChapterOrder.sorted(found),if(found.isEmpty())Status.EMPTY else Status.OK,true)
             } catch(e:CancellationException){throw e}
               catch(_:Exception){return ChapterResult(found,Status.ERROR,false,"Invalid feed")}
             delay(500)
         }
-        return ChapterResult(found.distinctBy(CatalogPolicy::chapterKey),Status.OK,false,"Page budget reached")
+        return ChapterResult(ChapterOrder.sorted(found),Status.OK,false,"Page budget reached")
     }
 }
 class WrapperExtractor(cacheDirectory: File? = null) {

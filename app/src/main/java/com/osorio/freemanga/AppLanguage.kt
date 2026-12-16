@@ -11,6 +11,8 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Cargando página" to ("Carregando página" to "Loading page"),
+    "No hay páginas disponibles" to ("Nenhuma página disponível" to "No pages available"),
     "Buscar por título" to ("Buscar por título" to "Search by title"),
     "Más obras" to ("Mais obras" to "More works"),
     "Fuentes no disponibles" to ("Fontes indisponíveis" to "Unavailable sources"),

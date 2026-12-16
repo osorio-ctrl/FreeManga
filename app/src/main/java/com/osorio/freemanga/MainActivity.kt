@@ -246,6 +246,10 @@ class MainActivity : ComponentActivity() {
         try{ articles=CommunityFeed.news(context) }finally{ newsLoading=false }
     }
     var chapterResult by remember { mutableStateOf<ChapterResult?>(null) }
+    var inspectedWork by remember { mutableStateOf<Work?>(null) }
+    var activeEdition by remember { mutableStateOf<Work?>(null) }
+    var actualChapter by remember { mutableStateOf<ChapterLink?>(null) }
+    var selectedEditions by remember { mutableStateOf<List<Work>>(emptyList()) }
     var readingChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var readerResult by remember { mutableStateOf<ReaderResult?>(null) }
     var targetNumber by remember { mutableStateOf<String?>(null) }
@@ -256,6 +260,10 @@ class MainActivity : ComponentActivity() {
     fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
         if (selectedWork == work && chapter == null) return
         targetNumber = number
+        inspectedWork=null
+        activeEdition=null
+        actualChapter=null
+        selectedEditions=CatalogPolicy.unique(listOf(work)+homeIndex.identity.editions(work)+searchIndex.identity.editions(work))
         chapterResult = null
         readerResult = null
         readingChapter = chapter
@@ -264,6 +272,8 @@ class MainActivity : ComponentActivity() {
     fun readChapter(chapter: ChapterLink) {
         if (chapter == readingChapter) return
         readerResult = null
+        actualChapter=null
+        activeEdition=null
         readingChapter = chapter
     }
     LaunchedEffect(selectedWork, indexAttempt) {
@@ -277,14 +287,8 @@ class MainActivity : ComponentActivity() {
             if (first != null) readChapter(first)
         }
         val cached = withContext(Dispatchers.IO) { store.chapters(work) }
-        if (cached.isNotEmpty()) {
-            chapterResult = ChapterResult(cached, Status.OK, false)
-            start(cached)
-            delay(650)
-        } else if (readingChapter == null) {
-            start(wrapper.firstChapters(work))
-        }
         val inspection = wrapper.inspect(work)
+        inspectedWork=inspection.work
         val fresh = inspection.chapters
         val combined = withContext(Dispatchers.IO) {
             Sources.match(work.url)?.let { source ->
@@ -293,16 +297,58 @@ class MainActivity : ComponentActivity() {
             store.saveChapters(work, fresh)
             store.chapters(work)
         }
-        chapterResult = if (fresh.complete || combined.isEmpty()) fresh else fresh.copy(chapters = combined)
+        // Prefer the new index; stale cached rows are only a fallback on technical errors.
+        chapterResult=when{
+            fresh.chapters.isNotEmpty()->fresh.copy(chapters=ChapterOrder.sorted(fresh.chapters))
+            fresh.status==Status.ERROR&&cached.isNotEmpty()->ChapterResult(ChapterOrder.sorted(cached),Status.OK,false,fresh.reason)
+            else->fresh
+        }
         start(chapterResult?.chapters.orEmpty())
+        // An empty index can offer known matching editions without guessing chapter URLs.
+        if(readingChapter==null&&fresh.status!=Status.BLOCKED&&chapterResult?.chapters.isNullOrEmpty()){
+            for(edition in selectedEditions.filter{it.source!=work.source}.take(5)){
+                if(!EditionCompatibility.sameWork(work,edition))continue
+                val alternate=wrapper.inspect(edition)
+                if(alternate.chapters.chapters.isEmpty())continue
+                val eligible=alternate.chapters.chapters.filter{row->
+                    val lang=work.language
+                    lang==null||row.language==lang
+                }
+                if(eligible.isEmpty())continue
+                val candidate=if(targetNumber!=null)eligible.firstOrNull{ChapterOrder.numeric(it.number)==ChapterOrder.numeric(targetNumber)}
+                    else ChapterOrder.sorted(eligible).firstOrNull()
+                if(candidate!=null){
+                    activeEdition=alternate.work
+                    chapterResult=alternate.chapters.copy(chapters=ChapterOrder.sorted(eligible))
+                    readChapter(candidate)
+                    activeEdition=alternate.work
+                    break
+                }
+            }
+        }
     }
     LaunchedEffect(readingChapter, readerAttempt) {
         val chapter = readingChapter ?: return@LaunchedEffect
         val work = selectedWork ?: return@LaunchedEffect
-        val result = chapterReader.loadCached(chapter)
-        readerResult = result
-        if (result.chapter != null) {
-            lastChapter.edit().putString(CatalogStore.workKey(work), CatalogPolicy.chapterKey(chapter)).apply()
+        var result=chapterReader.loadCached(chapter,force=readerAttempt>0)
+        var resolved=chapter
+        var edition=selectedEditions.firstOrNull{it.source==chapter.source}?:work
+        // Do not route around explicit access restrictions. On technical errors only,
+        // check independently accessible editions of the same work/chapter/language.
+        if(result.chapter==null&&result.status!=Status.BLOCKED){
+            for(candidate in selectedEditions.filter{it.source!=chapter.source}.take(5)){
+                if(!EditionCompatibility.sameWork(work,candidate))continue
+                val inspected=wrapper.inspect(candidate)
+                val equivalent=inspected.chapters.chapters.firstOrNull{ChapterOrder.sameChapter(chapter,it)}?:continue
+                val other=chapterReader.loadCached(equivalent)
+                if(other.chapter!=null){result=other;resolved=equivalent;edition=inspected.work;break}
+            }
+        }
+        actualChapter=resolved
+        activeEdition=edition
+        readerResult=result
+        if(result.chapter!=null){
+            lastChapter.edit().putString(CatalogStore.workKey(work),CatalogPolicy.chapterKey(chapter)).apply()
         }
     }
 
@@ -444,13 +490,10 @@ class MainActivity : ComponentActivity() {
     selectedWork?.let { work ->
         val chapter = readingChapter
         val book = readerResult?.chapter
-        val candidates = remember(work) {
-            CatalogPolicy.unique(listOf(work)+homeIndex.identity.editions(work)+searchIndex.identity.editions(work))
-                .map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
-        }
+        val candidates = selectedEditions.map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
         LocalComicReader(imageUris, book?.credit.orEmpty(), chapter?.let(CatalogPolicy::chapterKey), book?.referer,
-            title = work.title, chapter = chapter, chapters = chapterResult?.chapters.orEmpty(), editions = candidates,
+            title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = chapterResult?.chapters.orEmpty(), editions = candidates,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
                 readerResult?.reason != null -> readerResult?.reason
@@ -467,7 +510,7 @@ class MainActivity : ComponentActivity() {
             },
             onPageRead = { page, total ->
                 if (chapter != null) scope.launch {
-                    val changed = withContext(Dispatchers.IO) { readingLog.record(work, CatalogPolicy.chapterKey(chapter), page, total) }
+                    val changed = withContext(Dispatchers.IO) { readingLog.record(work, CatalogPolicy.chapterKey(actualChapter?:chapter), page, total) }
                     if (changed) readingRevision++
                 }
             }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })

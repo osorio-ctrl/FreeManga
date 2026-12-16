@@ -135,6 +135,7 @@ internal fun LocalComicReader(
                         TextButton(onClick = onRetry) { Text(tr("Reintentar"), color = Color.White) }
                         TextButton(onClick = onClose) { Text(tr("Salir"), color = Color.White) }
                     }
+                    pages.isEmpty() -> Text(tr("No hay páginas disponibles"),color=Color.White)
                     pages.isNotEmpty() -> key(progressKey, pages) {
                         Box(Modifier.fillMaxSize().blur(if (drawer.isOpen) 12.dp else 0.dp)) {
                             ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onReadStarted, onPageRead)
@@ -235,6 +236,7 @@ internal fun LocalComicReader(
     val context = LocalContext.current
     var attempt by remember(uri) { mutableIntStateOf(0) }
     var failed by remember(uri) { mutableStateOf(false) }
+    var loadingPage by remember(uri){mutableStateOf(true)}
     val model = remember(uri, referer, width, attempt) {
         ImageRequest.Builder(context).data(uri).apply {
             referer?.let { setHeader("Referer", it) }
@@ -245,13 +247,18 @@ internal fun LocalComicReader(
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         AsyncImage(model, "Página ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            onError = { failed = true }, onSuccess = {
+            onLoading = {loadingPage=true;failed=false}, onError = { failed = true;loadingPage=false }, onSuccess = {
                 failed = false
+                loadingPage=false
                 val image = it.result.drawable
                 if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
                     onLoaded((image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f))
             })
-        if (failed) TextButton(onClick = { failed = false; attempt++ }) { Text(tr("Reintentar página")+" "+(index+1), color = Color.White) }
+        if(loadingPage&&!failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
+            CircularProgressIndicator(Modifier.size(26.dp),color=Color.White,strokeWidth=2.dp)
+            Text(tr("Cargando página")+" "+(index+1),color=Color.White)
+        }
+        if (failed) TextButton(onClick = { failed = false;loadingPage=true; attempt++ }) { Text(tr("Reintentar página")+" "+(index+1), color = Color.White) }
     }
 }
 

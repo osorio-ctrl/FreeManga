@@ -74,7 +74,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             if (nuxt != null && series != null) {
                 val chapters = nuxt.listAt(series, "chapters").mapNotNull { row ->
                     val path = nuxt.stringAt(row, "slug").takeIf(slugPattern::matches) ?: return@mapNotNull null
-                    val pages = nuxt.intAt(row, "page_count").takeIf { it > 0 } ?: return@mapNotNull null
+                    val pages = nuxt.intAt(row, "page_count").takeIf { it > 0 }
                     ChapterLink(path, nuxt.stringAt(row, "title"), nuxt.stringAt(row, "number").ifBlank { null },
                         nuxt.stringAt(row, "volume").ifBlank { null }, nuxt.stringAt(row, "lang").ifBlank { "es" },
                         source.root + path, source.name, pages)
@@ -111,7 +111,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
     }
 
     private fun inspection(work: Work, chapters: List<ChapterLink>, complete: Boolean): WorkInspection {
-        val ordered = chapters.distinctBy(CatalogPolicy::chapterKey).sortedBy { it.number?.toBigDecimalOrNull() }
+        val ordered = ChapterOrder.sorted(chapters)
         return WorkInspection(work, ChapterResult(ordered, if (ordered.isEmpty()) Status.EMPTY else Status.OK, complete))
     }
 

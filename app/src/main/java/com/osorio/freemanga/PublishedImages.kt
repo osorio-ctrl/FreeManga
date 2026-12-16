@@ -43,20 +43,38 @@ internal object PublishedImages {
         listOf("data-url", "data-original", "data-lazy-src", "data-src", "src").asSequence()
             .map { element.absUrl(it).trim() }.firstOrNull(::validUrl)
 
-    fun pages(html: String, chapter: ChapterLink): List<String> {
-        val doc = Jsoup.parse(html, chapter.url)
+    internal data class Manifest(val urls:List<String>,val rejected:Int,val expected:Int?,val reason:String?)
+    fun pages(html:String,chapter:ChapterLink):List<String> = manifest(html,chapter).urls
+
+    /** Parse only images explicitly published in the source reader, in DOM order.
+     * Preserve real repeated panels; reject placeholders and incomplete manifests. */
+    fun manifest(html:String,chapter:ChapterLink):Manifest{
+        val doc=Jsoup.parse(html,chapter.url)
         doc.select("aside,nav,footer,script,iframe,[role=advertisement],.ads,.advertisement").remove()
-        val selector = when (chapter.source) {
-            "LectorTMO" -> "main img[src*=leercapitulo], main img[alt*=página]"
-            "ZonaTMO" -> "img.reader-image"
-            "WEBTOON" -> "#_imageList img._images"
-            "MGeko" -> "img.mgr-page"
-            "NovelCool" -> "#viewer img.mangaread-manga-pic"
-            "Naver Webtoon" -> "#sectionContWide img, .wt_viewer img"
-            else -> ".reading-content img, .reading_content img, #readerarea img, " +
-                ".chapter-content img, .chapter-images img, .reader-images img, " +
-                "#chapter-reader img, .page-break img, img.chapter-img, img.manga-page"
+        val selector=ContentProfiles.get(chapter.source)?.images.orEmpty()
+        if(selector.isBlank())return Manifest(emptyList(),0,chapter.expectedPages,"Reader layout not supported")
+        val elements=doc.select(selector)
+        val expected=chapter.expectedPages?:doc.selectFirst("[data-page-count], [data-total-pages]")?.let{
+            it.attr("data-page-count").ifBlank{it.attr("data-total-pages")}.toIntOrNull()?.takeIf{n->n in 1..1000}
         }
-        return doc.select(selector).mapNotNull(::imageUrl).distinct()
+        var rejected=0
+        val found=mutableListOf<String>()
+        for(element in elements){
+            val value=listOf("data-url","data-original","data-lazy-src","data-src","src").asSequence()
+                .map{element.absUrl(it).trim()}.firstOrNull{
+                    validUrl(it)&&!it.toHttpUrlOrNull()!!.encodedPath.substringAfterLast('/').matches(
+                        Regex("(?i)(?:blank|spacer|loading|transparent|pixel|placeholder|no-image)(?:[-_][^.]*)?\\.[a-z0-9]+"))
+                }
+            if(value==null)rejected++ else found.add(value)
+        }
+        val reason=when{
+            found.isEmpty()->"No published reader pages"
+            rejected>0->"Reader contains unresolved page images"
+            expected!=null&&found.size!=expected->"Expected $expected pages; found "+found.size
+            expected==null&&found.size==1->"Single image without published page count; chapter completeness unknown"
+            found.size>1000->"Reader manifest exceeds supported size"
+            else->null
+        }
+        return Manifest(found,rejected,expected,reason)
     }
 }

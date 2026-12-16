@@ -91,7 +91,17 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         val db=writableDatabase;val now=System.currentTimeMillis()
         db.beginTransaction()
         try{
-            result.chapters.filter{it.source==work.source&&Sources.match(it.url)?.name==work.source}.forEach{c->
+            val validChapters=result.chapters.filter{it.source==work.source&&Sources.match(it.url)?.name==work.source}
+            // Replace a confirmed complete index only, preserving history in ReadingLog.
+            if(result.complete&&validChapters.isNotEmpty()){
+                val keep=validChapters.map(CatalogPolicy::chapterKey).toSet()
+                db.rawQuery("SELECT id FROM episodes WHERE work_id=?",arrayOf(workKey(work))).use{cursor->
+                    val stale=mutableListOf<String>()
+                    while(cursor.moveToNext())if(cursor.getString(0) !in keep)stale.add(cursor.getString(0))
+                    stale.forEach{db.delete("episodes","work_id=? AND id=?",arrayOf(workKey(work),it))}
+                }
+            }
+            validChapters.forEach{c->
                 val id=CatalogPolicy.chapterKey(c)
                 val value=ContentValues().apply{put("payload",encodeChapter(c).toString())}
                 if(db.update("episodes",value,"work_id=? AND id=?",arrayOf(workKey(work),id))==0){
@@ -153,7 +163,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         readableDatabase.rawQuery("SELECT payload FROM episodes WHERE work_id=?",arrayOf(workKey(work))).use{c->
             while(c.moveToNext())runCatching{decodeChapter(JSONObject(c.getString(0)))}.getOrNull()?.let{out.add(it)}
         }
-        return out.sortedWith(compareBy<ChapterLink>{it.number?.toBigDecimalOrNull()}.thenBy{it.language.orEmpty()})
+        return ChapterOrder.sorted(out)
     }
     fun recent(saved: List<Work>, limit: Int = 25): List<Pair<Work, ChapterLink>> {
         if (saved.isEmpty()) return emptyList()
