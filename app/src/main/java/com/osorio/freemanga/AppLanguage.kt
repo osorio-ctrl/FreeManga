@@ -14,6 +14,15 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf { it in ReadingLanguages.labels } ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Respuestas" to ("Respostas" to "Replies"),
+    "Comentarios" to ("Comentários" to "Comments"),
+    "Obra" to ("Obra" to "Series"),
+    "Tipo de obra" to ("Tipo de obra" to "Series type"),
+    "Fin de los resultados" to ("Fim dos resultados" to "End of results"),
+    "Abrir página oficial" to ("Abrir página oficial" to "Open official page"),
+    "La fuente muestra la ficha, pero la lectura está en la página oficial." to ("A fonte mostra a ficha. A leitura está no site oficial." to "This source lists the series. Reading is available on the official site."),
+    "Algunas fuentes no respondieron. Puedes volver a intentar." to ("Algumas fontes não responderam. Você pode tentar novamente." to "Some sources did not respond. You can try again."),
+    "Las fuentes consultadas no tienen capítulos públicos de esta obra." to ("As fontes consultadas não têm capítulos públicos desta obra." to "The sources checked have no public chapters for this series."),
     "Buscar por voz" to ("Buscar por voz" to "Search by voice"),
     "Buscar con imágenes" to ("Buscar com imagens" to "Search with images"),
     "Tomar foto" to ("Tirar foto" to "Take a photo"),

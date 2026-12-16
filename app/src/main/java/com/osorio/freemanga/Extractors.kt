@@ -72,7 +72,9 @@ object CatalogPolicy {
     internal fun titleKey(text: String) = searchKey(text).replace(apostrophe, "").replace(titlePunctuation, " ").trim()
     fun titleMatches(work: Work, query: String): Boolean {
         val needle = titleKey(query)
-        return (listOf(work.title) + work.aliases).any { titleKey(it).contains(needle) }
+        return (listOf(work.title) + work.aliases).any {
+            titleKey(it).contains(needle) || EditionCompatibility.matchesDocumentedAlias(it, needle)
+        }
     }
     fun matches(work: Work, query: String): Boolean {
         val needle = searchKey(query)
@@ -462,9 +464,15 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
                 name.optString(titleLanguage).ifBlank { name.optString("en") }.takeIf(String::isNotBlank)
             } }
         return Work(localized.getValue(titleLanguage), "https://mangadex.org/title/$id", source.name, cover, edition,
-            aliases.filter(PublishedTitle::valid).distinct(), "Manga", genres.distinct(), artists.distinct(),
+            aliases.filter(PublishedTitle::valid).distinct(), when (attrs.optString("originalLanguage")) {
+                "ko" -> "Manhwa"
+                "zh", "zh-hk" -> "Manhua"
+                else -> "Manga"
+            }, genres.distinct(), artists.distinct(),
             ranks = MangaDexSupport.flags(attrs),
-            references = WorkReferences.fromDex(attrs.optJSONObject("links")), translations = translations)
+            references = WorkReferences.fromDex(attrs.optJSONObject("links")) +
+                listOfNotNull(MangaDexSupport.officialReference(attrs.optJSONObject("links")?.optString("raw").orEmpty())),
+            translations = translations)
     }
 
     suspend fun localizedPage(query: String?, cursor: String?, language: String): CatalogResult =
@@ -645,7 +653,7 @@ class WrapperExtractor(cacheDirectory: File? = null) {
         }
     }
     internal suspend fun relatedEditions(source: Source, anchor: Work, language: String): List<Work> {
-        val queries = (listOf(anchor.title) + anchor.aliases).filter(PublishedTitle::valid)
+        val queries = (listOf(anchor.title) + anchor.aliases + EditionCompatibility.aliases(anchor)).filter(PublishedTitle::valid)
             .distinctBy(CatalogPolicy::titleKey).take(4)
         for (query in queries) {
             val page = discoveryPage(source, query, null, if (source.name == "MangaDex") null else language)

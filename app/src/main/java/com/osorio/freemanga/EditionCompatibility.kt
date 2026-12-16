@@ -1,8 +1,27 @@
 package com.osorio.freemanga
 
 internal object EditionCompatibility {
-    fun titles(work: Work) = (listOf(work.title) + work.aliases)
-        .map(CatalogPolicy::titleKey).filter { it.length >= 3 }.toSet()
+    // Published aliases for editions that expose different translated titles and cover URLs.
+    private val documentedAliases = listOf(
+        listOf("Villano Sin Rival", "Villano Sin Igual", "Villain Unrivaled", "Agyeogmussang", "악역무쌍")
+    ).flatMap { names ->
+        val keys = names.map(CatalogPolicy::titleKey).toSet()
+        keys.map { it to keys }
+    }.toMap()
+
+    fun titles(work: Work): Set<String> {
+        val keys = (listOf(work.title) + work.aliases).map(CatalogPolicy::titleKey).filter { it.length >= 3 }
+        return keys.flatMap { documentedAliases[it] ?: setOf(it) }.toSet()
+    }
+
+    fun aliases(work: Work): List<String> = (listOf(work.title) + work.aliases)
+        .map(CatalogPolicy::titleKey).flatMap { documentedAliases[it].orEmpty() }.distinct()
+
+    fun matchesDocumentedAlias(title: String, query: String): Boolean =
+        documentedAliases[CatalogPolicy.titleKey(title)]?.any { it.contains(query) } == true
+
+    private fun knownAlias(aNames: Set<String>, bNames: Set<String>) =
+        aNames.any { it in documentedAliases && it in bNames }
 
     fun creators(work: Work) = work.artists.map(CatalogPolicy::titleKey).filter(String::isNotBlank).toSet()
     fun cover(work: Work) = work.cover?.substringBefore('?')?.takeIf(String::isNotBlank)
@@ -42,16 +61,23 @@ internal object EditionCompatibility {
         sameEvidence(titles(a), titles(b), creators(a), creators(b), cover(a), cover(b),
             WorkReferences.of(a), WorkReferences.of(b))
 
+    private val genericTitleWords = setOf("el", "la", "de", "del", "los", "the", "and", "manga", "manhwa", "sin")
+    private fun plausibleCoverAlias(a: Set<String>, b: Set<String>): Boolean {
+        val left = a.flatMap { it.split(' ') }.filter { it.length >= 3 && it !in genericTitleWords }.toSet()
+        val right = b.flatMap { it.split(' ') }.filter { it.length >= 3 && it !in genericTitleWords }.toSet()
+        return left.intersect(right).any { it.length >= 5 }
+    }
+
     fun sameEvidence(
         aNames: Set<String>, bNames: Set<String>, aAuthors: Set<String>, bAuthors: Set<String>,
         aCover: String?, bCover: String?, aRefs: Set<String>, bRefs: Set<String>
     ): Boolean {
         if (conflicts(aRefs, bRefs)) return false
-        if (aRefs.any { it in bRefs }) return true
+        if (aRefs.any { it in bRefs } || knownAlias(aNames, bNames)) return true
         val authorMatch = aAuthors.any { it in bAuthors }
         if (aAuthors.isNotEmpty() && bAuthors.isNotEmpty() && !authorMatch) return false
         val sameCover = aCover != null && aCover == bCover
-        return (sameCover && authorMatch) ||
+        return (sameCover && (authorMatch || plausibleCoverAlias(aNames, bNames))) ||
             aNames.any { it in bNames && (distinctive(it) || authorMatch || sameCover) }
     }
 }

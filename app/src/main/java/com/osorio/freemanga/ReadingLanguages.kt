@@ -21,7 +21,20 @@ internal object ReadingLanguages {
 
     fun base(value: String?) = code(value)?.substringBefore('-')
     fun same(a: String?, b: String?) = base(a) != null && base(a) == base(b)
-    fun label(value: String?) = labels[base(value)] ?: value.orEmpty()
+    fun label(value: String?) = labels[base(value)] ?: when (base(value)) {
+        "id" -> "Bahasa Indonesia"
+        "de" -> "Deutsch"
+        "it" -> "Italiano"
+        "ru" -> "Русский"
+        "th" -> "ไทย"
+        "vi" -> "Tiếng Việt"
+        else -> value.orEmpty()
+    }
+    fun flag(value: String) = when (base(value)) {
+        "en" -> "🇺🇸"; "es" -> "🇪🇸"; "pt" -> "🇧🇷"; "ja" -> "🇯🇵"; "ko" -> "🇰🇷"
+        "zh" -> "🇨🇳"; "fr" -> "🇫🇷"; "id" -> "🇮🇩"; "de" -> "🇩🇪"; "it" -> "🇮🇹"
+        "ru" -> "🇷🇺"; "th" -> "🇹🇭"; "vi" -> "🇻🇳"; else -> value.uppercase(Locale.ROOT)
+    }
     fun editionKey(work: Work) = CatalogPolicy.canonical(work.url) + "|" + code(work.language).orEmpty()
     fun webtoonLocale(language: String) = webtoonLocales[base(language)]
     fun webtoonLanguage(url: String) =

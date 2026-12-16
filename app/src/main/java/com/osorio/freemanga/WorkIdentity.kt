@@ -32,7 +32,7 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
     init{
         val buckets=mutableMapOf<String,MutableList<Int>>()
         originals.indices.forEach { i ->
-            val keys = names[i] + references[i].map { "ref:$it" } + cover[i]?.let { image -> creators[i].map { "cover:$image|$it" } }.orEmpty()
+            val keys = names[i] + references[i].map { "ref:$it" } + listOfNotNull(cover[i]?.let { "cover:$it" })
             keys.forEach{k->
             val seen=buckets.getOrPut(k){mutableListOf()}
             for(j in seen){if(root(i)!=root(j)&&canJoin(i,j))join(i,j)}

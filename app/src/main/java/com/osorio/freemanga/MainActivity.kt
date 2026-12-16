@@ -14,8 +14,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -24,7 +22,6 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Job
@@ -238,7 +235,6 @@ class MainActivity : ComponentActivity() {
     fun applyCorrections(works:List<Work>)=works.map{w->correctedMetadata[CatalogPolicy.canonical(w.url)]?:w}
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
-    val liveScope=rememberCoroutineScope()
     fun localized(works: List<Work>) = applyCorrections(works).mapNotNull { ReadingLanguages.forDiscovery(it, language) }
     val discoverySources = remember(language) { ReadingLanguages.sources(language) }
     val feedSession = remember(catalogRevision, language) {
@@ -299,16 +295,32 @@ class MainActivity : ComponentActivity() {
         val ranked=localized(wrapper.publicRankings())
         if(ranked.isNotEmpty())popularWorks=ranked
     }
-    fun moreFeed(){
-        if(feedLoading||!feedBatch.hasMore)return
-        feedLoading=true
-        liveScope.launch{
-            try{feedBatch=feedSession.next{feedBatch=it}}finally{feedLoading=false}
+    var feedRequest by remember(feedSession) { mutableIntStateOf(0) }
+    fun moreFeed() {
+        if (feedLoading || !feedBatch.hasMore) return
+        feedLoading = true
+        feedRequest++
+    }
+    LaunchedEffect(feedSession, feedRequest) {
+        feedLoading = true
+        try {
+            repeat(if (feedRequest == 0) 2 else 1) { iteration ->
+                if (feedBatch.hasMore) {
+                    if (iteration > 0) delay(350)
+                    feedBatch = feedSession.next { feedBatch = it }
+                }
+            }
+        } finally {
+            feedLoading = false
         }
     }
     // Requests are tied to the query/session. Changing the text cancels the old effect.
     var searchRequest by remember(searchSession){mutableIntStateOf(0)}
-    fun moreSearch(){if(!searchingSources&&searchBatch.hasMore)searchRequest++}
+    fun moreSearch() {
+        if (searchingSources || !searchBatch.hasMore) return
+        searchingSources = true
+        searchRequest++
+    }
     LaunchedEffect(searchSession,searchRequest){
         if (!searchingCatalog) return@LaunchedEffect
         if (searchRequest == 0 && imageQueries.isEmpty()) delay(850)
@@ -320,28 +332,22 @@ class MainActivity : ComponentActivity() {
     var readingStats by remember { mutableStateOf(ReadingStats()) }
     var readingRevision by remember { mutableIntStateOf(0) }
     LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() } }
-    val tracked = remember(remote.toList(), readingStats.works) {
-        CatalogPolicy.unique((remote.toList() + readingStats.works).filter(CatalogStore::valid))
-    }
-    var recentChapters by remember { mutableStateOf<List<Pair<Work, ChapterLink>>>(emptyList()) }
-    LaunchedEffect(tracked, tab) {
-        if (tab != 0) return@LaunchedEffect
-        while (true) {
-            recentChapters = withContext(Dispatchers.IO) { store.recent(tracked) }
-            delay(30_000)
-        }
-    }
     var articles by remember { mutableStateOf(CommunityFeed.cachedNews(context)) }
-    var newsRefresh by remember { mutableIntStateOf(0) }
     var newsLoading by remember { mutableStateOf(false) }
     var selectedArticle by remember { mutableStateOf<Article?>(null) }
-    LaunchedEffect(newsRefresh){
+    var animeNews by rememberSaveable { mutableStateOf(true) }
+    var mangaNews by rememberSaveable { mutableStateOf(true) }
+    val filteredNews = remember(articles, animeNews, mangaNews) {
+        articles.filter { CommunityFeed.matchesNews(it, animeNews, mangaNews) }
+    }
+    LaunchedEffect(Unit){
         newsLoading=true
         try{ articles=CommunityFeed.news(context) }finally{ newsLoading=false }
     }
     var inspectedWork by remember { mutableStateOf<Work?>(null) }
     var readerLanguage by remember { mutableStateOf(language) }
     var preferredSource by remember { mutableStateOf("") }
+    var requestedReaderLanguage by remember { mutableStateOf(false) }
     var editionIndices by remember { mutableStateOf<Map<String, WorkInspection>>(emptyMap()) }
     var readingChapter by remember { mutableStateOf<ChapterLink?>(null) }
     var actualChapter by remember { mutableStateOf<ChapterLink?>(null) }
@@ -376,6 +382,7 @@ class MainActivity : ComponentActivity() {
         actualChapter = null
         positionToMatch = null
         readerLanguage = ReadingLanguages.base(chapter?.language ?: work.language) ?: language
+        requestedReaderLanguage = false
         preferredSource = work.source
         indexLoading = true
         readerResult = null
@@ -398,6 +405,7 @@ class MainActivity : ComponentActivity() {
 
     fun changeReaderLanguage(next: String) {
         if (readerLanguage == next) return
+        requestedReaderLanguage = true
         positionToMatch = actualChapter ?: readingChapter ?: positionToMatch
         readerLanguage = next
         readerResult = null
@@ -518,6 +526,29 @@ class MainActivity : ComponentActivity() {
             }
         }
         openAvailable(waitForPosition = false)
+        if (readingChapter == null && editionIndices.values.none { it.chapters.chapters.isNotEmpty() }) {
+            // Reader recovery also checks the other active providers when the requested language gives no pages.
+            val seed = inspectedWork ?: work
+            val remaining = Sources.preferred.filterNot { it in ReadingLanguages.sources(currentLocale) }
+            coroutineScope {
+                remaining.forEach { source -> launch {
+                    val locale = listOf("es", "en", "fr", "zh").firstOrNull { ReadingLanguages.sourceSupports(source, it) }
+                        ?: return@launch
+                    val editions = withTimeoutOrNull(10_000) { wrapper.relatedEditions(source, seed, locale) }.orEmpty()
+                    editions.forEach { launch { collect(it, seed) } }
+                } }
+            }
+        }
+        if (readingChapter == null && !requestedReaderLanguage) {
+            val fallback = editionIndices.values.flatMap { it.chapters.chapters }
+            val firstLanguage = fallback.firstNotNullOfOrNull { ReadingLanguages.base(it.language) }
+            if (firstLanguage != null && firstLanguage != currentLocale) {
+                ChapterTimeline.merge(fallback, firstLanguage, preferredSource).firstOrNull()?.let { chapter ->
+                    readChapter(chapter)
+                    readerLanguage = firstLanguage
+                }
+            }
+        }
         indexLoading = false
     }
 
@@ -608,25 +639,21 @@ class MainActivity : ComponentActivity() {
         contentColor = Ink,
     ) {
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).background(Cream)) {
-            VerticalPager(state = pager, modifier = backdrop.source(Modifier.fillMaxSize()), beyondViewportPageCount = 0,
-                horizontalAlignment = Alignment.CenterHorizontally, userScrollEnabled = !search) { page ->
+            HorizontalPager(state = pager, modifier = backdrop.source(Modifier.fillMaxSize()), beyondViewportPageCount = 0,
+                verticalAlignment = Alignment.Top) { page ->
                     val bottomSpace = if (page in 0..1 || page == 6) maxOf(systemBottom, keyboardBottom) + 74.dp else systemBottom + 16.dp
                     when(page){
                         0,1->HomeCatalog(if (searchingCatalog) searchIndex else homeIndex, queries,
                             if (searchingCatalog) searchingSources else feedLoading,
                             hasMore = if (searchingCatalog) searchBatch.hasMore else feedBatch.hasMore,
-                            unavailable = if (searchingCatalog) searchBatch.unavailable else feedBatch.unavailable,
-                            capped = if (searchingCatalog) searchBatch.capped else feedBatch.capped,
                             onMore = { if (searchingCatalog) moreSearch() else moreFeed() },
-                            topSpace = topSpace, bottomSpace = bottomSpace,
-                            onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
+                            topSpace = topSpace, bottomSpace = bottomSpace, isSaved=::isSaved,
                             onOpen=::selectBook,onSave=::toggleWork,
-                            articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                            mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
-                            onChapter={work,chapter->selectBook(work,chapter)})
-                        2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
-                            onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)},
-                            topSpace=topSpace,bottomSpace=bottomSpace)
+                            articles=if(page==0)filteredNews else emptyList(),onArticle={selectedArticle=it},
+                            mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page)
+                        2->NewsScreen(filteredNews, newsLoading, animeNews, mangaNews,
+                            onAnime = { animeNews = !animeNews }, onManga = { mangaNews = !mangaNews },
+                            onArticle = { selectedArticle = it }, topSpace=topSpace, bottomSpace=bottomSpace)
                         6->ClubsScreen(::open, groupQueries, topSpace, bottomSpace, onSettings = { settings = true })
                         else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                             .padding(start=16.dp,end=16.dp,top=topSpace,bottom=bottomSpace),
@@ -724,13 +751,26 @@ class MainActivity : ComponentActivity() {
                 .map(ChapterLink::source).distinct().sorted()
         }
         val edition = actualEdition ?: work
+        val official = MangaDexSupport.officialReader(inspectedWork ?: work)
+        val noChapters = allChapters.isEmpty()
+        val unavailable = editionIndices.values.any { it.chapters.status in setOf(Status.ERROR, Status.BLOCKED) }
         LocalComicReader(imageUris, chapter?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork ?: work).title, chapter = chapter, chapters = timeline,
             sources = sourceOptions, readerLanguage = readerLanguage, searchingChapters = indexLoading,
             loading = (chapter == null && indexLoading) || (chapter != null && readerResult == null),
-            error = readerResult?.reason ?: if (chapter == null && !indexLoading)
-                tr("No hay capítulos de esta obra en este idioma.") else null,
-            fallbackPages = fallbackUris,
+            error = readerResult?.reason ?: if (chapter == null && !indexLoading) tr(when {
+                !noChapters -> "No hay capítulos de esta obra en este idioma."
+                official != null -> "La fuente muestra la ficha, pero la lectura está en la página oficial."
+                unavailable -> "Algunas fuentes no respondieron. Puedes volver a intentar."
+                else -> "Las fuentes consultadas no tienen capítulos públicos de esta obra."
+            }) else null,
+            fallbackPages = fallbackUris, work = inspectedWork ?: work,
+            discussionEditions = editionIndices.values.map(WorkInspection::work),
+            availableLanguages = allChapters.mapNotNull { ReadingLanguages.base(it.language) }.distinct(),
+            onPublisher = official?.let { url -> {
+                runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
+                Unit
+            } },
             onChapter = ::readChapter, onLanguage = ::changeReaderLanguage,
             onSource = { source ->
                 preferredSource = source
@@ -842,152 +882,143 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 
 @Composable private fun HomeCatalog(
     index: CatalogLocalIndex, queries: List<String>, refreshing: Boolean,
-    hasMore:Boolean,unavailable:Int,capped:Boolean,onMore:()->Unit,
-    topSpace: Dp, bottomSpace: Dp, onRefresh: () -> Unit,
+    hasMore: Boolean, onMore: () -> Unit, topSpace: Dp, bottomSpace: Dp,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
-    articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
-    mixed:Boolean=false,popularWorks:List<Work> = emptyList(),activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
-    onChapter:(Work,ChapterLink)->Unit = {_,_->}
+    articles: List<Article>, onArticle: (Article) -> Unit,
+    mixed: Boolean, popularWorks: List<Work>, activePage: Boolean,
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    val language=LocalAppLanguage.current
-    val works=index.works
-    val showResults = queries.isNotEmpty()
-    val matches = if (showResults) index.works else emptyList()
-    val shelves=index.shelves
-    val allLabel=tr("Todas las obras")
-    val unknownLabel=tr("Sin género registrado")
-    val resultsLabel=tr("Resultados")
-    fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
-    val shelfScroll=rememberLazyListState()
-    val gridScroll=rememberLazyGridState()
-    val latestMore by rememberUpdatedState(onMore)
-    // A scroll position change, not a recomposition or a size change, triggers the prefetch.
-    LaunchedEffect(activePage,queries,expanded){
-        if(!activePage)return@LaunchedEffect
-        if(expanded!=null){
-            snapshotFlow{gridScroll.firstVisibleItemIndex to gridScroll.firstVisibleItemScrollOffset}
-                .distinctUntilChanged().collect{(i,offset)->
-                    val info=gridScroll.layoutInfo
-                    if((i>0||offset>0)&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-6}==true)latestMore()
-                }
-        }else if(showResults){
-            snapshotFlow{shelfScroll.firstVisibleItemIndex to shelfScroll.firstVisibleItemScrollOffset}
-                .distinctUntilChanged().collect{(i,offset)->
-                    val info=shelfScroll.layoutInfo
-                    if((i>0||offset>0)&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-3}==true)latestMore()
-                }
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var kind by rememberSaveable { mutableStateOf<String?>(null) }
+    val language = LocalAppLanguage.current
+    val shelves = index.shelves
+    val shelfScroll = rememberLazyListState()
+    val gridScroll = rememberLazyGridState()
+    val searching = queries.isNotEmpty()
+    val flat = !mixed || searching || expanded != null
+    val entries = remember(index, expanded, genre, kind, mixed, searching) {
+        val works = if (expanded != null) shelves[expanded].orEmpty() else index.works
+        val selectedGenre = genre
+        val selectedKind = kind
+        works.filter { work ->
+            (mixed || searching || selectedGenre == null || selectedGenre in GenreTags.keys(work.genres)) &&
+                (mixed || searching || selectedKind == null || selectedKind == workKind(work))
         }
     }
-    BackHandler(activePage&&expanded!=null){expanded=null}
-    LaunchedEffect(queries){if(showResults){expanded=null;shelfScroll.scrollToItem(0)}}
-    val selected=expanded
-    if(selected!=null){
-        Column(Modifier.fillMaxSize().padding(start=16.dp,end=16.dp,top=topSpace)){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Symbol(Icons.Outlined.ArrowBack,tr("Volver")){expanded=null}
-                Text(label(selected),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
-                Text((shelves[selected]?.size?:0).toString(),style=MaterialTheme.typography.labelMedium)
-            }
-            LazyVerticalGrid(columns=GridCells.Adaptive(108.dp),state=gridScroll,modifier=Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement=Arrangement.spacedBy(9.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
-                contentPadding=PaddingValues(top=8.dp,bottom=bottomSpace)){
-                gridItems(shelves[selected].orEmpty(),key=CatalogStore::workKey){w->
-                    WorkCover(w,Modifier.fillMaxWidth().aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})
-                }
-                if(hasMore)item(span={androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan)}){
-                    MoreCatalogButton(refreshing,onMore)
-                }
-            }
-        }
-    }else{
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=topSpace,bottom=bottomSpace),
-            verticalArrangement=Arrangement.spacedBy(14.dp)){
-            if(mixed&&!showResults)item("featured"){
-                val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
-                    value=withContext(Dispatchers.Default){
-                        val available=popularWorks+works.filter{CatalogPolicy.popularityRank(it) != null}
-                        WorkIdentity(available,language).works.filter{CatalogPolicy.popularityRank(it) != null&&it.cover!=null}
-                            .sortedBy{CatalogPolicy.popularityRank(it) ?: Int.MAX_VALUE}.take(20)
+    fun label(key: String) = when (key) {
+        "@all" -> tr("Todas las obras")
+        "@unknown" -> tr("Sin género registrado")
+        else -> GenreTags.label(key, language)
+    }
+    LaunchedEffect(queries, genre, kind) {
+        if (searching) expanded = null
+        gridScroll.scrollToItem(0)
+    }
+    BackHandler(activePage && expanded != null) { expanded = null }
+
+    if (flat) {
+        AutoPage(activePage, hasMore && !refreshing, entries.size, { gridScroll.nearEnd() }, onMore)
+        LazyVerticalGrid(columns = GridCells.Adaptive(105.dp), state = gridScroll,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace)) {
+            if (expanded != null || searching || !mixed) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                val selected = expanded
+                when {
+                    selected != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Symbol(Icons.Outlined.ArrowBack, tr("Volver")) { expanded = null }
+                        Text(label(selected), style = MaterialTheme.typography.titleMedium)
                     }
-                }
-                Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
-                    Text(tr("Populares por fuente"),style=MaterialTheme.typography.titleMedium,color=Green)
-                    if(ranked.isNotEmpty())PopularCoverFlow(ranked,isSaved,onOpen,onSave)
-                    else Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
-                }
-            }
-            if(showResults){
-                item("results"){
-                    Column {
-                        Text("$resultsLabel · ${matches.size}" + if (hasMore) "+" else "", style = MaterialTheme.typography.titleSmall)
+                    searching -> {
                         if (queries.size > 1) Text(queries.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                     }
-                }
-                if(matches.isEmpty())item("empty"){Text(tr(if(refreshing)"Buscando obras disponibles…" else "Sin obras disponibles en esta sección"))}
-                items(matches.chunked(3),key={row->"search:"+CatalogStore.workKey(row.first())}){row->
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                        row.forEach{w->WorkCover(w,Modifier.weight(1f).aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})}
-                        repeat(3-row.size){Spacer(Modifier.weight(1f))}
+                    else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                        val options = remember(shelves) { shelves.keys.filterNot { it.startsWith("@") } }
+                        CatalogFilter(tr("Géneros"), genre, options, { label(it) }, { genre = it })
+                        CatalogFilter(tr("Tipo de obra"), kind, listOf("Manga", "Manhwa", "Manhua", "Webtoon", "Cómic"),
+                            { tr(it) }, { kind = it })
                     }
-                }
-                if(hasMore)item("search-more"){MoreCatalogButton(refreshing,onMore)}
-                if(unavailable>0||capped)item("search-status"){Text(
-                    if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
-                    style=MaterialTheme.typography.labelSmall)}
-            }else{
-                if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
-                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
-                        chapters.take(3).forEach{(work,chapter)->ChapterNewsCard(work,chapter){onChapter(work,chapter)}}
-                    }
-                }
-                // Alternate complete genre shelves with illustrated news cards.
-                val rows=shelves.entries.toList()
-                val headlines=if(mixed)articles.take(12) else emptyList()
-                val count=maxOf(rows.size,headlines.size)
-                for(i in 0 until count){
-                    if(i<rows.size)item("shelf:"+rows[i].key){
-                        val row=rows[i]
-                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text("${label(row.key)} · ${row.value.size}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                            IconButton(onClick={expanded=row.key}){Icon(Icons.Outlined.MoreVert,tr("Ver todas"),tint=Ink)}
-                        }
-                        val rowScroll=rememberLazyListState()
-                        LaunchedEffect(activePage,row.key){
-                            if(!activePage)return@LaunchedEffect
-                            snapshotFlow{rowScroll.firstVisibleItemIndex to rowScroll.firstVisibleItemScrollOffset}
-                                .distinctUntilChanged().collect{(i,offset)->
-                                    val info=rowScroll.layoutInfo
-                                    if((i>0||offset>0)&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-3}==true)latestMore()
-                                }
-                        }
-                        LazyRow(state=rowScroll,horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                            items(row.value,key=CatalogStore::workKey){w->
-                                WorkCover(w,Modifier.width(112.dp).height(156.dp),isSaved(w),{onOpen(w)},{onSave(w)})
-                            }
-                            if(hasMore)item("next:"+row.key){
-                                Box(Modifier.width(92.dp).height(156.dp),contentAlignment=Alignment.Center){
-                                    MoreCatalogButton(refreshing,onMore)
-                                }
-                            }
-                        }
-                    }
-                    }
-                    if(i<headlines.size)item("news:"+headlines[i].url){NewsArticleCard(headlines[i]){onArticle(headlines[i])}}
                 }
             }
-            if(!refreshing)item("refresh"){TextButton(onClick=onRefresh){Text(tr("Actualizar catálogo"))}}
+            gridItems(entries, key = CatalogStore::workKey) { work ->
+                WorkCover(work, Modifier.fillMaxWidth().aspectRatio(.70f), isSaved(work), { onOpen(work) }, { onSave(work) })
+            }
+            if (entries.isEmpty() && !refreshing && !hasMore) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                EndOfResults()
+            }
+        }
+    } else {
+        var newsWindow by remember { mutableIntStateOf(12) }
+        AutoPage(activePage, (hasMore && !refreshing) || newsWindow < articles.size, shelves.size to newsWindow,
+            { shelfScroll.nearEnd() }) {
+            if (newsWindow < articles.size) newsWindow += 12
+            if (hasMore && !refreshing) onMore()
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = shelfScroll,
+            contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item("featured") {
+                val ranked by produceState(emptyList<Work>(), index, popularWorks, language) {
+                    value = withContext(Dispatchers.Default) {
+                        val available = popularWorks + index.works.filter { CatalogPolicy.popularityRank(it) != null }
+                        WorkIdentity(available, language).works.filter { CatalogPolicy.popularityRank(it) != null && it.cover != null }
+                            .sortedBy { CatalogPolicy.popularityRank(it) }.take(20)
+                    }
+                }
+                CozyArt(8, Modifier.fillMaxWidth().height(205.dp))
+                if (ranked.isNotEmpty()) PopularCoverFlow(ranked, isSaved, onOpen, onSave)
+            }
+            val rows = shelves.entries.toList()
+            val headlines = articles.take(newsWindow)
+            for (i in 0 until maxOf(rows.size, headlines.size)) {
+                if (i < rows.size) item("shelf:" + rows[i].key) {
+                    val row = rows[i]
+                    val rowScroll = rememberLazyListState()
+                    AutoPage(activePage, hasMore && !refreshing, row.value.size,
+                        { rowScroll.firstVisibleItemIndex > 0 && rowScroll.nearEnd(4) }, onMore)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label(row.key), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            IconButton(onClick = { expanded = row.key }) {
+                                Icon(Icons.Outlined.MoreVert, tr("Ver todas"), tint = Ink)
+                            }
+                        }
+                        LazyRow(state = rowScroll, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            items(row.value, key = CatalogStore::workKey) { work ->
+                                WorkCover(work, Modifier.width(112.dp).height(156.dp), isSaved(work), { onOpen(work) }, { onSave(work) })
+                            }
+                        }
+                    }
+                }
+                if (i < headlines.size) item("news:" + headlines[i].url) { NewsArticleCard(headlines[i]) { onArticle(headlines[i]) } }
+            }
+            if (rows.isEmpty() && headlines.isEmpty() && !refreshing && !hasMore) item { EndOfResults() }
         }
     }
 }
 
-@Composable private fun MoreCatalogButton(loading:Boolean,onMore:()->Unit){
-    TextButton(onClick=onMore,enabled=!loading){
-        if(loading)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
-        else Text(tr("Más obras"))
+private fun workKind(work: Work): String = when {
+    work.source == "WEBTOON" -> "Webtoon"
+    work.category.contains("manhwa", true) -> "Manhwa"
+    work.category.contains("manhua", true) -> "Manhua"
+    work.category.contains("webtoon", true) -> "Webtoon"
+    work.category.contains("comic", true) || work.category.contains("cómic", true) -> "Cómic"
+    else -> "Manga"
+}
+
+@Composable
+private fun CatalogFilter(title: String, selected: String?, options: List<String>, name: (String) -> String,
+    onSelect: (String?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(selected != null, { open = true }, label = { Text(selected?.let(name) ?: title) },
+            trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, null) })
+        DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = 350.dp)) {
+            DropdownMenuItem(text = { Text(tr("Todos")) }, onClick = { open = false; onSelect(null) })
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text(name(option)) }, onClick = { open = false; onSelect(option) })
+            }
+        }
     }
 }
 
@@ -999,10 +1030,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         val side=((maxWidth-cardWidth)/2).coerceAtLeast(0.dp)
         HorizontalPager(state=state,pageSize=PageSize.Fixed(cardWidth),contentPadding=PaddingValues(horizontal=side),
             pageSpacing=(-18).dp,beyondViewportPageCount=2,verticalAlignment=Alignment.CenterVertically,
-            modifier=Modifier.fillMaxSize(),key={CatalogStore.workKey(works[it])}){page->
+            modifier=Modifier.fillMaxSize(),key={works.getOrNull(it)?.let(CatalogStore::workKey) ?: "pending:$it"}){page->
             val offset=(page-state.currentPage)-state.currentPageOffsetFraction
             val distance=kotlin.math.abs(offset).coerceIn(0f,1f)
-            val w=works[page]
+            val w = works.getOrNull(page) ?: return@HorizontalPager
             Box(Modifier.fillMaxWidth().height(205.dp).zIndex(1f-distance).graphicsLayer{
                 scaleX=1f-.23f*distance
                 scaleY=1f-.23f*distance

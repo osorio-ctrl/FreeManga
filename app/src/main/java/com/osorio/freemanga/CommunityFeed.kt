@@ -3,7 +3,6 @@ package com.osorio.freemanga
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
@@ -18,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
@@ -92,7 +90,12 @@ internal object CommunityFeed {
                     ?: link.text().substringBefore(" Grupo ").take(100)
                 title.takeIf(String::isNotBlank)?.let { Club(it, url, directory.source) }
             }.distinctBy(Club::url)
-            val next = doc.selectFirst("a[rel=next]")?.absUrl("href")?.takeIf { it != page && allowedDirectory(it, directory) }
+            val current = page.toHttpUrlOrNull()?.queryParameter("page")?.toIntOrNull() ?: 1
+            val next = doc.select("a[rel=next], .pagination a[href], .pager a[href], a.page-link[href]")
+                .map { it.absUrl("href") }.filter { it != page && allowedDirectory(it, directory) }
+                .mapNotNull { link -> link.toHttpUrlOrNull()?.queryParameter("page")?.toIntOrNull()
+                    ?.takeIf { it > current }?.let { it to link } }
+                .minByOrNull { it.first }?.second
             Clubs(items, listOfNotNull(next), if (items.isEmpty()) setOf(directory.source) else emptySet())
         } }.map { it.await() }
         Clubs(replies.flatMap(Clubs::items), replies.flatMap(Clubs::next), replies.flatMap(Clubs::unavailable).toSet())
@@ -137,6 +140,13 @@ internal object CommunityFeed {
     private fun words(text: String) = " " + Normalizer.normalize(text, Normalizer.Form.NFD).lowercase()
         .replace(Regex("\\p{M}+"), "").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim() + " "
 
+    fun matchesNews(article: Article, anime: Boolean, manga: Boolean): Boolean {
+        if (anime && manga) return true
+        val text = words(article.tags.joinToString(" ") + " " + article.title + " " + article.summary)
+        return (anime && listOf(" anime ", " animated ", " animation ").any { it in text }) ||
+            (manga && listOf(" manga ", " manhwa ", " manhua ", " webtoon ", " comics ").any { it in text })
+    }
+
     fun about(article: Article, works: List<Work>): Boolean {
         val text = words(article.title + " " + article.summary)
         return works.any { work ->
@@ -175,7 +185,6 @@ internal object CommunityFeed {
     var failed by remember { mutableStateOf(emptySet<String>()) }
     var filter by remember { mutableStateOf("Todos") }
     val visitedPages = remember { mutableSetOf<String>() }
-    var searchPages by remember(queries) { mutableIntStateOf(0) }
     val list = rememberLazyListState()
     LaunchedEffect(queries) { list.scrollToItem(0) }
     LaunchedEffect(loadPages) {
@@ -192,18 +201,11 @@ internal object CommunityFeed {
         failed = result.unavailable
         loadPages = emptyList()
     }
-    LaunchedEffect(queries, next, loadPages, filter) {
-        if (queries.isNotEmpty() && filter != "Seguidos" && loadPages.isEmpty() &&
-            next.isNotEmpty() && searchPages < 3 &&
-            queries.any { query -> clubs.none { SearchQueries.groupMatches(it.title, query) } }) {
-            delay(300)
-            searchPages++
-            loadPages = next
-        }
-    }
     val visible = (if (filter == "Seguidos") followed else clubs).filter { club ->
         queries.isEmpty() || queries.any { SearchQueries.groupMatches(club.title, it) }
     }
+    AutoPage(true, filter != "Seguidos" && loadPages.isEmpty() && next.isNotEmpty(), next,
+        { list.nearEnd() }) { loadPages = next }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = list,
         contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -223,8 +225,8 @@ internal object CommunityFeed {
         if (failed.isNotEmpty() && visible.isEmpty()) item("status") {
             Text(tr("Sin conexión al directorio de %s.").format(failed.joinToString()), style = MaterialTheme.typography.bodySmall)
         }
-        if (visible.isEmpty() && loadPages.isEmpty()) item("empty") {
-            Text(tr(if (filter == "Seguidos" && queries.isEmpty()) "Aún no sigues grupos." else "Sin grupos para esta búsqueda."))
+        if (visible.isEmpty() && loadPages.isEmpty() && (next.isEmpty() || filter == "Seguidos")) item("empty") {
+            EndOfResults()
         }
         items(visible, key = Club::url) { club ->
             Panel {
@@ -245,9 +247,6 @@ internal object CommunityFeed {
                     }
                 }
             }
-        }
-        if (next.isNotEmpty() && filter != "Seguidos") item("more") {
-            TextButton(onClick = { loadPages = next }, enabled = loadPages.isEmpty()) { Text(tr("Más grupos")) }
         }
         if (failed.isNotEmpty()) item("retry") {
             TextButton(onClick = {
@@ -275,46 +274,23 @@ internal object CommunityFeed {
 }
 
 @Composable internal fun NewsScreen(
-    works:List<Work>,chapters:List<Pair<Work,ChapterLink>>,articles:List<Article>,
-    loading:Boolean,onRefresh:()->Unit,onArticle:(Article)->Unit,read:(Work,ChapterLink)->Unit,
+    articles: List<Article>, loading: Boolean, anime: Boolean, manga: Boolean,
+    onAnime: () -> Unit, onManga: () -> Unit, onArticle: (Article) -> Unit,
     topSpace: Dp, bottomSpace: Dp,
-){
-    var filter by remember { mutableStateOf("Todos") }
-    val matches=remember(articles,filter,works){when(filter){
-        "Todos"->articles
-        "Mis obras"->articles.filter{CommunityFeed.about(it,works)}
-        else->articles.filter{it.tags.any{tag->tag.equals(filter,true)}}
-    }}
-    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(top=topSpace,bottom=bottomSpace)){
-        item("filters"){
-            LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                items(listOf("Todos","Mis obras","Anime","Manga")){name->
-                    FilterChip(filter==name,{filter=name},label={Text(tr(name))})
-                }
+) {
+    val list = rememberLazyListState()
+    var window by remember(anime, manga) { mutableIntStateOf(18) }
+    AutoPage(true, !loading && window < articles.size, window, { list.nearEnd() }) { window += 18 }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = list,
+        verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace)) {
+        item("filters") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                FilterChip(anime, onAnime, label = { Text(tr("Anime")) })
+                FilterChip(manga, onManga, label = { Text(tr("Manga")) })
             }
         }
-        if(filter in listOf("Todos","Mis obras")&&chapters.isNotEmpty()){
-            item("chapter-title"){Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleMedium)}
-            items(chapters,key={(_,chapter)->CatalogPolicy.chapterKey(chapter)}){(work,chapter)->
-                ChapterNewsCard(work,chapter){read(work,chapter)}
-            }
-        }
-        if(loading&&articles.isEmpty())item("loading"){LinearProgressIndicator(Modifier.fillMaxWidth())}
-        else if(matches.isEmpty())item("empty"){Text(tr(if(articles.isEmpty())"Las noticias no están disponibles ahora." else "Sin novedades para esta sección."))}
-        items(matches,key=Article::url){article->NewsArticleCard(article){onArticle(article)}}
-        item("refresh"){TextButton(onClick=onRefresh,enabled=!loading){Text(tr("Actualizar noticias"))}}
-    }
-}
-
-@Composable internal fun ChapterNewsCard(work:Work,chapter:ChapterLink,onRead:()->Unit){
-    Panel{
-        Row(Modifier.fillMaxWidth().clickable(onClick=onRead).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){
-                Text(work.title,style=MaterialTheme.typography.titleSmall)
-                Text(chapter.title.ifBlank{tr("Capítulo")+" "+chapter.number.orEmpty()},style=MaterialTheme.typography.bodySmall)
-            }
-            Icon(Icons.Outlined.ChevronRight,tr("Abrir capítulo"))
-        }
+        if (loading && articles.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (!loading && articles.isEmpty()) item { EndOfResults() }
+        items(articles.take(window), key = Article::url) { article -> NewsArticleCard(article) { onArticle(article) } }
     }
 }

@@ -39,6 +39,16 @@ internal object MangaDexSupport {
     fun mergeFlags(incoming: Map<String, Int>, merged: Map<String, Int>): Map<String, Int> =
         if ((incoming[checked] ?: 0) < version) merged
         else (merged - viz - kmanga - officialLink) + incoming.filterKeys { it == viz || it == kmanga || it == officialLink }
+    fun officialReference(value: String): String? {
+        val url = value.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() } ?: return null
+        if (url.host.removePrefix("www.") != "comic-walker.com" || !url.encodedPath.startsWith("/detail/")) return null
+        return "official-url:" + url.newBuilder().query(null).fragment(null).build()
+    }
+    fun officialReader(work: Work): String? = work.references.firstNotNullOfOrNull { ref ->
+        if (!ref.startsWith("official-url:")) null
+        else officialReference(ref.removePrefix("official-url:"))?.removePrefix("official-url:")
+    }
+
     fun hasExternalPublication(work: Work) = work.ranks[officialLink] == 1
     fun externalOnly(work: Work): Work = work.copy(ranks = work.ranks + (externalOnly to 1))
     fun nativeAvailable(work: Work): Work = work.copy(ranks = work.ranks + (externalOnly to 0))

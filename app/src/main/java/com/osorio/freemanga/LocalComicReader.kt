@@ -8,7 +8,29 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import kotlin.math.abs
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,8 +42,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -30,13 +50,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.foundation.systemGestureExclusion
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -60,15 +80,20 @@ internal fun LocalComicReader(
     loading: Boolean = false, error: String? = null, onChapter: (ChapterLink) -> Unit = {},
     onLanguage: (String) -> Unit = {}, onSource: (String) -> Unit = {}, onRetry: () -> Unit = {},
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
-    fallbackPages: List<Uri> = emptyList(), onClose: () -> Unit
+    fallbackPages: List<Uri> = emptyList(), work: Work? = null, discussionEditions: List<Work> = emptyList(),
+    availableLanguages: List<String> = emptyList(), onPublisher: (() -> Unit)? = null, onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
-    val drawer = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
-    val edgeHeight = with(LocalDensity.current) { 90.dp.toPx() }
-    val openMenu = { scope.launch { drawer.open() }; Unit }
+    var menuOpen by remember { mutableStateOf(false) }
+    var commentsOpen by remember { mutableStateOf(false) }
+    val openMenu = { commentsOpen = false; menuOpen = true }
+    val layer = rememberGraphicsLayer()
+    val backdrop = remember(layer) { PageBackdrop(layer) }
+    val chapterIndex = chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1
+    val previous = if (chapterIndex > 0) chapters[chapterIndex - 1] else null
+    val next = if (chapterIndex in 0 until chapters.lastIndex) chapters[chapterIndex + 1] else null
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         DisposableEffect(view) {
@@ -106,72 +131,82 @@ internal fun LocalComicReader(
                 controller?.show(WindowInsetsCompat.Type.systemBars())
             }
         }
-        BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
-        ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = drawer.isOpen, scrimColor = Color.Black.copy(alpha = .46f),
-            drawerContent = {
-                ModalDrawerSheet(
-                    modifier = Modifier.fillMaxHeight().widthIn(max = 340.dp).fillMaxWidth(.87f),
-                    drawerContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = .95f)
-                ) {
-                    ReaderMenu(title, mode, chapter, chapters, sources, readerLanguage, searchingChapters, {
-                        mode = it
-                        prefs.edit().putString("view-mode", it).apply()
-                        scope.launch { drawer.close() }
-                    }, {
-                        onChapter(it)
-                        scope.launch { drawer.close() }
-                    }, onLanguage, onSource, onClose)
-                }
-            }) {
-            Box(Modifier.fillMaxSize().background(Color(0xFF171511)).semantics {
-                customActions = listOf(CustomAccessibilityAction("Abrir menú de lectura") { openMenu(); true })
-            }, contentAlignment = Alignment.Center) {
-                when {
-                    loading -> {
-                        Box(Modifier.fillMaxSize().background(Color(0xFF171511)), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
+        BackHandler(menuOpen) {
+            if (commentsOpen) commentsOpen = false else menuOpen = false
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
+            val reading = Modifier.fillMaxSize()
+                .then(if (menuOpen) Modifier else Modifier.pointerInput(mode) {
+                    awaitEachGesture {
+                        val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val threshold = if (mode == "vertical") 56.dp.toPx() else size.width * .43f
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == first.id } ?: break
+                            val dx = change.position.x - first.position.x
+                            val dy = change.position.y - first.position.y
+                            val opens = dx >= threshold && dx > abs(dy) * 1.55f
+                            if (opens) change.consume()
+                            if (!change.pressed) {
+                                if (opens) openMenu()
+                                break
+                            }
+                        } while (true)
                     }
-                    error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
-                        if(title.isNotBlank())Text(title,color=Color.White,style=MaterialTheme.typography.titleLarge)
-                        Text(error, color = Color.White,modifier=Modifier.padding(vertical=12.dp))
-                        if(readerLanguage!=null||chapters.isNotEmpty())TextButton(onClick=openMenu){Text(tr("Elegir fuente o capítulo"),color=Color.White)}
+                }).semantics {
+                    customActions = listOf(CustomAccessibilityAction("Abrir menú de lectura") { openMenu(); true })
+                }
+            Box(backdrop.source(reading), contentAlignment = Alignment.Center) {
+                when {
+                    loading -> CircularProgressIndicator()
+                    error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                        if (title.isNotBlank()) Text(title, color = Color.White, style = MaterialTheme.typography.titleLarge)
+                        Text(error, color = Color.White, modifier = Modifier.padding(vertical = 12.dp))
+                        if (readerLanguage != null) TextButton(onClick = openMenu) {
+                            Text(tr("Elegir fuente o capítulo"), color = Color.White)
+                        }
+                        if (onPublisher != null) TextButton(onClick = onPublisher) {
+                            Text(tr("Abrir página oficial"), color = Color.White)
+                        }
                         TextButton(onClick = onRetry) { Text(tr("Reintentar"), color = Color.White) }
                         TextButton(onClick = onClose) { Text(tr("Salir"), color = Color.White) }
                     }
-                    pages.isEmpty() -> Text(tr("No hay páginas disponibles"),color=Color.White)
-                    pages.isNotEmpty() -> key(progressKey, pages) {
-                        Box(Modifier.fillMaxSize().blur(if (drawer.isOpen) 12.dp else 0.dp)) {
-                            ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onReadStarted, onPageRead,
-                                fallbackPages, chapter?.source == "MangaDex", onRetry)
-                        }
+                    pages.isEmpty() -> Text(tr("No hay páginas disponibles"), color = Color.White)
+                    else -> key(progressKey, pages) {
+                        ReaderPages(pages, referer, progressKey, mode, !menuOpen, onReadStarted, onPageRead,
+                            fallbackPages, chapter?.source == "MangaDex", onRetry, previous, next, onChapter)
                     }
                 }
-                Box(Modifier.align(Alignment.CenterStart).width(25.dp).fillMaxHeight()
-                    .systemGestureExclusion { coordinates ->
-                        val center = coordinates.size.height / 2f
-                        val half = edgeHeight
-                        Rect(0f, (center - half).coerceAtLeast(0f), coordinates.size.width.toFloat(),
-                            (center + half).coerceAtMost(coordinates.size.height.toFloat()))
+            }
+            AnimatedVisibility(menuOpen, enter = fadeIn(), exit = fadeOut()) {
+                Box(Modifier.fillMaxSize()) {
+                    BlurredPage(backdrop, Modifier.matchParentSize())
+                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+                        Color.Black.copy(alpha = .80f), Color.Black.copy(alpha = .62f), Color.Black.copy(alpha = .38f)
+                    ))))
+                    CompositionLocalProvider(LocalContentColor provides Color.White) {
+                        ReaderMenu(title, work, mode, chapter, chapters, sources, readerLanguage, availableLanguages,
+                            searchingChapters, commentsOpen, { commentsOpen = it }, discussionEditions, {
+                                mode = it
+                                prefs.edit().putString("view-mode", it).apply()
+                                menuOpen = false
+                            }, {
+                                onChapter(it)
+                                menuOpen = false
+                            }, onLanguage, onSource, { menuOpen = false }, onClose)
                     }
-                    .pointerInput(drawer) {
-                        var distance = 0f
-                        detectHorizontalDragGestures(onDragStart = { distance = 0f },
-                            onHorizontalDrag = { change, amount ->
-                                change.consume()
-                                distance += amount
-                                if (distance >= 44.dp.toPx() && drawer.isClosed) openMenu()
-                            })
-                    })
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ReaderPages(
     pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
     onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri>,
-    isMangaDex: Boolean, onRefresh: () -> Unit,
+    isMangaDex: Boolean, onRefresh: () -> Unit, previous: ChapterLink?, next: ChapterLink?,
+    onChapter: (ChapterLink) -> Unit,
 ) {
     val context = LocalContext.current
     val loader = remember(context, isMangaDex) {
@@ -228,7 +263,8 @@ internal fun LocalComicReader(
         }
     }
     // Warm just the next two visible pages in memory, not the entire series.
-    LaunchedEffect(pages,vertical,displayWidth){
+    LaunchedEffect(pages,vertical,displayWidth,qualify){
+        if (!qualify) return@LaunchedEffect
         snapshotFlow{if(vertical)scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:initial else pager.settledPage}
             .collectLatest{last->
                 for(i in last+1..minOf(last+2,pages.lastIndex)){
@@ -236,18 +272,66 @@ internal fun LocalComicReader(
                 }
             }
     }
-    if (vertical) {
-        LazyColumn(Modifier.fillMaxSize(), state = scroll) {
-            itemsIndexed(pages) { index, uri ->
-                ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
+    val threshold = with(LocalDensity.current) { 118.dp.toPx() }
+    val pull = remember(threshold, mode) { ChapterPull(threshold) }
+    val go = rememberUpdatedState<(Int) -> Unit> { direction ->
+        (if (direction < 0) previous else next)?.let(onChapter)
+    }
+    val before by rememberUpdatedState(previous != null)
+    val after by rememberUpdatedState(next != null)
+    val nested = remember(pull) {
+        pull.connection({ before && !scroll.canScrollBackward }, { after && !scroll.canScrollForward }) { go.value(it) }
+    }
+    val easedDistance by animateFloatAsState(pull.distance * .46f, label = "Chapter pull")
+    val pulled = Modifier.fillMaxSize().graphicsLayer {
+        val stretch = (abs(easedDistance) / threshold).coerceAtMost(.55f)
+        translationY = easedDistance
+        scaleY = 1f + stretch * .09f
+        transformOrigin = TransformOrigin(.5f, if (easedDistance >= 0) 0f else 1f)
+    }
+    Box(Modifier.fillMaxSize()) {
+        if (vertical) {
+            CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+                LazyColumn(pulled.nestedScroll(nested), state = scroll, userScrollEnabled = qualify) {
+                    itemsIndexed(pages) { index, uri ->
+                        ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
+                            loader, fallbackPages.getOrNull(index), onRefresh.takeIf { isMangaDex }, onLoaded = { loaded[index] = it })
+                    }
+                }
+            }
+        } else {
+            HorizontalPager(state = pager, reverseLayout = mode == "rtl", beyondViewportPageCount = 1,
+                userScrollEnabled = qualify, modifier = pulled.pointerInput(pull, qualify) {
+                    if (!qualify) return@pointerInput
+                    detectVerticalDragGestures(onDragEnd = {
+                        val direction = pull.release()
+                        if (direction != 0) go.value(direction)
+                    }, onDragCancel = pull::cancel) { change, delta ->
+                        if (pull.push(delta, before && pager.currentPage == 0, after && pager.currentPage == pages.lastIndex) != 0f)
+                            change.consume()
+                    }
+                }) { index ->
+                ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(),
                     loader, fallbackPages.getOrNull(index), onRefresh.takeIf { isMangaDex }, onLoaded = { loaded[index] = it })
             }
         }
-    } else {
-        HorizontalPager(state = pager, reverseLayout = mode == "rtl", beyondViewportPageCount = 1,
-            modifier = Modifier.fillMaxSize()) { index ->
-            ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(),
-                loader, fallbackPages.getOrNull(index), onRefresh.takeIf { isMangaDex }, onLoaded = { loaded[index] = it })
+        val hasTop = if (vertical) !scroll.canScrollBackward else pager.currentPage == 0
+        val hasBottom = if (vertical) !scroll.canScrollForward else pager.currentPage == pages.lastIndex
+        if (hasTop || hasBottom || pull.distance != 0f) Canvas(Modifier.matchParentSize()) {
+            val height = 54.dp.toPx()
+            if (hasTop || pull.distance > 0f) drawRect(Brush.verticalGradient(
+                listOf(Color.Black, Color.Transparent), startY = 0f, endY = height),
+                size = androidx.compose.ui.geometry.Size(size.width, height))
+            if (hasBottom || pull.distance < 0f) drawRect(Brush.verticalGradient(
+                listOf(Color.Transparent, Color.Black), startY = size.height - height, endY = size.height),
+                topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - height),
+                size = androidx.compose.ui.geometry.Size(size.width, height))
+        }
+        if (pull.distance != 0f) {
+            CircularProgressIndicator(progress = { pull.fraction },
+                modifier = Modifier.align(if (pull.distance > 0f) Alignment.TopCenter else Alignment.BottomCenter)
+                    .padding(11.dp).size(31.dp),
+                strokeWidth = 3.dp, color = Color.White, trackColor = Color.White.copy(alpha = .24f))
         }
     }
 }
@@ -296,74 +380,99 @@ internal fun LocalComicReader(
 }
 
 @Composable private fun ReaderMenu(
-    title: String, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
-    sources: List<String>, language: String?, searching: Boolean, onMode: (String) -> Unit,
+    title: String, work: Work?, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
+    sources: List<String>, language: String?, availableLanguages: List<String>, searching: Boolean,
+    comments: Boolean, onComments: (Boolean) -> Unit, editions: List<Work>, onMode: (String) -> Unit,
     onChapter: (ChapterLink) -> Unit, onLanguage: (String) -> Unit,
-    onSource: (String) -> Unit, onClose: () -> Unit,
+    onSource: (String) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit,
 ) {
     val list = rememberLazyListState()
     val index = chapter?.let { ChapterTimeline.position(it, chapters) } ?: -1
-    LaunchedEffect(chapter, language, index) {
-        if (index >= 0) list.scrollToItem(index)
+    LaunchedEffect(chapter, language, index, comments) {
+        if (index >= 0 && !comments) list.scrollToItem(index)
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(title.ifBlank { tr("Lectura local") }, style = MaterialTheme.typography.titleLarge, maxLines = 3)
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            listOf("vertical" to "Vertical", "ltr" to "Por página", "rtl" to "Manga").forEach { (id, label) ->
-                FilterChip(mode == id, onClick = { onMode(id) }, label = { Text(tr(label)) })
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (work?.cover != null) {
+                AsyncImage(dataForReaderCover(work), null, Modifier.size(58.dp, 82.dp).clipToBounds(),
+                    contentScale = ContentScale.Crop)
+                Spacer(Modifier.width(12.dp))
             }
+            Text(title.ifBlank { tr("Lectura local") }, Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge, maxLines = 3, color = Color.White)
+            IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, tr("Cerrar"), tint = Color.White) }
         }
-        if (language != null) {
-            var expanded by remember { mutableStateOf(false) }
-            Box {
-                OutlinedButton(onClick = { expanded = true }) { Text(tr("Idioma") + " · " + ReadingLanguages.label(language)) }
-                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                    ReadingLanguages.labels.forEach { (code, label) ->
-                        DropdownMenuItem(text = { Text(if (code == language) "✓  $label" else label) },
-                            onClick = { expanded = false; onLanguage(code) })
-                    }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            if (work != null) {
+                TextButton(onClick = { onComments(false) }) {
+                    Text(tr("Capítulos"), color = Color.White.copy(alpha = if (comments) .62f else 1f))
                 }
-            }
-        }
-        if (sources.size > 1) {
-            var expanded by remember { mutableStateOf(false) }
-            Box {
-                OutlinedButton(onClick = { expanded = true }) {
-                    Text(tr("Fuente") + " · " + (chapter?.source ?: sources.first()))
-                }
-                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                    sources.forEach { source ->
-                        DropdownMenuItem(text = { Text(source) }, onClick = { expanded = false; onSource(source) })
-                    }
+                TextButton(onClick = { onComments(true) }) {
+                    Text(tr("Comentarios"), color = Color.White.copy(alpha = if (comments) 1f else .62f))
                 }
             }
         }
-        if (searching) Text(tr("Buscando capítulos en otras fuentes…"), style = MaterialTheme.typography.bodySmall)
-        if (chapters.isNotEmpty()) {
-            Text(tr("Capítulos"), style = MaterialTheme.typography.titleMedium)
-            if (index >= 0 && chapters.size > 1) {
-                Row {
-                    TextButton(enabled = index > 0, onClick = { chapters.getOrNull(index - 1)?.let(onChapter) }) {
-                        Text("‹  " + tr("Capítulo anterior"))
-                    }
-                    TextButton(enabled = index < chapters.lastIndex, onClick = { chapters.getOrNull(index + 1)?.let(onChapter) }) {
-                        Text(tr("Capítulo siguiente") + "  ›")
+        if (comments && work != null) {
+            Box(Modifier.weight(1f)) { ReaderComments(work, chapter, editions) }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                listOf(Triple("vertical", "Vertical", Icons.Outlined.ViewDay),
+                    Triple("ltr", "Por página", Icons.Outlined.ViewCarousel),
+                    Triple("rtl", "Manga", Icons.Outlined.MenuBook)).forEach { (id, label, icon) ->
+                    Box(Modifier.size(48.dp).selectable(mode == id, role = Role.Button, onClick = { onMode(id) }),
+                        contentAlignment = Alignment.Center) {
+                        Icon(icon, tr(label), tint = if (mode == id) Color(0xFFACE5BE) else Color.White)
                     }
                 }
             }
-            LazyColumn(Modifier.weight(1f), state = list) {
+            if (language != null) LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                items((ReadingLanguages.labels.keys + availableLanguages).distinct()) { code ->
+                    val flag = ReadingLanguages.flag(code)
+                    Box(Modifier.size(45.dp, 44.dp).selectable(ReadingLanguages.same(language, code), role = Role.Tab,
+                        onClick = { onLanguage(code) }).semantics {
+                        contentDescription = ReadingLanguages.label(code)
+                    }, contentAlignment = Alignment.Center) {
+                        Text(flag, color = Color.White.copy(alpha = if (ReadingLanguages.same(language, code)) 1f else .60f),
+                            style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+            }
+            if (sources.size > 1) {
+                var expanded by remember { mutableStateOf(false) }
+                Box {
+                    TextButton(onClick = { expanded = true }) {
+                        Text(tr("Fuente") + " · " + (chapter?.source ?: sources.first()), color = Color.White)
+                    }
+                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                        sources.forEach { source ->
+                            DropdownMenuItem(text = { Text(source) }, onClick = { expanded = false; onSource(source) })
+                        }
+                    }
+                }
+            }
+            if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
                 items(chapters, key = CatalogPolicy::chapterKey) { item ->
                     TextButton(onClick = { onChapter(item) }, modifier = Modifier.fillMaxWidth()) {
                         val name = item.title.ifBlank { tr("Capítulo") + " " + item.number.orEmpty() }
-                        Text("$name · ${item.source}" + if (item == chapter) "  ✓" else "", modifier = Modifier.weight(1f))
+                        Text("$name · ${item.source}" + if (item == chapter) "  ✓" else "",
+                            color = Color.White, modifier = Modifier.weight(1f))
                     }
                 }
+                if (chapters.isEmpty() && !searching && language != null) item { EndOfResults(color = Color.White) }
             }
-        } else {
-            if (!searching && language != null) Text(tr("No hay capítulos de esta obra en este idioma."))
-            Spacer(Modifier.weight(1f))
         }
-        TextButton(onClick = onClose) { Text(tr("Salir del lector")) }
+        TextButton(onClick = onClose) { Text(tr("Salir del lector"), color = Color.White) }
+    }
+}
+
+@Composable
+private fun dataForReaderCover(work: Work): Any? {
+    val context = LocalContext.current
+    return remember(work.url, work.cover) {
+        ImageRequest.Builder(context).data(work.cover)
+            .apply { Sources.match(work.url)?.root?.let { setHeader("Referer", it) } }.build()
     }
 }
 
