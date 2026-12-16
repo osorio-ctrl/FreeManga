@@ -1,4 +1,4 @@
-name: Check FreeManga chapters and catalog on Android 17
+name: Check FreeManga discovery and community on Android 17
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -12,59 +12,52 @@ jobs:
       - name: Prepare signed upgrade test
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-153/FreeManga.apk -o /tmp/previous.apk
-          cat >/tmp/freemanga-grand-ui.py <<'PY'
+          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-155/FreeManga.apk -o /tmp/previous.apk
+          cat >/tmp/freemanga-grand-two.py <<'PY'
           import re, subprocess, time, xml.etree.ElementTree as ET
           def adb(*args):
               return subprocess.check_output(["adb", *args], timeout=30)
           def xml():
-              adb("shell","uiautomator","dump","/sdcard/fm.xml")
-              return ET.fromstring(adb("exec-out","cat","/sdcard/fm.xml"))
-          def pick(*labels, desc=False):
-              for _ in range(10):
+              adb("shell", "uiautomator", "dump", "/sdcard/freemanga.xml")
+              return ET.fromstring(adb("exec-out", "cat", "/sdcard/freemanga.xml"))
+          def nodes(*labels):
+              data = xml()
+              return [n for n in data.iter("node") if n.get("content-desc") in labels or n.get("text") in labels]
+          def pick(*labels):
+              for _ in range(7):
                   try:
-                      nodes = xml().iter("node")
-                      hit = next((n for n in nodes if n.get("content-desc") in labels or
-                            (not desc and n.get("text") in labels)), None)
-                      if hit is not None:
-                          return hit
+                      values = nodes(*labels)
+                      if values:
+                          return values[0]
                   except (ET.ParseError, subprocess.SubprocessError):
                       pass
                   time.sleep(1)
-              raise AssertionError("Missing control " + repr(labels))
-          def bounds(n):
-              return list(map(int,re.findall(r"\d+",n.get("bounds"))))
-          def tap(*labels, desc=False):
-              a,b,c,d=bounds(pick(*labels,desc=desc))
+              raise AssertionError("Missing " + repr(labels))
+          def tap(*labels):
+              a,b,c,d=map(int,re.findall(r"\d+",pick(*labels).get("bounds")))
               adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
               time.sleep(1)
-          size=re.findall(r"\d+",adb("shell","wm","size").decode().splitlines()[-1])
-          w,h=map(int,size[-2:])
-          def swipe(x1,y,x2):
-              adb("shell","input","swipe",str(int(w*x1)),str(int(h*y)),
-                  str(int(w*x2)),str(int(h*y)),"360")
-              time.sleep(1)
           pick("Feed")
-          tap("Manga","Mangas","Mangás",desc=True)
-          pick("Series type","Tipo de obra")
-          pick("Genres","Géneros","Gêneros")
-          swipe(.82,.41,.16)
-          pick("Anime")
-          assert not any(n.get("text") in ("Chapters in your library","Capítulos de tu biblioteca") for n in xml().iter("node"))
-          swipe(.16,.41,.82)
-          pick("Series type","Tipo de obra")
-          tap("Search by title","Buscar por título")
-          adb("shell","input","text","Omniscient")
-          time.sleep(3)
-          adb("shell","input","keyevent","4")
-          tap("Omniscient Reader")
-          swipe(.18,.46,.83)
-          pick("Chapters","Capítulos")
-          tap("Comments","Comentarios","Comentários")
-          pick("Comments","Comentarios","Comentários")
-          print("Horizontal tabs, catalog filters, reader gesture and separate discussion tab passed.")
+          try:
+              tap("View all","Ver todas")
+              pick("Series type","Tipo de obra")
+              print("A feed genre shortcut opens the shared manga grid.")
+          except AssertionError:
+              tap("Manga","Mangas","Mangás")
+              pick("Series type","Tipo de obra")
+          tap("Account","Cuenta","Conta")
+          pick("+18")
+          pick("Horror","Terror")
+          pick("Boys' Love")
+          tap("Settings","Ajustes","Configurações")
+          pick("App language","Idioma de la aplicación","Idioma do aplicativo")
+          tap("Groups","Grupos")
+          pick("Following","Seguidos")
+          tap("Forum","Foro","Fórum")
+          pick("Forum","Foro","Fórum")
+          print("Verified profile content controls, Settings tab and the integrated group forum.")
           PY
-      - name: Verify horizontal tabs and the reader menu
+      - name: Verify the profile, Settings tab and Groups forum
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "37.0"
@@ -77,12 +70,12 @@ jobs:
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 440 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-155/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 440 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-156/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=155'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=156'
             adb shell am force-stop com.osorio.freemanga
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            python /tmp/freemanga-grand-ui.py || { adb logcat -d -b crash; exit 1; }
+            python /tmp/freemanga-grand-two.py || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
             adb logcat -d -b crash
