@@ -770,7 +770,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
     private suspend fun page(query: String, offset: Int,order:String="latestUploadedChapter",ids:List<String> = emptyList()): CatalogResult {
         val url = "https://api.mangadex.org/manga".toHttpUrl().newBuilder()
             .addQueryParameter("limit", "100").addQueryParameter("offset", offset.toString()).addQueryParameter("contentRating[]", "safe")
-            .addQueryParameter("contentRating[]", "suggestive").addQueryParameter("includes[]", "cover_art").addQueryParameter("includes[]", "artist").addQueryParameter("includes[]", "author")
+            .apply{if(discoveryLanguage==null)addQueryParameter("contentRating[]", "suggestive")}.addQueryParameter("includes[]", "cover_art").addQueryParameter("includes[]", "artist").addQueryParameter("includes[]", "author")
             .apply {
                 if(ids.isNotEmpty())ids.forEach{addQueryParameter("ids[]",it)}
                 else if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[$order]", "desc")

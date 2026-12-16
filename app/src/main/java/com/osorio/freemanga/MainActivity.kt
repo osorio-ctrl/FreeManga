@@ -244,7 +244,7 @@ class MainActivity : ComponentActivity() {
             val visible=applyCorrections(feedSeed+feedBatch.works).filter{CatalogPolicy.canonical(it.url) !in blockedKeys}
             val matching=visible.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
             val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
-            val extra=if(matching.size<80)DiscoveryRanking.ordered(archive).take(125) else emptyList()
+            val extra=if(matching.size<80)DiscoveryRanking.ordered(archive.filter{CatalogPolicy.canonical(it.url) !in blockedKeys}).take(250) else emptyList()
             CatalogLocalIndex(visible+extra,language,true,enabledContent)
         }
     }
@@ -326,8 +326,11 @@ class MainActivity : ComponentActivity() {
     }
     // Requests are tied to the query/session. Changing the text cancels the old effect.
     var searchRequest by remember(searchSession){mutableIntStateOf(0)}
-    LaunchedEffect(feedSession){
-        if(homeIndex.works.size<80)moreFeed()
+    LaunchedEffect(feedSession,feedLoading,feedBatch.works.size,feedBatch.hasMore,homeIndex.works.size){
+        if(!feedLoading&&feedBatch.hasMore&&homeIndex.works.size<80){
+            delay(900)
+            moreFeed()
+        }
     }
     fun moreSearch(){if(!searchingSources&&searchBatch.hasMore)searchRequest++}
     LaunchedEffect(searchSession,searchRequest){
