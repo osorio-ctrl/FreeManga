@@ -12,6 +12,14 @@ import java.util.concurrent.TimeUnit
 data class ReadableChapter(val pages:List<String>,val credit:String,val referer:String?=null)
 data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR)
 
+/** Native extraction wins whenever usable data exists, even for a partial index. */
+internal object ReaderFallbackPolicy{
+    fun needsIndex(index:ChapterResult?)=index!=null&&index.status!=Status.BLOCKED&&
+        index.chapters.isEmpty()&&index.externalChapters.isEmpty()
+    fun needsPages(result:ReaderResult?)=result!=null&&result.status!=Status.BLOCKED&&
+        result.chapter?.pages.isNullOrEmpty()
+}
+
 /** Use the provider's documented public reading API only. Never infer page URLs or access paid chapters. */
 class ChapterReader internal constructor(private val client:OkHttpClient) {
     constructor():this(OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build())

@@ -93,6 +93,7 @@ internal fun LocalComicReader(
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
     var menuOpen by remember { mutableStateOf(false) }
+    var commentsTarget by remember(work?.url){mutableStateOf<Work?>(null)}
     val progress by animateFloatAsState(if(menuOpen)1f else 0f,
         animationSpec=tween(280,easing=FastOutSlowInEasing),label="reader-menu")
     val menuActionLabel=tr("Abrir menú de lectura")
@@ -166,7 +167,7 @@ internal fun LocalComicReader(
                     }
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"),color=Color.White)
                     pages.isNotEmpty() -> key(progressKey, pages) {
-                        ReaderPages(pages, referer, progressKey, mode, !menuVisible, onReadStarted, onPageRead, nextChapter, onChapter)
+                        ReaderPages(pages, referer, progressKey, mode, !menuVisible&&commentsTarget==null, onReadStarted, onPageRead, nextChapter, onChapter)
                     }
                 }
             }
@@ -190,12 +191,18 @@ internal fun LocalComicReader(
                                 mode=it
                                 prefs.edit().putString("view-mode",it).apply()
                                 closeMenu()
-                            },{onChapter(it);closeMenu()},{onEdition(it);closeMenu()},closeMenu,onClose)
+                            },{onChapter(it);closeMenu()},{onEdition(it);closeMenu()},closeMenu,onClose,
+                                onComments={target->commentsTarget=target})
                         }
                     }
                 }
             }
         }
+    }
+    // Separate window and composition: comments only start after explicit selection.
+    // The reader remains mounted at its exact position without comment list/translation state.
+    commentsTarget?.let{target->
+        WorkCommentsDialog(target,editions.map{it.work},onClose={commentsTarget=null})
     }
 }
 
@@ -427,7 +434,8 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
     externalChapters:List<PublishedExternalChapter>,onExternalChapter:(PublishedExternalChapter)->Unit,
     selectedReaderLanguage:String?,languageSearching:Boolean,languageSearchIncomplete:Boolean,onReaderLanguage:(String)->Unit,
     onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
-    onEdition: (Work) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit
+    onEdition: (Work) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit,
+    onComments:(Work)->Unit
 ) {
     val language=selectedReaderLanguage?:DiscoveryLanguage.base(chapter?.language)
     val choices=chapters.filter{language.isBlank()||DiscoveryLanguage.base(it.language)==language}
@@ -464,6 +472,9 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
         if(work!=null)Row(horizontalArrangement=Arrangement.spacedBy(18.dp)){
             TextButton(onClick={details=false}){Text(tr("Capítulos"),color=if(!details)MaterialTheme.colorScheme.primary else ink)}
             TextButton(onClick={details=true}){Text(tr("Detalles"),color=if(details)MaterialTheme.colorScheme.primary else ink)}
+            sourceWork?.let{target->
+                TextButton(onClick={onComments(target)}){Text(tr("Comentarios"),color=ink)}
+            }
         }
         if (editions.size > 1) {
             var expanded by remember { mutableStateOf(false) }
@@ -495,9 +506,6 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
             }
         }
         if(details&&sourceWork!=null){
-            val comments=rememberWorkComments(sourceWork,editions.map{it.work})
-            val commentScope=rememberCoroutineScope()
-            val commentLanguage=LocalAppLanguage.current
             LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 item{
                     Row(horizontalArrangement=Arrangement.spacedBy(14.dp)){
@@ -518,7 +526,6 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                     Text(sourceWork.synopsis?.takeIf{it.isNotBlank()}?:tr("Sin información publicada"),color=ink)}
                 item{Text(tr("Géneros y etiquetas"),color=ink,style=MaterialTheme.typography.titleMedium)
                     Text(sourceWork.genres.joinToString(" · ").ifBlank{tr("Sin información publicada")},color=ink)}
-                workComments(comments,commentScope,commentLanguage,sourceWork)
             }
         }else if (choices.isNotEmpty()||externalChoices.isNotEmpty()) {
             Text(tr("Capítulos"),color=ink,style=MaterialTheme.typography.titleMedium)

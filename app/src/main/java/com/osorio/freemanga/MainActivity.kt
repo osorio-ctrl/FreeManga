@@ -470,10 +470,7 @@ class MainActivity : ComponentActivity() {
             else->fresh
         }
         start(chapterResult?.chapters.orEmpty())
-        if(work.source=="MangaVault" && fresh.reason.orEmpty().startsWith("Incomplete published index:") && !fresh.complete){
-            vaultIndexDialog=inspection.work
-        }
-        // An empty index can offer known matching editions without guessing chapter URLs.
+         // An empty index can offer known matching editions without guessing chapter URLs.
         if(readingChapter==null&&fresh.status!=Status.BLOCKED&&chapterResult?.chapters.isNullOrEmpty()){
             val discovered=withTimeoutOrNull(35_000){wrapper.matchingEditions(inspection.work,selectedEditions)}.orEmpty()
             val candidates=(selectedEditions+discovered.flatMap{edition->
@@ -499,6 +496,10 @@ class MainActivity : ComponentActivity() {
                     break
                 }
             }
+        }
+        // Offer the web index only after native/cached and alternate edition checks fail.
+        if(work.source=="MangaVault"&&readingChapter==null&&ReaderFallbackPolicy.needsIndex(chapterResult)){
+            vaultIndexDialog=inspection.work
         }
     }
     // Language is local to this reader, independent of the application's catalog language.
@@ -763,6 +764,8 @@ class MainActivity : ComponentActivity() {
         val book = readerResult?.chapter
         val candidates = selectedEditions.map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
+        val visibleIndex=if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult
+        val indexFallback=work.source=="MangaVault"&&chapter==null&&ReaderFallbackPolicy.needsIndex(visibleIndex)
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             selectedReaderLanguage=readerLanguage?:DiscoveryLanguage.base((actualChapter?:chapter)?.language?:work.language).ifBlank{language},
@@ -770,17 +773,24 @@ class MainActivity : ComponentActivity() {
             work=inspectedWork?:work,onSource=::open,
             externalChapters=(if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.externalChapters.orEmpty(),onExternalChapter=::openExternal,
             indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},
-            onRefreshIndex=if(work.source=="MangaVault"){{vaultIndexDialog=inspectedWork?:work}}else null,
+            onRefreshIndex=if(indexFallback){{vaultIndexDialog=inspectedWork?:work}}else null,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
-                readerResult?.reason != null -> readerResult?.reason
+                imageUris.isNotEmpty() -> null
+                readerResult!=null -> readerResult?.reason?:tr("No hay páginas disponibles")
                 chapter == null && chapterResult != null -> if(chapterResult?.externalChapters?.isNotEmpty()==true)tr("Capítulos disponibles en un lector oficial") else work.source+" · "+tr("No se encontraron capítulos accesibles.")+
                     (chapterResult?.reason?.let{"\n"+it}?:"")
                 else -> null
             },
-            onOpenPublishedReader = chapter?.takeIf {
-                it.source in setOf("MangaVault","Manga Oni","KuManga") && Sources.match(it.url)?.name == it.source
-            }?.let { published -> { publisherReader=PublishedExternalChapter(published.title,published.number,published.language,published.url,published.id,published.volume) } } ?: chapterResult?.externalChapters?.firstOrNull{it.url==chapter?.url}?.let{published->{publisherReader=published}} ?: chapterResult?.externalChapters?.firstOrNull()?.let{published->{openExternal(published)}},
+            onOpenPublishedReader = when{
+                indexFallback -> { { vaultIndexDialog=inspectedWork?:work } }
+                chapter!=null&&ReaderFallbackPolicy.needsPages(readerResult)&&
+                    chapter.source in setOf("MangaVault","Manga Oni","KuManga")&&Sources.match(chapter.url)?.name==chapter.source ->
+                    { { publisherReader=PublishedExternalChapter(chapter.title,chapter.number,chapter.language,chapter.url,chapter.id,chapter.volume) } }
+                chapter==null&&visibleIndex?.chapters.isNullOrEmpty() ->
+                    visibleIndex?.externalChapters?.firstOrNull()?.let{published->{openExternal(published)}}
+                else -> null
+            },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
             loadingContent = if (chapter != null && isMangaVaultChapter(chapter)) {
@@ -813,7 +823,10 @@ class MainActivity : ComponentActivity() {
             }, onClose = { selectedWork = null; readingChapter = null; readerResult = null;readerLanguage=null;multilingualIndex=null })
     }
     publisherReader?.let{published->OfficialCommunityDialog(published.url,publishedReader=true){publisherReader=null}}
-    vaultIndexDialog?.let{series->
+    vaultIndexDialog?.takeIf{series->
+        selectedWork?.url==series.url&&readingChapter==null&&ReaderFallbackPolicy.needsIndex(
+            if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)
+    }?.let{series->
         MangaVaultIndexDialog(series,onClose={vaultIndexDialog=null},onImport={visible->
             val current=chapterResult
             val merged=ChapterOrder.sorted(current?.chapters.orEmpty()+visible)
@@ -1151,13 +1164,6 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                             PopularCoverFlow(ranked,popularPager,isSaved,onOpen,onSave)
                         }
                     }
-                    val title=when{
-                        ranked.isEmpty()||ranked.all{DiscoveryRanking.popularity(it)!=null}->"Populares por fuente"
-                        ranked.all{DiscoveryRanking.score(it)==0.0}->if(ranked.any{DiscoveryRanking.historicalPopularity(it)!=null})"Populares anteriores" else "Obras destacadas"
-                        ranked.none{DiscoveryRanking.popularity(it)!=null}->"Publicaciones recientes"
-                        else->"Populares y recientes"
-                    }
-                    Text(tr(title),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium,color=Green)
                     if(ranked.isEmpty()){
                         if(rankingLoading)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=16.dp))
                         else Text(tr("No hay rankings disponibles todavía."),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)

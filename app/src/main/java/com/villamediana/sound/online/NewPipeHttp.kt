@@ -26,7 +26,7 @@ class NewPipeHttp(private val client: OkHttpClient) : Downloader() {
         }
         client.newCall(builder.build()).execute().use { response ->
             if (response.code == 429) throw ReCaptchaException("reCaptcha Challenge requested", request.url())
-            val raw = response.body.string()
+            val raw = response.body?.string().orEmpty()
             // Asked in Portuguese / Spanish: "132 mi" counts in letters NewPipe reads (see LocalCounts).
             val responseBody = if (request.url().contains("/youtubei/")) LocalCounts.fix(raw) else raw
             return Response(response.code, response.message, response.headers.toMultimap(), responseBody, response.request.url.toString())

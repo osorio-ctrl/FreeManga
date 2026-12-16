@@ -4,6 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -171,6 +174,24 @@ internal class WorkCommentState{
     }
     state.official?.let{url->OfficialCommunityDialog(url,extraHost=Sources.host(url)){state.official=null}}
     return state
+}
+@Composable internal fun WorkCommentsDialog(work:Work,known:List<Work>,onClose:()->Unit){
+    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
+        Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surface){
+            val state=rememberWorkComments(work,known)
+            val scope=rememberCoroutineScope()
+            val language=LocalAppLanguage.current
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp,vertical=8.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(tr("Comentarios"),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                    IconButton(onClick=onClose){Icon(Icons.Outlined.Close,tr("Cerrar"))}
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    workComments(state,scope,language,work)
+                }
+            }
+        }
+    }
 }
 internal fun LazyListScope.workComments(state:WorkCommentState,scope:CoroutineScope,language:String,work:Work){
     // Individual lazy items: only visible comments and their media are measured.
