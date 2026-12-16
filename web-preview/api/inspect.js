@@ -142,7 +142,6 @@ module.exports=async(req,res)=>{
       controls:n.find("button").map((j,a)=>({attributeNames:Object.keys(a.attribs||{})})).get()};
    }).get();
    report.scriptSignals={publicJsonScripts:$("script[type='application/json'],script[type='application/ld+json']").length,tsReader:$("script:not([src])").toArray().some(e=>/\bts_reader\.run\s*\(/.test($(e).text()))};
-   return res.json(report);
   }
   if(!idx.chapters.length){
    const $=load(series.body);const all=$("a[href]").toArray();
@@ -152,11 +151,11 @@ module.exports=async(req,res)=>{
   }
   const chapter=idx.chapters[0];report.sample={number:chapter.number};report.stage="chapter manifest";
   const page=await publicGet(parsed(chapter.url),domain,"text/html");report.readerTransport={http:page.http,redirects:page.redirects};report.manifest=manifest(page.body,page.finalUrl||chapter.url,name);
-  if(name==="KuManga"){
+  if(name==="KuManga"||name==="Manga Oni"){
    const $=load(page.body);
    const imgs=$("img").toArray();
    const counts={};for(const e of imgs){const a=$(e);const key=(a.attr("class")||"(none)").slice(0,100);counts[key]=(counts[key]||0)+1}
-   report.readerLayout={title:$("title").first().text().trim().slice(0,120),finalPath:parsed(page.finalUrl)?.pathname.replace(/\d+/g,":id"),images:imgs.length,classes:counts,iframes:$("iframe[src]").length,noscript:$("noscript").length,canvas:$("canvas").length,loginForms:$("input[type=password]").length,readerContainers:$("[id*=reader], [class*=reader], [id*=lector], [class*=lector]").length};
+   report.readerLayout={title:$("title").first().text().trim().slice(0,120),finalPath:parsed(page.finalUrl)?.pathname.replace(/\d+/g,":id"),images:imgs.length,classes:counts,iframes:$("iframe[src]").length,noscript:$("noscript").length,canvas:$("canvas").length,loginForms:$("input[type=password]").length,readerContainers:$("[id*=reader], [class*=reader], [id*=lector], [class*=lector]").length, imageParents:imgs.slice(0,12).map(e=>({attributes:Object.keys(e.attribs||{}),parents:$(e).parents().slice(0,3).map((i,p)=>({tag:p.tagName,id:$(p).attr("id")||"",classes:($(p).attr("class")||"").slice(0,100)})).get()})),tsReader:$("script:not([src])").toArray().some(e=>/\bts_reader\.run\s*\(/.test($(e).text()))};
   }
   report.stage="complete";return res.json(report);
  }catch(e){report.failure={status:e.status||"ERROR",reason:String(e.message||"Unexpected response").slice(0,180),http:e.http??null};return res.json(report)}
