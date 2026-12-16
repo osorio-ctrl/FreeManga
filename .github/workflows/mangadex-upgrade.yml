@@ -1,4 +1,4 @@
-name: Check Android startup after the MangaDex update
+name: Check Android startup after the multi-source reader update
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
@@ -12,7 +12,7 @@ jobs:
       - name: Download the previous APK and enable KVM
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 100 https://github.com/osorio-ctrl/FreeManga/releases/download/android-147/FreeManga.apk -o /tmp/previous.apk
+          curl -fsSL --max-time 100 https://github.com/osorio-ctrl/FreeManga/releases/download/android-148/FreeManga.apk -o /tmp/previous.apk
       - name: Check that an in-place update opens on Android 17
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -27,10 +27,10 @@ jobs:
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
             sleep 8
-            timeout 380 bash -c 'until curl -fsSL --max-time 100 https://github.com/osorio-ctrl/FreeManga/releases/download/android-148/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 380 bash -c 'until curl -fsSL --max-time 100 https://github.com/osorio-ctrl/FreeManga/releases/download/android-150/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             python -c 'from zipfile import ZipFile; a=ZipFile("/tmp/updated.apk"); names={n.split("/")[-1] for n in a.namelist() if n.startswith("assets/catalog-seed/")}; print("Packaged catalog snapshots:", sorted(names)); assert names <= {"4.json","5.json","11.json","12.json","13.json"}'
             adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=148'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=150'
             adb shell am force-stop com.osorio.freemanga
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
