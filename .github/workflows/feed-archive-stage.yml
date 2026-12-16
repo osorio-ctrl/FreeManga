@@ -1,7 +1,7 @@
-name: Verify offline catalog startup and pagination
+name: Verify the signed FreeManga update
 on:
   push:
-    branches: [rebuild/feed-cold-start]
+    branches: [diagnostics/signed-catalog]
 permissions:
   contents: read
 jobs:
@@ -9,25 +9,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 17
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-      - name: Build and test using packaged catalog
-        shell: bash
+      - name: Download the previous signed build and enable KVM
         run: |
-          set -euo pipefail
-          sdkmanager_path=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
-          "$sdkmanager_path" "platforms;android-35" "build-tools;35.0.0"
-          python scripts/bundle-catalog-seed.py
-          gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
           sudo chmod a+rw /dev/kvm
+          curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-142/FreeManga.apk -o /tmp/previous.apk
       - name: Prepare the offline pagination check
         shell: bash
         run: |
@@ -76,7 +61,11 @@ jobs:
           emulator-boot-timeout: 210
           script: |
             adb shell wm size 420x900
-            adb install app/build/outputs/apk/debug/app-debug.apk
+            adb install /tmp/previous.apk
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            sleep 10
+            timeout 320 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-143/FreeManga.apk -o /tmp/signed.apk; do sleep 12; done'
+            adb install -r /tmp/signed.apk
             adb shell cmd connectivity airplane-mode enable
             adb shell svc wifi disable
             adb shell svc data disable
