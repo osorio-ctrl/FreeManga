@@ -117,7 +117,7 @@ internal object GroupsRepository {
         }
         val offset=cursor?.toIntOrNull()?.coerceAtLeast(0)?:0
         val url="https://api.mangadex.org/group".toHttpUrl().newBuilder().addQueryParameter("limit","30")
-            .addQueryParameter("offset",offset.toString()).addQueryParameter("order[latestUploadedChapter]","desc").build().toString()
+            .addQueryParameter("offset",offset.toString()).addQueryParameter("order[createdAt]","desc").build().toString()
         val r=get(url,"application/json")
         if(r.status!=Status.OK)return CommunityPage(emptyList(),null,r.status)
         return runCatching{
@@ -241,7 +241,16 @@ internal object GroupsRepository {
         val json=JSONArray();followed.forEach{json.put(JSONObject().put("title",it.name).put("url",it.url).put("source",it.source))}
         prefs.edit().putString("groups",json.toString()).apply()
     }
-    val groups=remember(language){mutableStateListOf<CommunityGroup>()}
+    val groups=remember(language){mutableStateListOf<CommunityGroup>().apply{
+        runCatching{JSONArray(context.getSharedPreferences("groups-cache-v2",0).getString(language,"[]")).objects().forEach{
+            val url=it.getString("url");val source=it.getString("source")
+            if(GroupsRepository.official(url)&&source in setOf("ZonaTMO","MangaDex")){
+                val works=it.optJSONArray("works")?.objects().orEmpty().mapNotNull{w->runCatching{CatalogStore.decodeWork(w)}.getOrNull()}
+                add(CommunityGroup(it.getString("name"),url,source,it.optString("banner").ifBlank{null},
+                    it.optString("avatar").ifBlank{null},it.optString("description"),it.optString("followers").ifBlank{null},works,false))
+            }
+        }}
+    }}
     val posts=remember(language){mutableStateListOf<CommunityPost>()}
     var groupCursor by remember(language){mutableStateOf<String?>(null)}
     var postCursor by remember(language){mutableStateOf<String?>(null)}
@@ -260,9 +269,20 @@ internal object GroupsRepository {
     val pending=remember(language){mutableSetOf<String>()}
     val visitedGroups=remember(language){mutableSetOf<String>()}
     val visitedPosts=remember(language){mutableSetOf<String>()}
+    fun persistGroups(){
+        val json=JSONArray()
+        groups.take(100).forEach{raw->
+            val g=hydrated[raw.url]?:raw
+            val works=JSONArray();g.works.take(20).forEach{works.put(CatalogStore.encodeWork(it))}
+            json.put(JSONObject().put("name",g.name).put("url",g.url).put("source",g.source)
+                .put("banner",g.banner.orEmpty()).put("avatar",g.avatar.orEmpty()).put("description",g.description)
+                .put("followers",g.followers.orEmpty()).put("works",works))
+        }
+        context.getSharedPreferences("groups-cache-v2",0).edit().putString(language,json.toString()).apply()
+    }
     fun hydrate(rows:List<CommunityGroup>){
         rows.filter{it.url !in hydrated&&pending.add(it.url)}.forEach{g->scope.launch{
-            try{val result=GroupsRepository.details(g,language);hydrated[g.url]=result}
+            try{val result=GroupsRepository.details(g,language);hydrated[g.url]=result;if(result.detailLoaded)persistGroups()}
             finally{pending.remove(g.url)}
         }}
     }
@@ -280,7 +300,7 @@ internal object GroupsRepository {
                         else{
                             groups.addAll(result.items.filter{g->groups.none{it.url==g.url}})
                             groupCursor=result.next;moreGroups=result.next!=null
-                            hydrate(groups.take(10))
+                            hydrate(groups.take(10));persistGroups()
                         }
                     }
                     if(morePosts)launch{
@@ -301,7 +321,7 @@ internal object GroupsRepository {
             }finally{loading=false}
         }
     }
-    LaunchedEffect(active,language){if(active&&groups.isEmpty()&&posts.isEmpty())load()}
+    LaunchedEffect(active,language){if(active&&visitedGroups.isEmpty())load()}
     val visibleGroups=if(filter=="Seguidos")followed.filter{it.name.contains(query,true)} else groups.filter{it.name.contains(query,true)}
     val visiblePosts=if(filter=="Seguidos")emptyList() else posts.filter{query.isBlank()||(it.title+" "+it.body+" "+it.author).contains(query,true)}
     val entries=buildList<Any>{
@@ -324,7 +344,7 @@ internal object GroupsRepository {
                     listOf("Todos","Seguidos").forEach{name->FilterChip(filter==name,{filter=name},label={Text(tr(name))});Spacer(Modifier.width(6.dp))}
                     Spacer(Modifier.weight(1f));IconButton(onClick=onSettings){Icon(Icons.Outlined.Settings,tr("Ajustes"))}
                 }
-                OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(tr("Buscar grupo"))})
+                OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(tr("Buscar grupos y publicaciones"))})
             }
         }
         items(entries,key={if(it is CommunityGroup)"group:"+it.url else "post:"+(it as CommunityPost).url}){item->

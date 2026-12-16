@@ -11,6 +11,12 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Abrir comunidad en la app" to ("Abrir comunidade no aplicativo" to "Open community in the app"),
+    "Ver publicaciones" to ("Ver publicações" to "View posts"),
+    "Comentar o reaccionar" to ("Comentar ou reagir" to "Comment or react"),
+    "Reaccionar" to ("Reagir" to "React"),
+    "Comentarios" to ("Comentários" to "Comments"),
+    "Buscar grupos y publicaciones" to ("Buscar grupos e publicações" to "Search groups and posts"),
     "Tu manga, tus colores." to ("Seu mangá, suas cores." to "Your manga, your colors."),
     "Dale a cada lectura su propia atmósfera." to ("Dê a cada leitura sua própria atmosfera." to "Give every read its own atmosphere."),
     "TEMA DE LECTURA" to ("TEMA DE LEITURA" to "READING THEME"),

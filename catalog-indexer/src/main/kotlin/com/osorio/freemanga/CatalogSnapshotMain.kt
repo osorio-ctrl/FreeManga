@@ -98,13 +98,13 @@ fun main()=runBlocking{
                             if(oldWork.source==source.name&&Sources.isCatalogWork(oldWork)&&CatalogPolicy.titleKey(oldWork.title).length>=9)known+=oldWork
                         }
                     }
-                    val pool=known.distinctBy{CatalogPolicy.titleKey(it.title)}.sortedBy{it.url}
+                    val crossSourcePool=known.distinctBy{CatalogPolicy.titleKey(it.title)}.sortedBy{it.url}
                     val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
                     var checked=0;var matched=0;var both=0
-                    if(pool.isNotEmpty()){
-                        val start=Math.floorMod(rotation*12,pool.size.toLong()).toInt()
-                        scan@for(i in 0 until minOf(12,pool.size)){
-                            val oldWork=pool[(start+i)%pool.size];checked++
+                    if(crossSourcePool.isNotEmpty()){
+                        val start=Math.floorMod(rotation*12,crossSourcePool.size.toLong()).toInt()
+                        scan@for(i in 0 until minOf(12,crossSourcePool.size)){
+                            val oldWork=crossSourcePool[(start+i)%crossSourcePool.size];checked++
                             val queries=(oldWork.aliases+oldWork.title).filter{CatalogPolicy.titleKey(it).length>=9}.distinct().take(2)
                             for(query in queries){
                                 val result=adapter.search(query)
