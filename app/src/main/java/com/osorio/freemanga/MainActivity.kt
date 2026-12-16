@@ -209,7 +209,7 @@ class MainActivity : ComponentActivity() {
     var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
     var popularWorks by remember{mutableStateOf<List<Work>>(emptyList())}
     var correctedMetadata by remember{mutableStateOf<Map<String,Work>>(emptyMap())}
-    fun applyCorrections(works:List<Work>)=works.map{w->correctedMetadata[CatalogPolicy.canonical(w.url)]?:w}
+    fun applyCorrections(works:List<Work>)=works.map{w->correctedMetadata[CatalogPolicy.canonical(w.url)]?.let{CatalogPolicy.mergeMetadata(w,it)}?:w}
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
     val liveScope=rememberCoroutineScope()
@@ -239,9 +239,13 @@ class MainActivity : ComponentActivity() {
     val searchIndex by produceState(archiveIndex,archiveIndex,allLanguageIndex,searchBatch.works,language,requested){
         value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
             val local=archiveIndex.findDiscovery(requested).flatMap{archiveIndex.identity.editions(it)}
-            val equivalents=allLanguageIndex.findTitles(requested).take(24)
-                .flatMap{allLanguageIndex.identity.editions(it)}
-                .mapNotNull{DiscoveryLanguage.project(it,language)}
+            val equivalents=allLanguageIndex.findTitles(requested).take(24).flatMap{known->
+                allLanguageIndex.identity.editions(known).mapNotNull{edition->
+                    DiscoveryLanguage.project(edition,language)?.let{localized->
+                        localized.copy(aliases=(localized.aliases+known.title+known.aliases).filter{it!=localized.title}.distinct())
+                    }
+                }
+            }
             CatalogLocalIndex(local+equivalents+searchBatch.works,language,true)
         }
     }

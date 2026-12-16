@@ -16,6 +16,12 @@ class DiscoveryLanguageTest {
         assertEquals("MangaDex",english.findDiscovery("English title").single().source)
         assertEquals(2,CatalogLocalIndex(listOf(spanish,dex),"en").identity.editions(dex).size)
     }
+    @Test fun matchesExistingAliasesWithoutInventingTitles(){
+        val old=Work("Título español","https://zonatmo.org/library/manga/12/title","ZonaTMO",aliases=listOf("English title"))
+        assertTrue(DiscoveryLanguage.samePublishedTitle(old,dex))
+        assertFalse(DiscoveryLanguage.samePublishedTitle(old.copy(artists=listOf("Author A")),dex.copy(artists=listOf("Author B"))))
+        assertNotNull(DiscoveryLanguage.project(dex,"pt"))
+    }
     @Test fun webtoonLanguageComesFromActualEdition(){
         val en=Work("Example","https://www.webtoons.com/en/fantasy/example/list?title_no=1","WEBTOON",language="es")
         assertNotNull(DiscoveryLanguage.project(en,"en"))

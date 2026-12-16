@@ -51,6 +51,47 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                     delay(1500)
                 }
             }
+            // Revisit the installed archive, not just newly discovered titles.
+            val dex=wrapper.adapters.filterIsInstance<MangaDexExtractor>().firstOrNull()
+            if(dex!=null){
+                val migrationPrefs=applicationContext.getSharedPreferences("catalog-language-backfill-v1",0)
+                val local=store.searchWorks()
+                val missingLanguages=local.filter{it.source=="MangaDex"&&it.availableLanguages.isEmpty()}.sortedBy{it.url}
+                val offset=migrationPrefs.getInt("id-offset",0)
+                if(missingLanguages.isNotEmpty()){
+                    val start=Math.floorMod(offset,missingLanguages.size)
+                    val batch=List(minOf(100,missingLanguages.size)){missingLanguages[(start+it)%missingLanguages.size]}
+                    val refreshed=dex.refreshKnown(batch)
+                    if(refreshed.status==Status.OK)store.save(refreshed)
+                    migrationPrefs.edit().putInt("id-offset",offset+batch.size).apply()
+                    delay(650)
+                }
+                // Search known titles/aliases from the other sources for real multilingual
+                // MangaDex matches. Bounded rotation avoids hammering public endpoints.
+                val known=local.filter{it.source!="MangaDex"&&CatalogPolicy.titleKey(it.title).length>=9}
+                    .distinctBy{CatalogPolicy.titleKey(it.title)}.sortedBy{it.url}
+                val titleOffset=migrationPrefs.getInt("title-offset",0)
+                if(known.isNotEmpty()){
+                    val start=Math.floorMod(titleOffset,known.size)
+                    for(i in 0 until minOf(3,known.size)){
+                        val old=known[(start+i)%known.size]
+                        val queries=(old.aliases+old.title).filter{CatalogPolicy.titleKey(it).length>=9}.distinct().take(2)
+                        for(query in queries){
+                            val result=dex.search(query)
+                            if(result.status==Status.BLOCKED)break
+                            val match=result.works.filter{DiscoveryLanguage.samePublishedTitle(old,it)&&
+                                it.availableLanguages.any{lang->DiscoveryLanguage.base(lang) in setOf("en","pt")}}
+                            if(match.isNotEmpty()){
+                                store.save(result.copy(works=match.map{it.copy(aliases=(it.aliases+old.title+old.aliases).distinct())}))
+                                break
+                            }
+                            delay(650)
+                        }
+                        delay(650)
+                    }
+                    migrationPrefs.edit().putInt("title-offset",titleOffset+minOf(3,known.size)).apply()
+                }
+            }
             if(inputData.getBoolean("force",false)){
                 // A manual refresh may return HTTP 304. Rotate from genuine recent/popular
                 // listings already indexed instead of pretending they are new publications.

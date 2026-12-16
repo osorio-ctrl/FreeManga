@@ -72,10 +72,21 @@ internal object DiscoveryLanguage {
             ?.takeIf{base(it) in setOf("en","es","pt","fr","de","id","th","zh")}
         return fixed[source]?:declared?.takeIf{it.isNotBlank()}
     }
+    /** Only link an old title to a different source using a distinctive exact title/alias
+     * and no conflicting published creators. Do not invent translated titles. */
+    fun samePublishedTitle(a:Work,b:Work):Boolean{
+        val names=(listOf(a.title)+a.aliases).map(CatalogPolicy::titleKey).filter{it.length>=9}.toSet()
+        val shared=names.intersect((listOf(b.title)+b.aliases).map(CatalogPolicy::titleKey).toSet())
+        if(shared.none{it.length>=12||' ' in it})return false
+        val authors=a.artists.map(CatalogPolicy::titleKey).filter{it.isNotBlank()}.toSet()
+        val other=b.artists.map(CatalogPolicy::titleKey).filter{it.isNotBlank()}.toSet()
+        return authors.isEmpty()||other.isEmpty()||authors.intersect(other).isNotEmpty()
+    }
     fun project(w:Work,language:String):Work?{
         val target=base(language)
         if(w.source=="MangaDex"){
-            val edition=w.availableLanguages.firstOrNull{base(it)==target}?:return null
+            val edition=(if(target=="pt")w.availableLanguages.firstOrNull{it=="pt-br"} else null)
+                ?:w.availableLanguages.firstOrNull{base(it)==target}?:return null
             val title=w.localizedTitles[edition]?:w.localizedTitles[target]
                 ?:w.localizedTitles.entries.firstOrNull{base(it.key)==target}?.value?:w.title
             return w.copy(title=title,language=edition,aliases=(w.aliases+w.title).filter{it!=title}.distinct())
@@ -407,7 +418,7 @@ internal object CatalogProfiles{
         "MGeko" to p(".novel-title, .manga-title, h3, h4",".genres a, .genre","manga list","novels","manga","browse"),
         "NovelCool" to p(".novel-title, .novel-item-title, h3, h4",".genres a, .genre","novels","novel list","browse"),
         "WEBTOON" to CatalogProfile(".subj, .title_name, .title, h3, h4",".genre, .genre_name, [itemprop=genre]",emptySet(),
-            listOf("en","es","pt","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
+            listOf("en","es","pt","pt-br","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
     )
     fun get(source:Source)=profiles[source.name]?:p("h2, h3, h4, .title, .manga-title, .subj","[rel=tag], .genres a, .genre","biblioteca","catalogo")
 }
@@ -459,7 +470,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         // Search official published directories independently of the rotating feed.
         // Genres are only discovery partitions; final scoring uses title/aliases only.
         val genres=listOf("fantasy","romance","action","drama","comedy","slice-of-life","superhero","sci-fi","thriller","supernatural","mystery","sports","historical","heartwarming","horror","graphic-novel")
-        val languages=discoveryLanguage?.let{listOf(it)}?:listOf("en","es","pt","fr","de","id","th","zh-hant")
+        val languages=discoveryLanguage?.let{if(it=="pt")listOf("pt","pt-br")else listOf(it)}?:listOf("en","es","pt","pt-br","fr","de","id","th","zh-hant")
         val paths=languages.map{"${source.root}$it/originals"}+languages.flatMap{lang->genres.map{"${source.root}$lang/genres/$it"}}
         val start=cursor?.toIntOrNull()?.coerceAtLeast(0)?:0
         if(start>=paths.size)return CatalogResult(source,emptyList(),Status.EMPTY)
@@ -497,7 +508,9 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
     }
     override suspend fun catalog(cursor:String?):CatalogResult{
         val profile=CatalogProfiles.get(source)
-        val entries=if(source.name=="WEBTOON"&&discoveryLanguage!=null)listOf("${source.root}$discoveryLanguage/originals") else profile.entries.ifEmpty{listOf(source.root)}
+        val entries=if(source.name=="WEBTOON"&&discoveryLanguage!=null){
+            (if(discoveryLanguage=="pt")listOf("pt","pt-br")else listOf(discoveryLanguage)).map{"${source.root}$it/originals"}
+        }else profile.entries.ifEmpty{listOf(source.root)}
         val pending=if(cursor==null)entries else cursor.split("|").filter{Sources.match(it)==source}.distinct()
         val url=pending.firstOrNull()?:return CatalogResult(source,emptyList(),Status.EMPTY,"Invalid cursor")
         val fetched=fetchPublic(client,url,"text/html",12_000_000L,sameHostRedirects=true)

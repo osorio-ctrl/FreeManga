@@ -77,7 +77,7 @@ fun main()=runBlocking{
                     val pool=lacking.ifEmpty{missing}
                     if(pool.isNotEmpty()){
                         val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
-                        val start=if(lacking.isNotEmpty())0 else Math.floorMod(rotation*100,pool.size.toLong()).toInt()
+                        val start=Math.floorMod(rotation*100,pool.size.toLong()).toInt()
                         val batch=List(minOf(100,pool.size)){pool[(start+it)%pool.size]}
                         val refreshed=adapter.refreshKnown(batch)
                         refreshed.works.forEach{w->all[CatalogPolicy.canonical(w.url)]=w}
@@ -170,6 +170,11 @@ fun main()=runBlocking{
                         archive[key]?.let{archive[key]=CatalogPolicy.mergeMetadata(w,it)}?:run{if(archive.size<6000)archive[key]=w}
                     }
                     val rows=archive.values.toMutableList()
+                    val counts=listOf("es","en","pt").joinToString(" "){lang->
+                        "$lang="+rows.count{DiscoveryLanguage.project(it,lang)!=null}
+                    }
+                    val bilingual=rows.count{DiscoveryLanguage.project(it,"en")!=null&&DiscoveryLanguage.project(it,"pt")!=null}
+                    println("${adapter.source.name}: edition language metadata $counts; same-ID EN/PT=$bilingual")
                     var bytes=snapshot(adapter.source,cursor,rows)
                     while(bytes.size>LIMIT&&rows.size>125){
                         repeat(minOf(250,rows.size-125)){rows.removeAt(rows.lastIndex)}
