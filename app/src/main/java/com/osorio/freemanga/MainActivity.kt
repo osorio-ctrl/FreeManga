@@ -909,9 +909,10 @@ class MainActivity : ComponentActivity() {
     var failed by remember(cover){mutableStateOf(false)}
     val gesture = if (onLongPress == null) Modifier.clickable(onClick = onOpen)
         else Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+    val description = if (deleting) tr("Borrar del historial") + ": " + w.title else w.title
     Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp))
         .clip(RoundedCornerShape(13.dp)).background(Sage).then(gesture)
-        .semantics { contentDescription = if (deleting) tr("Borrar del historial") + ": " + w.title else w.title }){
+        .semantics { contentDescription = description }){
         if(cover!=null&&!failed){
             AsyncImage(cover,w.title,loader,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
         }else{
