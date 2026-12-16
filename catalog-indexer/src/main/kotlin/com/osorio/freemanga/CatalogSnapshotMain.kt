@@ -109,7 +109,7 @@ fun main()=runBlocking{
                     delay(1500)
                 }
                 if(!blocked&&pageCount>0&&adapter.source.name!="MangaDex"){
-                    val missing=all.values.filter{it.genres.isEmpty()}.sortedBy{it.url}
+                    val missing=DiscoveryRanking.ordered(DiscoveryRanking.combine(featured+all.values)).filter{it.genres.isEmpty()||it.artists.isEmpty()}.sortedBy{it.url}
                     val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
                     val start=if(missing.isEmpty())0 else ((rotation*6)%missing.size).toInt()
                     for(i in 0 until minOf(6,missing.size)){
@@ -118,9 +118,9 @@ fun main()=runBlocking{
                         val result=adapter.metadata(work)
                         if(result.status==Status.BLOCKED){println("${adapter.source.name}: metadata restricted: ${result.reason}");break}
                         val updated=result.works.firstOrNull()?:continue
-                        if(updated.genres.isNotEmpty()){
+                        if(updated.genres.isNotEmpty()||updated.artists.isNotEmpty()){
                             val key=CatalogPolicy.canonical(work.url)
-                            val previous=all.getValue(key)
+                            val previous=all[key]?:work
                             all[key]=CatalogPolicy.mergeMetadata(previous,updated)
                             if(snapshot(adapter.source,cursor,all.values).size>LIMIT){all[key]=previous;break}
                             enriched++

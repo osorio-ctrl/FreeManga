@@ -55,6 +55,23 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                 // A manual refresh may return HTTP 304. Rotate from genuine recent/popular
                 // listings already indexed instead of pretending they are new publications.
                 val rotation=syncPrefs.getLong("priority-window",0)+1
+                // A cloud 304 does not mean a publisher has no new ranked titles.
+                // Sample up to three reachable sources per manual refresh, round-robin,
+                // without retrying sources that are currently rate limited or restricted.
+                val rotationPrefs=applicationContext.getSharedPreferences("rotating-feed-cursors-v1",0)
+                val direct=wrapper.adapters.filter{it.source.name in cloudSources &&
+                    System.currentTimeMillis()>=rotationPrefs.getLong("retry:"+it.source.name,0)}
+                if(direct.isNotEmpty()){
+                    val start=Math.floorMod(rotation*3,direct.size.toLong()).toInt()
+                    for(i in 0 until minOf(3,direct.size)){
+                        val adapter=direct[(start+i)%direct.size]
+                        val result=adapter.featured()
+                        if(result.status==Status.OK)store.save(result)
+                        if(result.status==Status.BLOCKED)rotationPrefs.edit().putLong("retry:"+adapter.source.name,
+                            System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6)).apply()
+                        if(i<minOf(3,direct.size)-1)delay(650)
+                    }
+                }
                 val archive=store.searchWorks().groupBy{it.source}
                 val current=store.feedWorks().groupBy{it.source}
                 for(source in Sources.preferred){

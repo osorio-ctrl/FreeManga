@@ -141,8 +141,8 @@ internal object DiscoveryRanking{
         val primary=combine(selected+extra)
         return ordered(combine(primary+rotate(unknown,limit-primary.size))).take(limit)
     }
-    private val latestLabels=setOf("ultimas actualizaciones","ultimos capitulos","ultimos mangas","nuevos mangas","novedades","recientes","latest updates","latest releases","latest manga","recently updated","new releases","new originals")
-    private val popularLabels=setOf("populares","mas populares","en tendencia","tendencias","popular","popular manga","most popular","trending","top manga","ranking")
+    private val latestLabels=setOf("ultimas actualizaciones","ultimos capitulos","ultimos mangas","nuevos mangas","novedades","recientes","latest updates","latest releases","latest manga","recently updated","new releases","new originals","recent updates","latest chapters","latest comics","recently released","ultimas novidades","atualizacoes recentes","ultimos lancamentos","novos mangas")
+    private val popularLabels=setOf("populares","mas populares","en tendencia","tendencias","popular","popular manga","most popular","trending","top manga","ranking","most read","most viewed","top comics","popular series","mais populares","mais lidos","em alta")
     /** A heading explicitly labels a public list. Do not rank arbitrary homepage tiles. */
     fun fromHtml(doc:org.jsoup.nodes.Document,source:Source,parse:(String)->List<Work>):List<Work>{
         val output=mutableListOf<Work>()
@@ -580,7 +580,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     a.attr("title"),img?.attr("alt"),a.text()).filterNotNull().map{it.trim()}
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
-                Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct())
+                Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct(),
+                    artists=a.select("[itemprop=author], [itemprop=illustrator], .author-name, .artist-name").eachText().distinct())
                     .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.titleMatches(it, query) }
             })
         }
@@ -598,11 +599,14 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
         val title=if(titleOffset>=0)page(query,titleOffset) else null
         if(title?.status==Status.BLOCKED)return title
         if(title!=null&&browseOffset>=0)delay(650)
-        val browse=if(browseOffset>=0)page("",browseOffset) else null
+        val browse=if(browseOffset>=0){
+            val actualOffset=(browseOffset/2)*100
+            page("",actualOffset,if(browseOffset%2==0)"latestUploadedChapter" else "followedCount")
+        }else null
         val rows=DiscoveryRanking.combine(title?.works.orEmpty()+browse?.works.orEmpty())
             .filter{CatalogPolicy.discoveryMatches(it,query)}
         val nextTitle=title?.next?.toIntOrNull()?:-1
-        val nextBrowse=browse?.next?.toIntOrNull()?:-1
+        val nextBrowse=if(browse!=null&&(browse.next!=null||browseOffset%2==0)&&browse.status==Status.OK)browseOffset+1 else -1
         val next=if(nextTitle>=0||nextBrowse>=0)"$nextTitle:$nextBrowse" else null
         val accessible=listOfNotNull(title,browse).any{it.status==Status.OK||it.status==Status.EMPTY}
         return CatalogResult(source,rows,if(accessible)Status.OK else title?.status?:browse?.status?:Status.EMPTY,next=next)
