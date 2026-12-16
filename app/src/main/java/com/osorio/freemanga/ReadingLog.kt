@@ -29,7 +29,7 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
     fun record(work: Work?, chapterKey: String, page: Int, total: Int): Boolean {
         if (page !in 0 until total) return false
         val db = writableDatabase
-        val workId = work?.let(CatalogStore::workKey).orEmpty()
+        val workId = work?.let { workId(db, it) }.orEmpty()
         db.beginTransaction()
         try {
             val inserted = db.insertWithOnConflict("pages", null, ContentValues().apply {
@@ -39,7 +39,7 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
                 put("day", LocalDate.now().toString())
                 put("total", total)
             }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
-            if (work != null) saveWork(db, work)
+            if (work != null) saveWork(db, work, workId)
             db.setTransactionSuccessful()
             return inserted
         } finally {
@@ -49,9 +49,19 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
 
     fun started(work: Work) = saveWork(writableDatabase, work)
 
-    private fun saveWork(db: SQLiteDatabase, work: Work) {
+    // Keep pre-upgrade page statistics linked to the original row when its edition matches.
+    private fun workId(db: SQLiteDatabase, work: Work): String {
+        val legacy = CatalogStore.workKey(work)
+        val saved = db.rawQuery("SELECT payload FROM works WHERE id=?", arrayOf(legacy)).use { rows ->
+            if (rows.moveToFirst()) runCatching { CatalogStore.decodeWork(JSONObject(rows.getString(0))) }.getOrNull() else null
+        }
+        return if (saved != null && ReadingLanguages.code(saved.language) == ReadingLanguages.code(work.language)) legacy
+            else ReadingLanguages.editionKey(work)
+    }
+
+    private fun saveWork(db: SQLiteDatabase, work: Work, id: String = workId(db, work)) {
         db.insertWithOnConflict("works", null, ContentValues().apply {
-            put("id", CatalogStore.workKey(work))
+            put("id", id)
             put("payload", CatalogStore.encodeWork(work).toString())
             put("seen", System.currentTimeMillis())
         }, SQLiteDatabase.CONFLICT_REPLACE)

@@ -67,17 +67,18 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             .put("cover",w.cover.orEmpty()).put("language",w.language.orEmpty()).put("aliases",JSONArray(w.aliases))
             .put("category", w.category).put("genres", JSONArray(w.genres)).put("artists", JSONArray(w.artists))
             .put("ranks", JSONObject(w.ranks)).put("verified", w.verified)
+            .put("references",JSONArray(w.references)).put("translations",JSONArray(w.translations))
         fun decodeWork(o:JSONObject):Work{
             fun strings(key: String) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
             val ranks = o.optJSONObject("ranks")?.let { r -> r.keys().asSequence().associateWith(r::getInt) }.orEmpty()
             return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
-                o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"))
+                o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"), strings("references"), strings("translations"))
         }
         fun valid(w:Work)=Sources.match(w.url)?.name==w.source
         private fun encodeChapter(c:ChapterLink)=JSONObject().put("id",c.id).put("title",c.title).put("number",c.number.orEmpty())
-            .put("volume",c.volume.orEmpty()).put("language",c.language.orEmpty()).put("url",c.url).put("source",c.source).put("pages", c.expectedPages ?: -1)
+            .put("volume",c.volume.orEmpty()).put("language",c.language.orEmpty()).put("url",c.url).put("source",c.source).put("pages", c.expectedPages ?: -1).put("publishedNumber",c.publishedNumber)
         private fun decodeChapter(o:JSONObject)=ChapterLink(o.getString("id"),o.getString("title"),o.optString("number").ifBlank{null},
-            o.optString("volume").ifBlank{null},o.optString("language").ifBlank{null},o.getString("url"),o.getString("source"), o.optInt("pages", -1).takeIf { it > 0 })
+            o.optString("volume").ifBlank{null},o.optString("language").ifBlank{null},o.getString("url"),o.getString("source"), o.optInt("pages", -1).takeIf { it > 0 }, o.optBoolean("publishedNumber", o.getString("source") != "WEBTOON"))
     }
     fun save(result:CatalogResult){
         val now=System.currentTimeMillis()
@@ -145,7 +146,11 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         val db=writableDatabase;val now=System.currentTimeMillis()
         db.beginTransaction()
         try{
-            val validChapters=result.chapters.filter{it.source==work.source&&Sources.match(it.url)?.name==work.source}
+            val validChapters = result.chapters.filter { chapter ->
+                Sources.match(chapter.url)?.name == chapter.source &&
+                    (chapter.source == work.source || (work.source == "MangaDex" &&
+                        MangaDexSupport.externalChapter(chapter.url, chapter.title, chapter.number, chapter.volume, chapter.language) != null))
+            }
             // Replace a confirmed complete index only, preserving history in ReadingLog.
             if(result.complete&&validChapters.isNotEmpty()){
                 val keep=validChapters.map(CatalogPolicy::chapterKey).toSet()

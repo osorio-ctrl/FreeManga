@@ -1,15 +1,43 @@
 package com.osorio.freemanga
 
-/** Stronger identity check for automatic reading than for display deduplication. */
 internal object EditionCompatibility {
-    fun sameWork(a:Work,b:Work):Boolean{
-        if(CatalogPolicy.canonical(a.url)==CatalogPolicy.canonical(b.url))return true
-        val names=(listOf(a.title)+a.aliases).map(CatalogPolicy::searchKey).filter{it.length>=9}.toSet()
-        if(names.intersect((listOf(b.title)+b.aliases).map(CatalogPolicy::searchKey).toSet()).isEmpty())return false
-        val authors=a.artists.map(CatalogPolicy::searchKey).filter{it.isNotBlank()}.toSet()
-        val others=b.artists.map(CatalogPolicy::searchKey).filter{it.isNotBlank()}.toSet()
-        if(authors.isNotEmpty()&&others.isNotEmpty())return authors.intersect(others).isNotEmpty()
-        // Do not auto-switch ambiguous title-only matches.
-        return a.cover!=null&&a.cover==b.cover
+    fun titles(work: Work) = (listOf(work.title) + work.aliases)
+        .map(CatalogPolicy::titleKey).filter { it.length >= 3 }.toSet()
+
+    fun creators(work: Work) = work.artists.map(CatalogPolicy::titleKey).filter(String::isNotBlank).toSet()
+    fun cover(work: Work) = work.cover?.substringBefore('?')?.takeIf(String::isNotBlank)
+
+    fun conflicts(a: Set<String>, b: Set<String>): Boolean {
+        val left = a.groupBy { it.substringBefore(':') }
+        val right = b.groupBy { it.substringBefore(':') }
+        // One provider's unique work ID must not be bridged by a similar title.
+        return left.keys.intersect(right.keys).any { namespace ->
+            namespace in setOf("md", "mal", "al", "mu") && left.getValue(namespace).none { it in right.getValue(namespace) }
+        }
+    }
+
+    fun distinctive(key: String) = key.length >= 12 || (key.length >= 8 && ' ' in key) ||
+        (key.length >= 4 && key.any { Character.UnicodeScript.of(it.code) in eastAsianScripts })
+
+    private val eastAsianScripts = setOf(Character.UnicodeScript.HAN, Character.UnicodeScript.HANGUL,
+        Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA)
+
+    fun sameWork(a: Work, b: Work): Boolean {
+        if (CatalogPolicy.canonical(a.url) == CatalogPolicy.canonical(b.url)) return true
+        return sameEvidence(titles(a), titles(b), creators(a), creators(b), cover(a), cover(b),
+            WorkReferences.of(a), WorkReferences.of(b))
+    }
+
+    fun sameEvidence(
+        aNames: Set<String>, bNames: Set<String>, aAuthors: Set<String>, bAuthors: Set<String>,
+        aCover: String?, bCover: String?, aRefs: Set<String>, bRefs: Set<String>
+    ): Boolean {
+        if (conflicts(aRefs, bRefs)) return false
+        if (aRefs.any { it in bRefs }) return true
+        val authorMatch = aAuthors.any { it in bAuthors }
+        if (aAuthors.isNotEmpty() && bAuthors.isNotEmpty() && !authorMatch) return false
+        val sameCover = aCover != null && aCover == bCover
+        return (sameCover && authorMatch) ||
+            aNames.any { it in bNames && (distinctive(it) || authorMatch || sameCover) }
     }
 }

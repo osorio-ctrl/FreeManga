@@ -6,26 +6,23 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
     private val parents=IntArray(originals.size){it}
     private val members=Array(originals.size){mutableListOf(it)}
     private fun root(i:Int):Int { var p=i;while(parents[p]!=p)p=parents[p];var j=i;while(parents[j]!=j){val next=parents[j];parents[j]=p;j=next};return p }
-    private val names=originals.map{titles(it)}
-    private val creators=originals.map{w->w.artists.map(::key).filter{it.isNotBlank()}.toSet()}
-    private val cover=originals.map{w->w.cover?.substringBefore('?')?.takeUnless{it.isBlank()}}
-    private fun canJoin(i:Int,j:Int):Boolean {
-        if(originals[i].url==originals[j].url)return true
-        val shared=names[i].intersect(names[j])
-        if(shared.isEmpty())return false
-        val authorMatch=creators[i].intersect(creators[j]).isNotEmpty()
-        val authorConflict=creators[i].isNotEmpty()&&creators[j].isNotEmpty()&&!authorMatch
-        val coverMatch=cover[i]!=null&&cover[i]==cover[j]
-        if(authorConflict&&!coverMatch)return false
-        val distinctive=shared.any{it.length>=9&&(' ' in it||it.length>=12)}
-        return coverMatch||authorMatch||distinctive
-    }
+    private val names = originals.map(EditionCompatibility::titles)
+    private val creators = originals.map(EditionCompatibility::creators)
+    private val cover = originals.map(EditionCompatibility::cover)
+    private val references = originals.map(WorkReferences::of)
+
+    private fun canJoin(i: Int, j: Int) = EditionCompatibility.sameEvidence(
+        names[i], names[j], creators[i], creators[j], cover[i], cover[j], references[i], references[j])
     private fun join(i:Int,j:Int){
         val a=root(i);val b=root(j);if(a==b)return
         // Do not let a single ambiguous alias bridge conflicting author groups.
         val aAuthors=members[a].flatMap{creators[it]}.toSet()
         val bAuthors=members[b].flatMap{creators[it]}.toSet()
-        if(aAuthors.isNotEmpty()&&bAuthors.isNotEmpty()&&aAuthors.intersect(bAuthors).isEmpty()&&!(cover[i]!=null&&cover[i]==cover[j]))return
+        val aRefs = members[a].flatMap { references[it] }.toSet()
+        val bRefs = members[b].flatMap { references[it] }.toSet()
+        if (EditionCompatibility.conflicts(aRefs, bRefs)) return
+        if (aAuthors.isNotEmpty() && bAuthors.isNotEmpty() && aAuthors.none { it in bAuthors } &&
+            aRefs.none { it in bRefs }) return
         val large=if(members[a].size>=members[b].size)a else b
         val small=if(large==a)b else a
         parents[small]=large;members[large].addAll(members[small]);members[small].clear()
@@ -34,7 +31,9 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
     val works:List<Work>
     init{
         val buckets=mutableMapOf<String,MutableList<Int>>()
-        names.forEachIndexed{i,keys->keys.forEach{k->
+        originals.indices.forEach { i ->
+            val keys = names[i] + references[i].map { "ref:$it" } + cover[i]?.let { image -> creators[i].map { "cover:$image|$it" } }.orEmpty()
+            keys.forEach{k->
             val seen=buckets.getOrPut(k){mutableListOf()}
             for(j in seen){if(root(i)!=root(j)&&canJoin(i,j))join(i,j)}
             seen.add(i)
@@ -43,14 +42,15 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
         works=groups.map{ids->
             val editions=ids.map{originals[it]}
             val best=editions.sortedWith(compareByDescending<Work>{it.verified}
-                .thenByDescending{it.source=="ZonaTMO"}
-                .thenByDescending{it.language?.substringBefore('-')==preferredLanguage}
+                .thenByDescending { ReadingLanguages.same(it.language, preferredLanguage) }
+                .thenByDescending { it.source == "ZonaTMO" }
                 .thenByDescending{it.cover!=null}
                 .thenByDescending{CatalogPolicy.popularityRank(it) != null}).first()
             val display=best.copy(
                 aliases=editions.flatMap{listOf(it.title)+it.aliases}.filter{it!=best.title}.distinct(),
                 genres=editions.flatMap{it.genres}.distinct(),
-                artists=editions.flatMap{it.artists}.distinct())
+                artists=editions.flatMap{it.artists}.distinct(),
+                references=editions.flatMap(WorkReferences::of).distinct())
             editions.forEach{byUrl[CatalogPolicy.canonical(it.url)]=editions}
             display
         }
@@ -59,8 +59,8 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
     fun same(a:Work,b:Work):Boolean = CatalogPolicy.canonical(a.url)==CatalogPolicy.canonical(b.url) ||
         editions(a).any{CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(b.url)}
     fun distinct(works:List<Work>):List<Work> = works.distinctBy{w->editions(w).map{CatalogPolicy.canonical(it.url)}.minOrNull()?:CatalogPolicy.canonical(w.url)}
-    companion object{
-        private fun key(s:String)=CatalogPolicy.searchKey(s).replace(Regex("[\\p{P}\\p{S}]+")," ").replace(Regex("\\s+")," ").trim()
-        private fun titles(w:Work)=(listOf(w.title)+w.aliases).map(::key).filter{it.length>=3}.toSet()
+    fun libraryEditions(input: List<Work>): List<Work> = input.distinctBy { work ->
+        val group = editions(work).minOf { CatalogPolicy.canonical(it.url) }
+        group to ReadingLanguages.code(work.language)
     }
 }

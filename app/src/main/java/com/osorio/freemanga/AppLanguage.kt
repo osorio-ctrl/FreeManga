@@ -3,12 +3,15 @@ package com.osorio.freemanga
 import android.content.Context
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.*
 import java.util.Locale
 
 internal val LocalAppLanguage=staticCompositionLocalOf{"es"}
 internal fun languageCode(preference:String):String =
-    (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
+    (if(preference=="system")Locale.getDefault().language else preference).takeIf { it in ReadingLanguages.labels } ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
     "Versión instalada" to ("Versão instalada" to "Installed version"),
@@ -60,6 +63,10 @@ private val messages=mapOf(
     "Actividad de lectura" to ("Atividade de leitura" to "Reading activity"),
     "Temas" to ("Temas" to "Themes"),
     "Idioma de la aplicación" to ("Idioma do aplicativo" to "App language"),
+    "Buscando capítulos en otras fuentes…" to ("Buscando capítulos em outras fontes…" to "Looking for chapters from other sources…"),
+    "No hay capítulos de esta obra en este idioma." to ("Não há capítulos desta obra neste idioma." to "No chapters of this work are available in this language."),
+    "Capítulo anterior" to ("Capítulo anterior" to "Previous chapter"),
+    "Capítulo siguiente" to ("Próximo capítulo" to "Next chapter"),
     "Idioma" to ("Idioma" to "Language"),
     "Sistema" to ("Sistema" to "System"),
     "Volver" to ("Voltar" to "Back"),
@@ -141,13 +148,13 @@ private val messages=mapOf(
 )
 @Composable internal fun tr(text:String):String = when(LocalAppLanguage.current){
     "pt"->messages[text]?.first?:text
-    "en"->messages[text]?.second?:text
-    else->text
+    "es"->text
+    else->messages[text]?.second?:text
 }
 @Composable internal fun LanguageDialog(selected:String,onSelect:(String)->Unit,onClose:()->Unit){
     AlertDialog(onDismissRequest=onClose,title={Text(tr("Idioma de la aplicación"))},text={
-        Column {
-            listOf("system" to tr("Sistema"),"es" to "Español","pt" to "Português (Brasil)","en" to "English").forEach{(id,label)->
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            (listOf("system" to tr("Sistema")) + ReadingLanguages.labels.toList()).forEach { (id, label) ->
                 TextButton(onClick={onSelect(id);onClose()}){Text((if(selected==id)"✓  " else "    ")+label)}
             }
         }

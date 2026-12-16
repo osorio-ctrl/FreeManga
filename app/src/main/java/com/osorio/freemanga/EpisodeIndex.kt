@@ -7,9 +7,14 @@ import java.math.BigDecimal
 /** Reads published episode links only. No guessing episode IDs or fetching page images. */
 object EpisodeIndex {
     private val label = Regex("(?:chapter|chap(?:ter)?\\.?|cap[ií]tulo|cap\\.?|episodio|episode|episódio|ép(?:isode)?|第|화|話|章节)\\s*[-:#]?\\s*(\\d+(?:[.,]\\d+)?)", RegexOption.IGNORE_CASE)
+    private val webtoonNumber = Regex("(?i)(?:^|\\s)(?:ep(?:is[oó]d(?:e|io))?\\.?|chapter|cap[ií]tulo|#)\\s*[:#-]?\\s*(\\d+(?:[.,]\\d+)?)")
     private val pathNumber = Regex("(?:chapter|capitulo|episode|episodio)[-_ /](\\d+(?:[.,]\\d+)?)", RegexOption.IGNORE_CASE)
     private fun num(s:String?)=s?.replace(',','.')?.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString()
     fun workId(url:String):String? = url.toHttpUrlOrNull()?.let{it.queryParameter("title_no")?:it.queryParameter("titleId")}?.takeIf { it.matches(Regex("[0-9]+")) }
+    fun webtoonEpisode(url: String): Int? =
+        url.toHttpUrlOrNull()?.takeIf { Sources.match(url)?.name == "WEBTOON" }
+            ?.queryParameter("episode_no")?.toIntOrNull()?.takeIf { it > 0 }
+
     fun isSeriesLink(url:String, source:Source):Boolean {
         val u=url.toHttpUrlOrNull()?:return false
         if(Sources.match(url)!=source)return false
@@ -23,15 +28,16 @@ object EpisodeIndex {
         if(Sources.match(work.url)!=source)return emptyList()
         val doc=Jsoup.parse(html,work.url)
         doc.select("script,iframe,object,embed,aside,[role=advertisement]").remove()
-        val pageLang=doc.selectFirst("html")?.attr("lang")?.takeIf{it.isNotBlank()}?:work.language
+        val pageLang=ReadingLanguages.webtoonLanguage(work.url)?:doc.selectFirst("html")?.attr("lang")?.takeIf{it.isNotBlank()}?:work.language
         val root=work.url.toHttpUrlOrNull()?:return emptyList()
         return doc.select("a[href]").mapNotNull { a ->
             val url=a.absUrl("href").substringBefore('#')
             if(Sources.match(url)!=source)return@mapNotNull null
             val u=url.toHttpUrlOrNull()?:return@mapNotNull null
             if(CatalogPolicy.canonical(url)==CatalogPolicy.canonical(work.url))return@mapNotNull null
-            val title=a.selectFirst(".chapter-title, .episode-title, .chapternum, .chapter-name, .chapter-number")?.text().orEmpty()
+            val title=a.selectFirst(".chapter-title, .episode-title, .chapternum, .chapter-name, .chapter-number, .subj")?.text().orEmpty()
                 .ifBlank{a.attr("title")}.ifBlank{a.text()}.trim().take(240)
+            val displayedNumber = if (source.name == "WEBTOON") webtoonNumber.find(title)?.groupValues?.get(1) else null
             val n=when(source.name){
                 "Naver Webtoon" -> {
                     if(u.encodedPath!="/webtoon/detail" || workId(url)==null || workId(url)!=workId(work.url))return@mapNotNull null
@@ -39,7 +45,7 @@ object EpisodeIndex {
                 }
                 "WEBTOON" -> {
                     if(!u.encodedPath.endsWith("/viewer") || workId(url)==null || workId(url)!=workId(work.url))return@mapNotNull null
-                    num(u.queryParameter("episode_no"))
+                    num(displayedNumber ?: u.queryParameter("episode_no"))
                 }
                 else -> {
                     // Generic mode: require an explicit chapter label or a published chapter link
@@ -61,7 +67,8 @@ object EpisodeIndex {
             }?:return@mapNotNull null
             val lang=a.attr("hreflang").takeIf{it.isNotBlank()}?:pageLang
             val volume=a.closest("[data-volume]")?.attr("data-volume")?.takeIf{it.isNotBlank()}
-            ChapterLink(CatalogPolicy.canonical(url),title.ifBlank{"Capítulo $n"},n,volume,lang,url,source.name)
+            ChapterLink(CatalogPolicy.canonical(url),title.ifBlank{"Capítulo $n"},n,volume,lang,url,source.name,
+                publishedNumber = source.name != "WEBTOON" || displayedNumber != null)
         }.let(ChapterOrder::sorted)
     }
 }

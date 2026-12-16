@@ -24,7 +24,7 @@ private fun encode(w:Work):JSONObject {
     }.orEmpty()
     return JSONObject().put("title",w.title.take(500)).put("url",w.url).put("source",w.source)
         .put("cover",safeCover).put("language",w.language.orEmpty().take(64))
-        .put("aliases",clean(w.aliases)).put("category",w.category.take(500))
+        .put("aliases",clean(w.aliases)).put("references",clean(w.references)).put("translations",clean(w.translations)).put("category",w.category.take(500))
         .put("genres",clean(w.genres)).put("artists",clean(w.artists))
         .put("ranks",JSONObject(w.ranks.filterValues{it>0}.entries.take(50).associate{it.toPair()})).put("verified",false)
 }
@@ -32,7 +32,7 @@ private fun decode(o:JSONObject):Work{
     fun strings(k:String)=o.optJSONArray(k)?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty()
     val ranks=o.optJSONObject("ranks")?.let{r->r.keys().asSequence().associateWith{r.optInt(it)}}.orEmpty()
     return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
-        o.optString("language").ifBlank{null},strings("aliases"),o.optString("category"),strings("genres"),strings("artists"),ranks)
+        o.optString("language").ifBlank{null},strings("aliases"),o.optString("category"),strings("genres"),strings("artists"),ranks, references=strings("references"), translations=strings("translations"))
 }
 private fun read(client:OkHttpClient,url:String):JSONObject?=
     client.newCall(Request.Builder().url(url).header("Accept","application/json").build()).execute().use{r->

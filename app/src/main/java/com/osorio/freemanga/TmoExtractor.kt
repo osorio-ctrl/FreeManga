@@ -14,7 +14,8 @@ private val zonaUpload = Regex("/view_uploads/\\d+/?")
 
 internal class TmoExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
     init { require(source.name=="ZonaTMO") }
-    override suspend fun search(query: String) = searchPublishedCatalog(query)
+    override suspend fun search(query: String) = searchPage(query, null)
+    override suspend fun searchPage(query: String, cursor: String?) = libraryPage(query, cursor)
     override suspend fun metadata(work:Work):CatalogResult {
         val result=inspect(work)
         if(result.chapters.status in setOf(Status.BLOCKED,Status.ERROR))
@@ -22,9 +23,14 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
         return CatalogResult(source,listOf(result.work),Status.OK,result.chapters.reason)
     }
 
-    override suspend fun catalog(cursor: String?): CatalogResult {
+    override suspend fun catalog(cursor: String?) = libraryPage("", cursor)
+
+    private suspend fun libraryPage(query: String, cursor: String?): CatalogResult {
         val page = cursor?.toIntOrNull()?.takeIf { it > 0 } ?: 1
-        val url = "${source.root}biblioteca?page=$page"
+        val url = source.root.toHttpUrl().newBuilder().addPathSegment("biblioteca")
+            .addQueryParameter("page", page.toString()).apply {
+                if (query.isNotBlank()) addQueryParameter("filter_by", "title").addQueryParameter("title", query)
+            }.build().toString()
         val response = fetchPublic(client, url, "text/html",sameHostRedirects=true)
         if (response.status != Status.OK) return CatalogResult(source, emptyList(), response.status, response.reason)
         return try {
@@ -78,7 +84,8 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             cover=doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.absUrl("content")
                 ?.takeIf(PublishedImages::validUrl)?:work.cover,
             genres=tags.ifEmpty{work.genres},
-            aliases=(work.aliases+work.title).filter{it!=pageTitle}.distinct())
+            aliases=(work.aliases+work.title+WorkReferences.aliases(doc)).filter{it!=pageTitle}.distinct(),
+            references=(work.references+WorkReferences.fromDocument(doc)).distinct())
         val declared=declaredChapterCount(doc)
         val chapters = doc.select("li[data-chapter-number] a[href]").mapNotNull { link ->
             val url = link.absUrl("href")
