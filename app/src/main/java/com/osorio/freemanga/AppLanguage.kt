@@ -14,6 +14,19 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf { it in ReadingLanguages.labels } ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Buscar por voz" to ("Buscar por voz" to "Search by voice"),
+    "Buscar con imágenes" to ("Buscar com imagens" to "Search with images"),
+    "Tomar foto" to ("Tirar foto" to "Take a photo"),
+    "Elegir imágenes" to ("Escolher imagens" to "Choose images"),
+    "Títulos para buscar" to ("Títulos para buscar" to "Titles to search"),
+    "Una búsqueda por línea, hasta 8" to ("Uma busca por linha, até 8" to "One search per line, up to 8"),
+    "%s títulos en búsqueda" to ("%s títulos em busca" to "Searching %s titles"),
+    "Limpiar búsqueda" to ("Limpar busca" to "Clear search"),
+    "Imágenes sin títulos detectados: %s" to ("Imagens sem títulos detectados: %s" to "Images with no detected titles: %s"),
+    "No se pudo abrir la cámara." to ("Não foi possível abrir a câmera." to "Could not open the camera."),
+    "No se pudo abrir la galería." to ("Não foi possível abrir a galeria." to "Could not open the gallery."),
+    "No se pudo leer un título en las imágenes." to ("Nenhum título pôde ser lido nas imagens." to "No title could be read in the images."),
+    "El servicio de voz de Android no está disponible." to ("O serviço de voz do Android está indisponível." to "Android speech recognition is unavailable."),
     "Versión instalada" to ("Versão instalada" to "Installed version"),
     "Compilación instalada: %s" to ("Compilação instalada: %s" to "Installed build: %s"),
     "Todavía no se ha comprobado la versión publicada." to ("A versão publicada ainda não foi verificada." to "The published version has not been checked yet."),

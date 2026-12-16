@@ -19,17 +19,15 @@ import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
-import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Job
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -47,6 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +71,11 @@ private val Coral: Color @Composable get() = LocalReaderTheme.current.colors[3]
 private val Round = RoundedCornerShape(20.dp)
 private val tabs = listOf(Icons.Outlined.Home, Icons.Outlined.MenuBook, Icons.Outlined.Person)
 private val names = listOf("Inicio", "Biblioteca", "Cuenta")
+private val pageIcons = listOf(
+    listOf(Icons.Outlined.DynamicFeed, Icons.Outlined.MenuBook, Icons.Outlined.Newspaper),
+    listOf(Icons.Outlined.FavoriteBorder, Icons.Outlined.History),
+    listOf(Icons.Outlined.Person, Icons.Outlined.Groups),
+)
 
 class MainActivity : ComponentActivity() {
     private var newsIntent by mutableIntStateOf(0)
@@ -143,14 +148,42 @@ class MainActivity : ComponentActivity() {
         navigationDestination=target
         navigationJob=navigationScope.launch{
             try{
-                // A menu tap selects the destination, not a series of simulated swipes.
-                // Manual dragging still uses HorizontalPager's normal interactive animation.
-                pager.scrollToPage(target)
+                pager.animateScrollToPage(target, animationSpec = tween(320, easing = FastOutSlowInEasing))
             }finally{if(navigationDestination==target)navigationDestination=null}
         }
     }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var groupQuery by rememberSaveable { mutableStateOf("") }
+    var imageQueries by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var groupImages by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val groupSearch = pager.settledPage == 6
+    val showSearchBar = groupSearch || pager.settledPage in 0..1
+
+    fun clearSearch() {
+        if (groupSearch) {
+            groupQuery = ""
+            groupImages = arrayListOf()
+        } else {
+            query = ""
+            imageQueries = arrayListOf()
+        }
+    }
+    fun updateText(text: String) {
+        search = true
+        if (groupSearch) {
+            groupImages = arrayListOf()
+            groupQuery = text
+        } else {
+            imageQueries = arrayListOf()
+            query = text
+        }
+    }
+    fun updateImages(titles: List<String>) {
+        clearSearch()
+        search = true
+        if (groupSearch) groupImages = ArrayList(titles) else imageQueries = ArrayList(titles)
+    }
     var navigationHistory by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
     var lastVisitedPage by rememberSaveable { mutableIntStateOf(pager.settledPage) }
     LaunchedEffect(pager.settledPage,navigationDestination) {
@@ -163,9 +196,9 @@ class MainActivity : ComponentActivity() {
     }
     // Register before children so a genre, drawer or dialog can handle Back first.
     BackHandler {
-        if(search){
+        if(search && showSearchBar){
             search=false
-            query=""
+            clearSearch()
         }else{
             val current=pager.settledPage
             val (destination,remaining)=NavigationHistory.back(navigationHistory,current)
@@ -186,7 +219,7 @@ class MainActivity : ComponentActivity() {
     fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(CatalogStore.encodeWork(it)) }; prefs.edit().putString("remote",a.toString()).apply() }
     fun open(url: String) {
         val host = Sources.host(url)
-        if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null)) return
+        if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null && !CommunityFeed.isClubLink(url))) return
         val uri=Uri.parse(url)
         runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context,uri) }
             .recoverCatching { context.startActivity(Intent(Intent.ACTION_VIEW,uri)) }
@@ -215,16 +248,25 @@ class MainActivity : ComponentActivity() {
     val homeIndex by produceState(CatalogLocalIndex(localized(StarterCatalog.works),language),feedSeed,feedBatch.works,language,correctedMetadata){
         value=withContext(Dispatchers.Default){CatalogLocalIndex(localized(feedSeed+feedBatch.works),language)}
     }
-    val requested=if(search)query.trim() else ""
-    val searchSession = remember(requested, language) {
-        LiveCatalogSession(discoverySources, requested, { source, query, cursor -> wrapper.discoveryPage(source, query, cursor, language) })
+    val queries = if (search && !groupSearch && showSearchBar) imageQueries.ifEmpty { arrayListOf(query.trim()) }
+        .filter(String::isNotBlank) else emptyList()
+    val groupQueries = if (search && groupSearch) groupImages.ifEmpty { arrayListOf(groupQuery.trim()) }
+        .filter(String::isNotBlank) else emptyList()
+    val searchingCatalog = queries.isNotEmpty()
+    val searchSession = remember(queries, language) {
+        CatalogSearchBatch(queries) { title ->
+            LiveCatalogSession(discoverySources, title, { source, requested, cursor ->
+                wrapper.discoveryPage(source, requested, cursor, language)
+            })
+        }
     }
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
-    val searchIndex by produceState(homeIndex,homeIndex,searchBatch.works,language,requested){
-        value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
-            // Use every original edition from the feed, not just the displayed representative.
-            CatalogLocalIndex(localized(feedSeed+feedBatch.works+searchBatch.works).filter{CatalogPolicy.titleMatches(it,requested)},language)
+    val searchIndex by produceState(homeIndex, homeIndex, searchBatch.works, language, queries) {
+        value = if (!searchingCatalog) homeIndex else withContext(Dispatchers.Default) {
+            CatalogLocalIndex(localized(feedSeed + feedBatch.works + searchBatch.works).filter { work ->
+                queries.any { CatalogPolicy.titleMatches(work, it) }
+            }, language)
         }
     }
     fun sameSavedEdition(a: Work, b: Work) = ReadingLanguages.code(a.language) == ReadingLanguages.code(b.language) &&
@@ -265,10 +307,10 @@ class MainActivity : ComponentActivity() {
     var searchRequest by remember(searchSession){mutableIntStateOf(0)}
     fun moreSearch(){if(!searchingSources&&searchBatch.hasMore)searchRequest++}
     LaunchedEffect(searchSession,searchRequest){
-        if(requested.isBlank())return@LaunchedEffect
-        if(searchRequest==0)delay(850)
-        searchingSources=true
-        try{searchBatch=searchSession.next{searchBatch=it}}finally{searchingSources=false}
+        if (!searchingCatalog) return@LaunchedEffect
+        if (searchRequest == 0 && imageQueries.isEmpty()) delay(850)
+        searchingSources = true
+        try { searchSession.next { searchBatch = it } } finally { searchingSources = false }
     }
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
@@ -551,111 +593,113 @@ class MainActivity : ComponentActivity() {
             delay(15 * 60 * 1000L)
         }
     }
-    Scaffold(containerColor=Cream,bottomBar={
-        Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()){
-            Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
-            Row(Modifier.fillMaxWidth().pointerInput(pager){
-                var distance=0f
-                detectHorizontalDragGestures(onDragStart={distance=0f},onDragEnd={
-                    if(kotlin.math.abs(distance)>48.dp.toPx()){
-                        val delta=if(distance<0)1 else -1
-                        val current=NavigationPages.menu(pager.currentPage)
-                        if(current+delta in NavigationPages.starts.indices)
-                            navigate(NavigationPages.nextMenu(pager.currentPage,delta))
-                    }
-                }){change,amount->change.consume();distance+=amount}
-            }.padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.SpaceEvenly){
-                tabs.forEachIndexed{i,icon->Symbol(icon,tr(names[i]),tab==i){
-                    search=false
-                    navigate(NavigationPages.starts[i])
-                }}
-            }
-        }
-    }){insets->
-        Column(Modifier.padding(insets).fillMaxSize()){
-            Crossfade(targetState=tab,animationSpec=tween(180),label="menu tabs"){group->
-                val labels=NavigationPages.labels[group]
-                val first=NavigationPages.starts[group]
-                TabRow(selectedTabIndex=(pager.currentPage-first).coerceIn(0,labels.lastIndex),
-                    containerColor=Cream,contentColor=Green,divider={}){
-                    labels.forEachIndexed{i,label->
-                        Tab(selected=pager.currentPage==first+i,onClick={navigate(first+i)},
-                            text={Text(tr(label),maxLines=1)})
-                    }
-                }
-            }
-            HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,beyondViewportPageCount=1){page->
-                when(page){
-                    0,1->HomeCatalog(if(requested.isNotBlank())searchIndex else homeIndex,search,query,
-                        if(requested.isNotBlank())searchingSources else feedLoading,
-                        hasMore=if(requested.isNotBlank())searchBatch.hasMore else feedBatch.hasMore,
-                        unavailable=if(requested.isNotBlank())searchBatch.unavailable else feedBatch.unavailable,
-                        capped=if(requested.isNotBlank())searchBatch.capped else feedBatch.capped,
-                        onMore={if(requested.isNotBlank())moreSearch() else moreFeed()},
-                        onToggleSearch={search=!search},onQuery={query=it},
-                        onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
-                        onOpen=::selectBook,onSave=::toggleWork,
-                        articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
-                        onChapter={work,chapter->selectBook(work,chapter)})
-                    2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
-                        onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
-                    else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
-                        verticalArrangement=Arrangement.spacedBy(14.dp)){
-                        Spacer(Modifier.height(4.dp))
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            val menu=NavigationPages.menu(page)
-                            Icon(tabs[menu],tr(names[menu]),tint=Ink,modifier=Modifier.size(27.dp))
-                            Spacer(Modifier.weight(1f))
-                            if(page==5||page==6)Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
-                        }
-                        when(page){
-                            3,4->{
-                        val entries = if (page == 3) remote.toList() else readingStats.works
-                        val books = remember(entries, homeIndex) {
-                            WorkIdentity(entries + entries.flatMap(homeIndex.identity::editions), language).libraryEditions(entries)
-                        }
-                        if (books.isEmpty()) Text(tr(if (page == 3) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo."))
-                        books.chunked(3).forEach { group ->
-                            Column {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                    group.forEach { book ->
-                                        WorkCover(book, Modifier.weight(1f).height(155.dp), isSaved(book), { selectBook(book) }, { toggleWork(book) }, showLanguage = true)
+    val backdropLayer = rememberGraphicsLayer()
+    val backdrop = remember(backdropLayer) { PageBackdrop(backdropLayer) }
+    val statusHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val keyboardBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val topSpace = statusHeight + 62.dp
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Cream,
+        contentColor = Ink,
+    ) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).background(Cream)) {
+            VerticalPager(state = pager, modifier = backdrop.source(Modifier.fillMaxSize()), beyondViewportPageCount = 0,
+                horizontalAlignment = Alignment.CenterHorizontally, userScrollEnabled = !search) { page ->
+                    val bottomSpace = if (page in 0..1 || page == 6) maxOf(systemBottom, keyboardBottom) + 74.dp else systemBottom + 16.dp
+                    when(page){
+                        0,1->HomeCatalog(if (searchingCatalog) searchIndex else homeIndex, queries,
+                            if (searchingCatalog) searchingSources else feedLoading,
+                            hasMore = if (searchingCatalog) searchBatch.hasMore else feedBatch.hasMore,
+                            unavailable = if (searchingCatalog) searchBatch.unavailable else feedBatch.unavailable,
+                            capped = if (searchingCatalog) searchBatch.capped else feedBatch.capped,
+                            onMore = { if (searchingCatalog) moreSearch() else moreFeed() },
+                            topSpace = topSpace, bottomSpace = bottomSpace,
+                            onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
+                            onOpen=::selectBook,onSave=::toggleWork,
+                            articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
+                            mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
+                            onChapter={work,chapter->selectBook(work,chapter)})
+                        2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
+                            onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)},
+                            topSpace=topSpace,bottomSpace=bottomSpace)
+                        6->ClubsScreen(::open, groupQueries, topSpace, bottomSpace, onSettings = { settings = true })
+                        else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            .padding(start=16.dp,end=16.dp,top=topSpace,bottom=bottomSpace),
+                            verticalArrangement=Arrangement.spacedBy(14.dp)){
+                            Spacer(Modifier.height(4.dp))
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                val menu=NavigationPages.menu(page)
+                                Icon(tabs[menu],tr(names[menu]),tint=Ink,modifier=Modifier.size(27.dp))
+                                Spacer(Modifier.weight(1f))
+                                if(page==5)Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
+                            }
+                            when(page){
+                                3,4->{
+                            val entries = if (page == 3) remote.toList() else readingStats.works
+                            val books = remember(entries, homeIndex) {
+                                WorkIdentity(entries + entries.flatMap(homeIndex.identity::editions), language).libraryEditions(entries)
+                            }
+                            if (books.isEmpty()) Text(tr(if (page == 3) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo."))
+                            books.chunked(3).forEach { group ->
+                                Column {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                        group.forEach { book ->
+                                            WorkCover(book, Modifier.weight(1f).height(155.dp), isSaved(book), { selectBook(book) }, { toggleWork(book) }, showLanguage = true)
+                                        }
+                                        repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
                                     }
-                                    repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
+                                    Box(Modifier.fillMaxWidth().height(8.dp).background(Sage, RoundedCornerShape(4.dp)))
                                 }
-                                Box(Modifier.fillMaxWidth().height(8.dp).background(Sage, RoundedCornerShape(4.dp)))
                             }
-                        }
-                        Panel {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                Symbol(Icons.Outlined.PieChart, tr("Géneros favoritos")) { insights = 0 }
-                                Symbol(Icons.Outlined.BarChart, tr("Progreso de lectura")) { insights = 1 }
-                                Symbol(Icons.Outlined.TrendingUp, tr("Actividad de lectura")) { insights = 2 }
+                            Panel {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    Symbol(Icons.Outlined.PieChart, tr("Géneros favoritos")) { insights = 0 }
+                                    Symbol(Icons.Outlined.BarChart, tr("Progreso de lectura")) { insights = 1 }
+                                    Symbol(Icons.Outlined.TrendingUp, tr("Actividad de lectura")) { insights = 2 }
+                                }
                             }
-                        }
                     
+                                }
+                                5->{
+                            Box(Modifier.fillMaxWidth().height(168.dp), contentAlignment = Alignment.Center) {
+                                CozyArt(9, Modifier.width(210.dp).height(166.dp))
                             }
-                            5->{
-                        Box(Modifier.fillMaxWidth().height(168.dp), contentAlignment = Alignment.Center) {
-                            CozyArt(9, Modifier.width(210.dp).height(166.dp))
-                        }
-                        ReadingCalendar(readingStats)
-                        ReadingBadges(readingStats)
-                        Panel {
-                            TextButton(onClick = onThemes) {
-                                Icon(Icons.Outlined.Palette, null)
-                                Spacer(Modifier.width(9.dp))
-                                Text(tr("Temas"))
+                            ReadingCalendar(readingStats)
+                            ReadingBadges(readingStats)
+                            Panel {
+                                TextButton(onClick = onThemes) {
+                                    Icon(Icons.Outlined.Palette, null)
+                                    Spacer(Modifier.width(9.dp))
+                                    Text(tr("Temas"))
+                                }
                             }
-                        }
                     
+                                }
                             }
-                            6->ClubsScreen(::open)
+                            Spacer(Modifier.height(8.dp))
                         }
-                        Spacer(Modifier.height(8.dp))
                     }
-                }
+            }
+            val first = NavigationPages.starts[tab]
+            PageTabs(backdrop, NavigationPages.labels[tab], pageIcons[tab], pager.currentPage - first,
+                onSelect = { navigate(first + it) }, modifier = Modifier.align(Alignment.TopCenter))
+            MenuBubble(backdrop, names, tabs, tab, onSelect = { group ->
+                if (group != tab) { clearSearch(); search = false }
+                navigate(NavigationPages.starts[group])
+            }, onStep = { delta ->
+                clearSearch()
+                search = false
+                navigate(NavigationPages.nextMenu(pager.currentPage, delta))
+            }, modifier = Modifier.align(Alignment.CenterEnd))
+            if (showSearchBar) {
+                val known = if (groupSearch) emptyList() else homeIndex.works
+                GlassSearchBar(backdrop, if (groupSearch) "Buscar grupo" else "Buscar por título",
+                    if (groupSearch) groupQuery else query,
+                    if (groupSearch) groupImages.size else imageQueries.size,
+                    search, known, onEdit = { search = true }, onText = ::updateText, onBatch = ::updateImages,
+                    onClear = ::clearSearch, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding())
             }
         }
     }
@@ -794,9 +838,9 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 }
 
 @Composable private fun HomeCatalog(
-    index: CatalogLocalIndex, search: Boolean, query: String, refreshing: Boolean,
+    index: CatalogLocalIndex, queries: List<String>, refreshing: Boolean,
     hasMore:Boolean,unavailable:Int,capped:Boolean,onMore:()->Unit,
-    onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
+    topSpace: Dp, bottomSpace: Dp, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
     mixed:Boolean=false,popularWorks:List<Work> = emptyList(),activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
@@ -805,10 +849,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val language=LocalAppLanguage.current
     val works=index.works
-    val requested=if(search)query else ""
-    val matches by produceState(emptyList<Work>(),index,requested){
-        value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findTitles(requested)}
-    }
+    val showResults = queries.isNotEmpty()
+    val matches = if (showResults) index.works else emptyList()
     val shelves=index.shelves
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
@@ -818,7 +860,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val gridScroll=rememberLazyGridState()
     val latestMore by rememberUpdatedState(onMore)
     // A scroll position change, not a recomposition or a size change, triggers the prefetch.
-    LaunchedEffect(activePage,requested,expanded){
+    LaunchedEffect(activePage,queries,expanded){
         if(!activePage)return@LaunchedEffect
         if(expanded!=null){
             snapshotFlow{gridScroll.firstVisibleItemIndex to gridScroll.firstVisibleItemScrollOffset}
@@ -826,7 +868,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     val info=gridScroll.layoutInfo
                     if((i>0||offset>0)&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-6}==true)latestMore()
                 }
-        }else if(requested.isNotBlank()){
+        }else if(showResults){
             snapshotFlow{shelfScroll.firstVisibleItemIndex to shelfScroll.firstVisibleItemScrollOffset}
                 .distinctUntilChanged().collect{(i,offset)->
                     val info=shelfScroll.layoutInfo
@@ -835,10 +877,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         }
     }
     BackHandler(activePage&&expanded!=null){expanded=null}
-    LaunchedEffect(requested){if(requested.isNotBlank())expanded=null}
+    LaunchedEffect(queries){if(showResults){expanded=null;shelfScroll.scrollToItem(0)}}
     val selected=expanded
     if(selected!=null){
-        Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
+        Column(Modifier.fillMaxSize().padding(start=16.dp,end=16.dp,top=topSpace)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Symbol(Icons.Outlined.ArrowBack,tr("Volver")){expanded=null}
                 Text(label(selected),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
@@ -846,7 +888,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             }
             LazyVerticalGrid(columns=GridCells.Adaptive(108.dp),state=gridScroll,modifier=Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement=Arrangement.spacedBy(9.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
-                contentPadding=PaddingValues(top=8.dp,bottom=16.dp)){
+                contentPadding=PaddingValues(top=8.dp,bottom=bottomSpace)){
                 gridItems(shelves[selected].orEmpty(),key=CatalogStore::workKey){w->
                     WorkCover(w,Modifier.fillMaxWidth().aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})
                 }
@@ -856,21 +898,9 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             }
         }
     }else{
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=4.dp,bottom=16.dp),
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=topSpace,bottom=bottomSpace),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
-            item("header"){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Icon(tabs[0],tr(names[0]),tint=Ink,modifier=Modifier.size(27.dp))
-                    Spacer(Modifier.weight(1f));Symbol(Icons.Outlined.Search,tr("Buscar"),search,onToggleSearch)
-                }
-            }
-            item("search"){
-                AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
-                    OutlinedTextField(query,onQuery,modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,
-                        placeholder={Text(tr("Buscar por título"))})
-                }
-            }
-            if(mixed&&requested.isBlank())item("featured"){
+            if(mixed&&!showResults)item("featured"){
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
                     value=withContext(Dispatchers.Default){
                         val available=popularWorks+works.filter{CatalogPolicy.popularityRank(it) != null}
@@ -885,8 +915,13 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     else Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
                 }
             }
-            if(requested.isNotBlank()){
-                item("results"){Text("$resultsLabel · ${matches.size}"+if(hasMore)"+" else "",style=MaterialTheme.typography.titleSmall)}
+            if(showResults){
+                item("results"){
+                    Column {
+                        Text("$resultsLabel · ${matches.size}" + if (hasMore) "+" else "", style = MaterialTheme.typography.titleSmall)
+                        if (queries.size > 1) Text(queries.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 if(matches.isEmpty())item("empty"){Text(tr(if(refreshing)"Buscando obras disponibles…" else "Sin obras disponibles en esta sección"))}
                 items(matches.chunked(3),key={row->"search:"+CatalogStore.workKey(row.first())}){row->
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){

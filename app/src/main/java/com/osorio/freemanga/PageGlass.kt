@@ -1,0 +1,140 @@
+package com.osorio.freemanga
+
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+
+internal class PageBackdrop(private val layer: GraphicsLayer) {
+    var origin by mutableStateOf(Offset.Zero)
+        private set
+
+    fun source(modifier: Modifier) = modifier
+        .onGloballyPositioned { origin = it.positionInRoot() }
+        .drawWithContent {
+            layer.record { this@drawWithContent.drawContent() }
+            drawLayer(layer)
+        }
+
+    fun draw(scope: androidx.compose.ui.graphics.drawscope.DrawScope, position: Offset) = with(scope) {
+        translate(origin.x - position.x, origin.y - position.y) { drawLayer(layer) }
+    }
+}
+
+/** Draws the recorded page at the same screen coordinates underneath this control. */
+@Composable
+internal fun BlurredPage(backdrop: PageBackdrop, modifier: Modifier = Modifier, tint: Float = 0f) {
+    val background = LocalReaderTheme.current.background
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        var position by remember { mutableStateOf(Offset.Zero) }
+        Canvas(modifier.onGloballyPositioned { position = it.positionInRoot() }.blur(18.dp)) {
+            backdrop.draw(this, position)
+            if (tint > 0f) drawRect(background.copy(alpha = tint))
+        }
+    } else {
+        Box(modifier.background(background.copy(alpha = .22f + tint)))
+    }
+}
+
+@Composable
+internal fun PageTabs(
+    backdrop: PageBackdrop,
+    labels: List<String>,
+    icons: List<ImageVector>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier.fillMaxWidth()) {
+        Box(Modifier.matchParentSize().graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }.drawWithContent {
+            drawContent()
+            drawRect(Brush.verticalGradient(0f to Color.White, .50f to Color.White,
+                .83f to Color.White.copy(alpha = .40f), 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+        }) {
+            BlurredPage(backdrop, Modifier.fillMaxSize(), tint = .14f)
+        }
+        Row(Modifier.statusBarsPadding().fillMaxWidth().height(60.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            labels.forEachIndexed { index, label ->
+                GlassIcon(icons[index], tr(label), selected == index, Role.Tab) { onSelect(index) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MenuBubble(
+    backdrop: PageBackdrop,
+    labels: List<String>,
+    icons: List<ImageVector>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    onStep: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val step by rememberUpdatedState(onStep)
+    Box(modifier.padding(end = 5.dp).clip(RoundedCornerShape(28.dp))
+        .pointerInput(Unit) {
+            var distance = 0f
+            detectVerticalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
+                if (abs(distance) >= 24.dp.toPx()) step(if (distance < 0f) 1 else -1)
+            }) { change, amount ->
+                change.consume()
+                distance += amount
+            }
+        }) {
+        BlurredPage(backdrop, Modifier.matchParentSize())
+        Column(Modifier.selectableGroup().padding(vertical = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            labels.forEachIndexed { index, label ->
+                GlassIcon(icons[index], tr(label), selected == index, Role.Tab) { onSelect(index) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassIcon(icon: ImageVector, label: String, selected: Boolean, role: Role, onClick: () -> Unit) {
+    val theme = LocalReaderTheme.current
+    val color by animateColorAsState(if (selected) theme.accent else theme.ink.copy(alpha = .74f), label = "icon color")
+    val halo by animateFloatAsState(if (selected) .32f else 0f, label = "icon glow")
+    Box(Modifier.size(48.dp).selectable(selected, role = role, onClick = onClick), contentAlignment = Alignment.Center) {
+        if (halo > 0f) Canvas(Modifier.matchParentSize()) {
+            val radius = size.minDimension * .49f
+            drawCircle(Brush.radialGradient(listOf(theme.accent.copy(alpha = halo), Color.Transparent),
+                center = center, radius = radius), radius = radius)
+        }
+        Icon(icon, label, tint = color, modifier = Modifier.size(24.dp))
+    }
+}

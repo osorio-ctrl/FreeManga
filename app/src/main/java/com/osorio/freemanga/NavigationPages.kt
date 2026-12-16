@@ -1,6 +1,6 @@
 package com.osorio.freemanga
 
-/** One ordered sequence for screen swipes; bottom navigation jumps between menu groups. */
+/** One ordered sequence for screen swipes; the menu bubble jumps between menu groups. */
 internal object NavigationPages {
     val starts=listOf(0,3,5)
     val labels=listOf(listOf("Feed","Mangas","Noticias"),listOf("Favoritos","Historial"),listOf("Perfil","Grupos"))

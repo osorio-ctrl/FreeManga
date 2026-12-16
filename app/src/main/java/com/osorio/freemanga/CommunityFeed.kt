@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -13,8 +15,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
@@ -94,6 +98,15 @@ internal object CommunityFeed {
         Clubs(replies.flatMap(Clubs::items), replies.flatMap(Clubs::next), replies.flatMap(Clubs::unavailable).toSet())
     }
 
+    fun isClubLink(raw: String): Boolean {
+        val url = raw.toHttpUrlOrNull() ?: return false
+        return directories.any { directory ->
+            val directoryUrl = directory.url.toHttpUrlOrNull() ?: return@any false
+            Sources.host(raw) != null && Sources.host(raw) == Sources.host(directory.url) &&
+                url.encodedPath.trimEnd('/').startsWith(directoryUrl.encodedPath.trimEnd('/') + "/")
+        }
+    }
+
     suspend fun board(club: Club): ClubBoard? {
         val directory = directories.firstOrNull { it.source == club.source } ?: return null
         if (Sources.host(club.url) != Sources.host(directory.url)) return null
@@ -132,7 +145,9 @@ internal object CommunityFeed {
     }
 }
 
-@Composable internal fun ClubsScreen(open: (String) -> Unit) {
+@Composable internal fun ClubsScreen(
+    open: (String) -> Unit, queries: List<String>, topSpace: Dp, bottomSpace: Dp, onSettings: () -> Unit,
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("followed-clubs", 0) }
     var followed by remember {
@@ -159,51 +174,86 @@ internal object CommunityFeed {
     var next by remember { mutableStateOf(emptyList<String>()) }
     var failed by remember { mutableStateOf(emptySet<String>()) }
     var filter by remember { mutableStateOf("Todos") }
-    var query by remember { mutableStateOf("") }
+    val visitedPages = remember { mutableSetOf<String>() }
+    var searchPages by remember(queries) { mutableIntStateOf(0) }
+    val list = rememberLazyListState()
+    LaunchedEffect(queries) { list.scrollToItem(0) }
     LaunchedEffect(loadPages) {
         if (loadPages.isEmpty()) return@LaunchedEffect
         val result = CommunityFeed.clubs(loadPages)
+        visitedPages += loadPages
         clubs = (result.items + clubs).distinctBy(Club::url)
         if (result.items.isNotEmpty()) {
             val saved = JSONArray()
             clubs.take(300).forEach { saved.put(JSONObject().put("title", it.title).put("url", it.url).put("source", it.source)) }
             cache.edit().putString("clubs", saved.toString()).apply()
         }
-        next = result.next
+        next = result.next.filter { it !in visitedPages }
         failed = result.unavailable
         loadPages = emptyList()
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("Todos", "Seguidos").forEach { name -> FilterChip(filter == name, { filter = name }, label = { Text(tr(name)) }) }
-        TextButton(onClick = { open(CommunityFeed.forum) }) { Text(tr("Foro de ZonaTMO")) }
+    LaunchedEffect(queries, next, loadPages, filter) {
+        if (queries.isNotEmpty() && filter != "Seguidos" && loadPages.isEmpty() &&
+            next.isNotEmpty() && searchPages < 3 &&
+            queries.any { query -> clubs.none { SearchQueries.groupMatches(it.title, query) } }) {
+            delay(300)
+            searchPages++
+            loadPages = next
+        }
     }
-    OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(tr("Buscar grupo")) })
-    if (loadPages.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (failed.isNotEmpty()) {
-        Text(tr("Sin conexión al directorio de %s.").format(failed.joinToString()), style = MaterialTheme.typography.bodySmall)
-        Row { CommunityFeed.directories.filter { it.source in failed }.forEach { directory ->
-            TextButton(onClick = { open(directory.url) }) { Text(directory.source) }
-        } }
+    val visible = (if (filter == "Seguidos") followed else clubs).filter { club ->
+        queries.isEmpty() || queries.any { SearchQueries.groupMatches(club.title, it) }
     }
-    val visible = (if (filter == "Seguidos") followed else clubs).filter { it.title.contains(query.trim(), true) }
-    if (visible.isEmpty()) Text(tr(if (filter == "Seguidos") "Aún no sigues grupos." else "Sin grupos para esta búsqueda."))
-    visible.forEach { club ->
-        Panel {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).clickable { selected = club }.padding(6.dp)) {
-                    Text(club.title, style = MaterialTheme.typography.titleSmall)
-                    Text(club.source, style = MaterialTheme.typography.labelSmall)
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = list,
+        contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item("filters") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                listOf("Todos", "Seguidos").forEach { name ->
+                    FilterChip(filter == name, { filter = name }, label = { Text(tr(name)) })
                 }
-                val saved = followed.any { it.url == club.url }
-                IconButton(onClick = {
-                    followed = if (saved) followed.filterNot { it.url == club.url } else followed + club
-                    val array = JSONArray()
-                    followed.forEach { array.put(JSONObject().put("title", it.title).put("url", it.url).put("source", it.source)) }
-                    prefs.edit().putString("groups", array.toString()).apply()
-                }) {
-                    Icon(if (saved) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder, tr(if (saved) "Dejar de seguir" else "Seguir grupo"))
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, tr("Ajustes")) }
+            }
+            TextButton(onClick = { open(CommunityFeed.forum) }) { Text(tr("Foro de ZonaTMO")) }
+        }
+        if (loadPages.isNotEmpty()) item("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (queries.size > 1) item("terms") { Text(queries.joinToString(" · "), style = MaterialTheme.typography.bodySmall) }
+        if (failed.isNotEmpty() && visible.isEmpty()) item("status") {
+            Text(tr("Sin conexión al directorio de %s.").format(failed.joinToString()), style = MaterialTheme.typography.bodySmall)
+        }
+        if (visible.isEmpty() && loadPages.isEmpty()) item("empty") {
+            Text(tr(if (filter == "Seguidos" && queries.isEmpty()) "Aún no sigues grupos." else "Sin grupos para esta búsqueda."))
+        }
+        items(visible, key = Club::url) { club ->
+            Panel {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable { selected = club }.padding(6.dp)) {
+                        Text(club.title, style = MaterialTheme.typography.titleSmall)
+                        Text(club.source, style = MaterialTheme.typography.labelSmall)
+                    }
+                    val saved = followed.any { it.url == club.url }
+                    IconButton(onClick = {
+                        followed = if (saved) followed.filterNot { it.url == club.url } else followed + club
+                        val array = JSONArray()
+                        followed.forEach { array.put(JSONObject().put("title", it.title).put("url", it.url).put("source", it.source)) }
+                        prefs.edit().putString("groups", array.toString()).apply()
+                    }) {
+                        Icon(if (saved) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                            tr(if (saved) "Dejar de seguir" else "Seguir grupo"))
+                    }
                 }
             }
+        }
+        if (next.isNotEmpty() && filter != "Seguidos") item("more") {
+            TextButton(onClick = { loadPages = next }, enabled = loadPages.isEmpty()) { Text(tr("Más grupos")) }
+        }
+        if (failed.isNotEmpty()) item("retry") {
+            TextButton(onClick = {
+                visitedPages.clear()
+                loadPages = CommunityFeed.directories.map(Club::url)
+            }, enabled = loadPages.isEmpty()) { Text(tr("Reintentar")) }
         }
     }
     selected?.let { club ->
@@ -222,13 +272,12 @@ internal object CommunityFeed {
         }, confirmButton = { TextButton(onClick = { open(club.url) }) { Text(tr("Participar en %s").format(club.source)) } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text(tr("Cerrar")) } })
     }
-    if (next.isNotEmpty()) TextButton(onClick = { loadPages = next }) { Text(tr("Más grupos")) }
-    if (failed.isNotEmpty()) TextButton(onClick = { loadPages = CommunityFeed.directories.map(Club::url) }) { Text(tr("Reintentar")) }
 }
 
 @Composable internal fun NewsScreen(
     works:List<Work>,chapters:List<Pair<Work,ChapterLink>>,articles:List<Article>,
-    loading:Boolean,onRefresh:()->Unit,onArticle:(Article)->Unit,read:(Work,ChapterLink)->Unit
+    loading:Boolean,onRefresh:()->Unit,onArticle:(Article)->Unit,read:(Work,ChapterLink)->Unit,
+    topSpace: Dp, bottomSpace: Dp,
 ){
     var filter by remember { mutableStateOf("Todos") }
     val matches=remember(articles,filter,works){when(filter){
@@ -237,7 +286,7 @@ internal object CommunityFeed {
         else->articles.filter{it.tags.any{tag->tag.equals(filter,true)}}
     }}
     androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(top=8.dp,bottom=16.dp)){
+        verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(top=topSpace,bottom=bottomSpace)){
         item("filters"){
             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 items(listOf("Todos","Mis obras","Anime","Manga")){name->
