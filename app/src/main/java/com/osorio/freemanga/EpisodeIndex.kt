@@ -46,7 +46,10 @@ object EpisodeIndex {
                     // associated with this work. Never infer unpublished episode URLs.
                     val sameSeries=u.encodedPath.startsWith(root.encodedPath.trimEnd('/')+"/")
                     val selector=ContentProfiles.get(source.name)?.rows.orEmpty()
-                    val chapterList = selector.isNotBlank() && a.closest(selector)!=null
+                    // Manga Oni publishes the chapter's marker inside the anchor,
+                    // not on the anchor or its parent. Only accept the observed entry structure.
+                    val oniEntry = if(source.name=="Manga Oni") a.selectFirst(".entry-title .timeago[data-num]") else null
+                    val chapterList = (selector.isNotBlank() && a.closest(selector)!=null) || oniEntry!=null
                     val context=chapterList || a.parents().take(3).any{p -> p.classNames().any{it.contains("chapter",true)||it.contains("episode",true)||it.contains("capitulo",true)}}
                     val marked=label.find(a.attr("title") + " " + title)?.groupValues?.get(1)
                     val path=pathNumber.find(u.encodedPath)?.groupValues?.get(1)
@@ -56,6 +59,7 @@ object EpisodeIndex {
                     // Some public lists use just "12.5" rather than "Chapter 12.5".
                     // Require a dedicated chapter container for bare numeric anchor text.
                     val bare=title.takeIf{chapterList&&it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
+                    // Prefer the visible chapter label. A timeago marker is not itself a reliable chapter number.
                     num(marked?:path?:rowNumber?:bare?:if(sameSeries)u.pathSegments.lastOrNull() else null)
                 }
             }?:return@mapNotNull null
