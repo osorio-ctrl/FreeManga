@@ -118,6 +118,21 @@ internal object ChapterOrder {
             else false
         }
     }
+    /** Same numbered chapter in an independently verified edition. A missing volume
+     * is permitted only when the candidate is unambiguous. Never change language. */
+    fun alternative(current:ChapterLink,rows:List<ChapterLink>,targetLanguage:String):ChapterLink?{
+        val number=numeric(current.number)?:return null
+        val language=DiscoveryLanguage.base(targetLanguage)
+        if(language.isBlank())return null
+        val volume=numeric(current.volume)
+        val matches=sorted(rows.filter{
+            numeric(it.number)==number&&DiscoveryLanguage.base(it.language)==language&&
+                (volume==null||numeric(it.volume)==null||numeric(it.volume)==volume)
+        })
+        val volumes=matches.mapNotNull{numeric(it.volume)}.distinct()
+        if(volumes.size>1)return null
+        return matches.firstOrNull{sameChapter(current,it)}?:matches.singleOrNull()
+    }
     fun sameChapter(a:ChapterLink,b:ChapterLink):Boolean {
         val n=numeric(a.number)?:return false
         if(n.compareTo(numeric(b.number)?:return false)!=0)return false

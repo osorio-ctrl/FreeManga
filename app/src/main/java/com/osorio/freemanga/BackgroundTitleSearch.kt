@@ -25,8 +25,8 @@ class BackgroundTitleSearch(context:Context,params:WorkerParameters):CoroutineWo
                 if(prefs.getBoolean(prefix+":done",false))continue
                 if(System.currentTimeMillis()<prefs.getLong(prefix+":retry",0L))continue
                 var cursor=prefs.getString(prefix+":next",null)
-                repeat(3){
-                    if(prefs.getBoolean(prefix+":done",false))return@repeat
+                for(round in 0 until 3){
+                    if(prefs.getBoolean(prefix+":done",false))break
                     val page=wrapper.discoveryPage(source,query,cursor)
                     when(page.status){
                         Status.OK,Status.EMPTY->{
@@ -40,9 +40,9 @@ class BackgroundTitleSearch(context:Context,params:WorkerParameters):CoroutineWo
                         }
                         Status.BLOCKED->{
                             prefs.edit().putLong(prefix+":retry",System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6)).commit()
-                            return@repeat
+                            break
                         }
-                        Status.ERROR->{failed=true;return@repeat}
+                        Status.ERROR->{failed=true;break}
                     }
                     delay(1000)
                 }

@@ -422,6 +422,8 @@ class MainActivity : ComponentActivity() {
     var targetNumber by remember { mutableStateOf<String?>(null) }
     var indexAttempt by remember { mutableIntStateOf(0) }
     var readerAttempt by remember { mutableIntStateOf(0) }
+    var vaultResolution by remember(readingChapter,readerAttempt){mutableStateOf<ReaderResult?>(null)}
+    var indexResolving by remember(selectedWork,indexAttempt){mutableStateOf(selectedWork!=null)}
     val chapterReader = remember { ChapterReader() }
     val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
     deleteHistoryWork?.let{target->
@@ -437,7 +439,7 @@ class MainActivity : ComponentActivity() {
                             val keys=readingLog.deleteWork(target).toMutableSet()
                             keys.addAll(store.chapters(target).map(CatalogPolicy::chapterKey))
                             lastChapter.getString(id,null)?.let{keys.add(it)}
-                            lastChapter.edit().remove(id).apply()
+                            lastChapter.edit().remove(id).remove("number:"+id).apply()
                             val progress=context.getSharedPreferences("reading-progress",0)
                             progress.edit().apply{keys.forEach{remove(it)}}.apply()
                         }
@@ -478,13 +480,43 @@ class MainActivity : ComponentActivity() {
         val native=PublishedExternalReader.nativeChapter(chapter)
         if(native!=null)readChapter(native) else publisherReader=chapter
     }
+    // Alias resolution searches independent sources in the selected reading language.
+    suspend fun findReaderEditions(seed:Work,target:String):List<Work>{
+        val known=(listOf(seed)+selectedEditions+allLanguageIndex.identity.editions(seed))
+        val found=WrapperExtractor(discoveryLanguage=target).matchingEditions(seed,known)
+        val resolved=found.firstOrNull{CatalogStore.workKey(it)==CatalogStore.workKey(seed)}?:seed
+        val candidates=(known+found).filter{
+            EditionCompatibility.sameWork(resolved,it)||DiscoveryLanguage.samePublishedTitle(resolved,it)
+        }.flatMap{edition->
+            DiscoveryLanguage.readerEditions(edition,target).ifEmpty{
+                if(edition.source=="MangaDex"&&edition.availableLanguages.isEmpty())
+                    listOf(edition.copy(language=if(target=="pt")"pt-br" else target))
+                else emptyList()
+            }
+        }.filterNot(PublishedExternalReader::excluded).distinctBy{CatalogStore.workKey(it)+"|"+it.language}
+        selectedEditions=(selectedEditions+candidates).distinctBy{CatalogStore.workKey(it)+"|"+it.language}
+        withContext(Dispatchers.IO){
+            candidates.groupBy{it.source}.forEach{(name,rows)->
+                Sources.all.firstOrNull{it.name==name}?.let{store.save(CatalogResult(it,rows,Status.OK))}
+            }
+        }
+        return candidates
+    }
+    fun chapterLanguage(rows:List<ChapterLink>,edition:Work,target:String)=rows.mapNotNull{row->
+        val actual=row.language?.takeIf{it.isNotBlank()}?:DiscoveryLanguage.published(edition.source,edition.url,edition.language)
+        if(DiscoveryLanguage.base(actual)==target)row.copy(language=actual)else null
+    }
     LaunchedEffect(selectedWork, indexAttempt) {
         val work = selectedWork ?: return@LaunchedEffect
+        indexResolving=true
+        try{
         fun start(chapters: List<ChapterLink>) {
             if (readingChapter != null || chapters.isEmpty()) return
             val previous = lastChapter.getString(CatalogStore.workKey(work), null)
-            val first = chapters.firstOrNull { targetNumber != null && it.number == targetNumber }
-                ?: chapters.firstOrNull { CatalogPolicy.chapterKey(it) == previous }
+            val requestedNumber=targetNumber?:lastChapter.getString("number:"+CatalogStore.workKey(work),null)
+            val first = if(requestedNumber!=null)
+                chapters.firstOrNull{ChapterOrder.numeric(it.number)==ChapterOrder.numeric(requestedNumber)&&ChapterOrder.numeric(requestedNumber)!=null}
+            else chapters.firstOrNull { CatalogPolicy.chapterKey(it) == previous }
                 ?: chapters.minByOrNull { it.number?.toBigDecimalOrNull() ?: java.math.BigDecimal("999999") }
             if (first != null) readChapter(first)
         }
@@ -504,24 +536,16 @@ class MainActivity : ComponentActivity() {
             else->fresh
         }
         start(chapterResult?.chapters.orEmpty())
-         // An empty index can offer known matching editions without guessing chapter URLs.
-        if(readingChapter==null&&fresh.status!=Status.BLOCKED&&chapterResult?.chapters.isNullOrEmpty()){
-            val discovered=withTimeoutOrNull(35_000){wrapper.matchingEditions(inspection.work,selectedEditions)}.orEmpty()
-            val candidates=(selectedEditions+discovered.flatMap{edition->
-                if(edition.source=="MangaDex")edition.availableLanguages.mapNotNull{DiscoveryLanguage.project(edition,it)}.ifEmpty{listOf(edition)}
-                else listOf(edition)
-            }).distinctBy{CatalogStore.workKey(it)+"|"+it.language}
-            selectedEditions=candidates
-            for(edition in candidates.filter{CatalogStore.workKey(it)!=CatalogStore.workKey(work)&&DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(work.language)}.take(5)){
+        // Check independent accessible editions even if the original host is unavailable.
+        if(readingChapter==null){
+            val target=DiscoveryLanguage.base(DiscoveryLanguage.published(work.source,work.url,work.language)).ifBlank{language}
+            val requestedNumber=targetNumber?:lastChapter.getString("number:"+CatalogStore.workKey(work),null)
+            val candidates=findReaderEditions(inspection.work,target)
+            for(edition in candidates.filter{CatalogStore.workKey(it)!=CatalogStore.workKey(work)||it.language!=work.language}){
                 val alternate=inspectEdition(edition)
-                if(!EditionCompatibility.sameWork(inspection.work,alternate.work))continue
-                if(alternate.chapters.status==Status.BLOCKED||alternate.chapters.chapters.isEmpty())continue
-                val eligible=alternate.chapters.chapters.filter{row->
-                    val lang=work.language
-                    lang==null||DiscoveryLanguage.base(row.language)==DiscoveryLanguage.base(lang)
-                }
-                if(eligible.isEmpty())continue
-                val candidate=if(targetNumber!=null)eligible.firstOrNull{ChapterOrder.numeric(it.number)==ChapterOrder.numeric(targetNumber)}
+                if(alternate.chapters.status==Status.BLOCKED)continue
+                val eligible=chapterLanguage(alternate.chapters.chapters,edition,target)
+                val candidate=if(requestedNumber!=null)eligible.filter{ChapterOrder.numeric(requestedNumber)!=null&&ChapterOrder.numeric(it.number)==ChapterOrder.numeric(requestedNumber)}.singleOrNull()
                     else ChapterOrder.sorted(eligible).firstOrNull()
                 if(candidate!=null){
                     chapterResult=alternate.chapters.copy(chapters=ChapterOrder.sorted(eligible))
@@ -531,10 +555,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        // Offer the web index only after native/cached and alternate edition checks fail.
         if(work.source=="MangaVault"&&readingChapter==null&&ReaderFallbackPolicy.needsIndex(chapterResult)){
             vaultIndexDialog=inspection.work
         }
+        }finally{indexResolving=false}
     }
     // Language is local to this reader, independent of the application's catalog language.
     // A new selection cancels the previous request; the currently displayed pages stay intact.
@@ -602,29 +626,49 @@ class MainActivity : ComponentActivity() {
             }
         }finally{readerLanguageLoading=false}
     }
-    LaunchedEffect(readingChapter, readerAttempt) {
-        val chapter = readingChapter ?: return@LaunchedEffect
-        val work = selectedWork ?: return@LaunchedEffect
-        if (isMangaVaultChapter(chapter)) return@LaunchedEffect
-        var result=chapterReader.loadCached(chapter,force=readerAttempt>0)
+    LaunchedEffect(readingChapter,readerAttempt,vaultResolution) {
+        val chapter=readingChapter?:return@LaunchedEffect
+        val work=selectedWork?:return@LaunchedEffect
+        // MangaVault's rendered-page resolver is asynchronous; its failure must enter
+        // the very same cross-source fallback as every other reader.
+        var result=if(isMangaVaultChapter(chapter))vaultResolution?:return@LaunchedEffect
+            else chapterReader.loadCached(chapter,force=readerAttempt>0)
         var resolved=chapter
         var replacementIndex:ChapterResult?=null
-        // Do not route around explicit access restrictions. On technical errors only,
-        // check independently accessible editions of the same work/chapter/language.
-        if(result.chapter==null&&result.status!=Status.BLOCKED){
-            for(candidate in selectedEditions.filter{it.source!=chapter.source}.take(5)){
-                val inspected=inspectEdition(candidate)
-                if(!EditionCompatibility.sameWork(inspectedWork?:work,inspected.work)||inspected.chapters.status==Status.BLOCKED)continue
-                val equivalent=inspected.chapters.chapters.firstOrNull{ChapterOrder.sameChapter(chapter,it)}?:continue
-                val other=chapterReader.loadCached(equivalent)
-                if(other.chapter!=null){result=other;resolved=equivalent;replacementIndex=inspected.chapters;break}
+        if(result.chapter?.pages.isNullOrEmpty()){
+            val target=DiscoveryLanguage.base(chapter.language?:DiscoveryLanguage.published(chapter.source,chapter.url,work.language)).ifBlank{readerLanguage?:language}
+            val attempted=mutableSetOf<String>()
+            suspend fun tryEditions(candidates:List<Work>):Boolean{
+                for(candidate in candidates){
+                    if(candidate.source==chapter.source||PublishedExternalReader.excluded(candidate))continue
+                    if(!attempted.add(CatalogStore.workKey(candidate)+"|"+candidate.language))continue
+                    val inspected=inspectEdition(candidate)
+                    if(inspected.chapters.status==Status.BLOCKED)continue
+                    val eligible=chapterLanguage(inspected.chapters.chapters,candidate,target)
+                    val equivalent=ChapterOrder.alternative(chapter.copy(language=target),eligible,target)?:continue
+                    val other=chapterReader.loadCached(equivalent)
+                    if(!other.chapter?.pages.isNullOrEmpty()){
+                        result=other;resolved=equivalent
+                        replacementIndex=inspected.chapters.copy(chapters=ChapterOrder.sorted(eligible))
+                        inspectedWork=inspected.work
+                        return true
+                    }
+                }
+                return false
             }
+            val seed=work
+            val known=selectedEditions.filter{
+                (EditionCompatibility.sameWork(seed,it)||DiscoveryLanguage.samePublishedTitle(seed,it))&&
+                    DiscoveryLanguage.base(DiscoveryLanguage.published(it.source,it.url,it.language))==target
+            }
+            if(!tryEditions(known))tryEditions(findReaderEditions(seed,target))
         }
         actualChapter=resolved
         alternateIndex=replacementIndex
         readerResult=result
-        if(result.chapter!=null){
-            lastChapter.edit().putString(CatalogStore.workKey(work),CatalogPolicy.chapterKey(chapter)).apply()
+        if(!result.chapter?.pages.isNullOrEmpty()){
+            lastChapter.edit().putString(CatalogStore.workKey(work),CatalogPolicy.chapterKey(resolved))
+                .putString("number:"+CatalogStore.workKey(work),resolved.number).apply()
         }
     }
 
@@ -799,7 +843,7 @@ class MainActivity : ComponentActivity() {
         val candidates = selectedEditions.map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
         val visibleIndex=if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult
-        val indexFallback=work.source=="MangaVault"&&chapter==null&&ReaderFallbackPolicy.needsIndex(visibleIndex)
+        val indexFallback=work.source=="MangaVault"&&chapter==null&&!indexResolving&&ReaderFallbackPolicy.needsIndex(visibleIndex)
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             selectedReaderLanguage=readerLanguage?:DiscoveryLanguage.base((actualChapter?:chapter)?.language?:work.language).ifBlank{language},
@@ -808,7 +852,7 @@ class MainActivity : ComponentActivity() {
             externalChapters=(if(readerLanguage!=null)multilingualIndex else alternateIndex?:chapterResult)?.externalChapters.orEmpty(),onExternalChapter=::openExternal,
             indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},
             onRefreshIndex=if(indexFallback){{vaultIndexDialog=inspectedWork?:work}}else null,
-            loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
+            loading = (chapter == null && (chapterResult == null||indexResolving)) || (chapter != null && readerResult == null),
             error = when {
                 imageUris.isNotEmpty() -> null
                 readerResult!=null -> readerResult?.reason?:tr("No hay páginas disponibles")
@@ -827,15 +871,11 @@ class MainActivity : ComponentActivity() {
             },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
-            loadingContent = if (chapter != null && isMangaVaultChapter(chapter)) {
+            loadingContent = if (chapter != null && isMangaVaultChapter(chapter)&&vaultResolution==null) {
                 {
                     key(chapter, readerAttempt) {
                         MangaVaultPageResolver(chapter) { result ->
-                            actualChapter = chapter
-                            readerResult = result
-                            if (result.chapter != null) {
-                                lastChapter.edit().putString(CatalogStore.workKey(work), CatalogPolicy.chapterKey(chapter)).apply()
-                            }
+                            vaultResolution=result
                         }
                     }
                 }
