@@ -19,6 +19,30 @@ object EpisodeIndex {
             else -> false
         }
     }
+    /** Only rendered, published links belonging to this exact MangaVault series. */
+    internal fun mangaVaultVisibleIndex(raw:String,work:Work):List<ChapterLink>{
+        if(work.source!="MangaVault"||Sources.match(work.url)?.name!=work.source)return emptyList()
+        val root=work.url.toHttpUrlOrNull()?:return emptyList()
+        val series=root.pathSegments.dropLastWhile(String::isEmpty)
+        if(series.size!=2||series.first()!="manga")return emptyList()
+        val json=runCatching{org.json.JSONArray(raw)}.getOrNull()?:return emptyList()
+        if(json.length()>2000)return emptyList()
+        val rows=(0 until json.length()).mapNotNull{i->
+            val row=json.optJSONArray(i)?:return@mapNotNull null
+            val url=row.optString(0)
+            if(Sources.match(url)?.name!=work.source)return@mapNotNull null
+            val u=url.toHttpUrlOrNull()?:return@mapNotNull null
+            val path=u.pathSegments.dropLastWhile(String::isEmpty)
+            if(path.size!=3||path.take(2)!=series)return@mapNotNull null
+            val text=row.optString(1).trim().take(240)
+            val n=num(label.find(text)?.groupValues?.get(1)
+                ?:text.takeIf{it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
+                ?:path.last().takeIf{it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))})
+                ?:return@mapNotNull null
+            ChapterLink(CatalogPolicy.canonical(url),text.ifBlank{"Capítulo $n"},n,null,work.language,url,work.source)
+        }
+        return ChapterOrder.sorted(rows)
+    }
     fun parse(html:String, work:Work, source:Source):List<ChapterLink>{
         if(Sources.match(work.url)!=source)return emptyList()
         val doc=Jsoup.parse(html,work.url)

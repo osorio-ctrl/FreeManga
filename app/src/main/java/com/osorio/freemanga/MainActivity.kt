@@ -303,6 +303,7 @@ class MainActivity : ComponentActivity() {
     var chapterResult by remember { mutableStateOf<ChapterResult?>(null) }
     var inspectedWork by remember { mutableStateOf<Work?>(null) }
     var alternateIndex by remember { mutableStateOf<ChapterResult?>(null) }
+    var vaultIndexDialog by remember { mutableStateOf<Work?>(null) }
     val editionIndices=remember{mutableMapOf<String,WorkInspection>()}
     suspend fun inspectEdition(edition:Work,force:Boolean=false):WorkInspection{
         val key=CatalogPolicy.canonical(edition.url)
@@ -325,6 +326,7 @@ class MainActivity : ComponentActivity() {
     fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
         if (selectedWork == work && chapter == null) return
         targetNumber = number
+        vaultIndexDialog=null
         editionIndices.clear()
         inspectedWork=null
         alternateIndex=null
@@ -368,6 +370,9 @@ class MainActivity : ComponentActivity() {
             else->fresh
         }
         start(chapterResult?.chapters.orEmpty())
+        if(work.source=="MangaVault" && fresh.reason.orEmpty().startsWith("Incomplete published index:") && !fresh.complete){
+            vaultIndexDialog=inspection.work
+        }
         // An empty index can offer known matching editions without guessing chapter URLs.
         if(readingChapter==null&&fresh.status!=Status.BLOCKED&&chapterResult?.chapters.isNullOrEmpty()){
             for(edition in selectedEditions.filter{it.source!=work.source}.take(5)){
@@ -568,6 +573,7 @@ class MainActivity : ComponentActivity() {
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             work=inspectedWork?:work,onSource=::open,
             indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},
+            onRefreshIndex=if(work.source=="MangaVault"){{vaultIndexDialog=inspectedWork?:work}}else null,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
                 readerResult?.reason != null -> readerResult?.reason
@@ -606,6 +612,23 @@ class MainActivity : ComponentActivity() {
                     if (changed) readingRevision++
                 }
             }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
+    }
+    vaultIndexDialog?.let{series->
+        MangaVaultIndexDialog(series,onClose={vaultIndexDialog=null},onImport={visible->
+            val current=chapterResult
+            val merged=ChapterOrder.sorted(current?.chapters.orEmpty()+visible)
+            val expected=current?.reason?.substringAfterLast(" / ")?.toIntOrNull()
+            val complete=expected!=null&&merged.size==expected&&merged.mapNotNull{ChapterOrder.numeric(it.number)}.distinct().size==expected
+            val updated=ChapterResult(merged,Status.OK,complete,
+                if(complete)null else "Incomplete published index: "+merged.size+" / "+(expected?.toString()?:"?"))
+            if(selectedWork?.url==series.url&&selectedWork?.source==series.source){
+                chapterResult=updated
+                editionIndices[CatalogPolicy.canonical(series.url)]=WorkInspection(series,updated)
+                scope.launch{withContext(Dispatchers.IO){store.saveInspection(series,WorkInspection(series,updated))}}
+                if(readingChapter==null)ChapterOrder.sorted(merged).firstOrNull()?.let(::readChapter)
+            }
+            vaultIndexDialog=null
+        })
     }
     if (insights >= 0) InsightsDialog(insights, readingStats) { insights = -1 }
     if (settings) ReadingSettingsDialog(

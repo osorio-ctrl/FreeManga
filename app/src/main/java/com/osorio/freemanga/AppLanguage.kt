@@ -11,6 +11,12 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Actualizar capítulos" to ("Atualizar capítulos" to "Refresh chapters"),
+    "Lista original de capítulos" to ("Lista original de capítulos" to "Original chapter list"),
+    "Importar enlaces visibles" to ("Importar links visíveis" to "Import visible links"),
+    "Abre o despliega el listado en la ficha original. Solo se importan enlaces visibles de esta obra." to ("Abra ou expanda a lista na página original. Somente links visíveis desta obra são importados." to "Open or expand the list on the original page. Only visible links for this series are imported."),
+    "No se reconocieron enlaces visibles. Despliega la lista y vuelve a intentarlo." to ("Nenhum link visível foi reconhecido. Expanda a lista e tente novamente." to "No visible links recognized. Expand the list and try again."),
+    "La ficha no está disponible." to ("A página não está disponível." to "The series page is unavailable."),
     "Listado incompleto" to ("Lista incompleta" to "Incomplete chapter list"),
     "Abrir lector original" to ("Abrir leitor original" to "Open original reader"),
     "Abrir menú de lectura" to ("Abrir menu de leitura" to "Open reading menu"),

@@ -70,7 +70,7 @@ internal fun LocalComicReader(
     pages: List<Uri>, credit: String = "", progressKey: String? = null, referer: String? = null,
     title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
     editions: List<ReaderEdition> = emptyList(), work: Work? = null, onSource: (String) -> Unit = {},
-    loading: Boolean = false, error: String? = null, indexNotice: String? = null,
+    loading: Boolean = false, error: String? = null, indexNotice: String? = null, onRefreshIndex:(()->Unit)?=null,
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {}, onOpenPublishedReader: (() -> Unit)? = null,
     loadingContent: (@Composable () -> Unit)? = null,
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
@@ -171,7 +171,7 @@ internal fun LocalComicReader(
                             alpha=progress
                             translationX=-18.dp.toPx()*(1f-progress)
                         }){
-                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,{
+                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,indexNotice,onRefreshIndex,{
                                 mode=it
                                 prefs.edit().putString("view-mode",it).apply()
                                 closeMenu()
@@ -318,7 +318,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
 
 @Composable private fun ReaderMenu(
     title: String, credit: String, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
-    editions: List<ReaderEdition>, work: Work?, onSource: (String) -> Unit, indexNotice:String?,
+    editions: List<ReaderEdition>, work: Work?, onSource: (String) -> Unit, indexNotice:String?,onRefreshIndex:(()->Unit)?,
     onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
     onEdition: (Work) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit
 ) {
@@ -369,7 +369,10 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                 }
             }
         }
-        if(!details&&indexNotice!=null)Text(tr("Listado incompleto")+" · "+indexNotice.substringAfter(": "),color=ink,style=MaterialTheme.typography.bodySmall)
+        if(!details&&indexNotice!=null){
+            Text(tr("Listado incompleto")+" · "+indexNotice.substringAfter(": "),color=ink,style=MaterialTheme.typography.bodySmall)
+            if(onRefreshIndex!=null)TextButton(onClick={onDismiss();onRefreshIndex()}){Text(tr("Actualizar capítulos"))}
+        }
         if (!details && languages.size > 1) {
             var expanded by remember { mutableStateOf(false) }
             Box {
