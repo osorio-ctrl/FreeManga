@@ -18,12 +18,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun ClubWorks(works: List<Work>, enabled: Set<String>, onOpen: (Work) -> Unit,
-    isSaved: (Work) -> Boolean, onSave: (Work) -> Unit) {
+    isSaved: (Work) -> Boolean, onSave: (Work) -> Unit, next: String? = null, onMore: () -> Unit = {}) {
     val visible = remember(works, enabled) { WorkIdentity(works.filter { ContentPreferences.allows(it, enabled) }).works }
-    if (visible.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+    val row = rememberLazyListState()
+    AutoPage(true, next != null, next, { row.nearEnd(3) }, onMore)
+    if (visible.isNotEmpty()) LazyRow(state = row, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         items(visible, key = CatalogStore::workKey) { work ->
             WorkCover(work, Modifier.width(108.dp).height(151.dp), isSaved(work), { onOpen(work) }, { onSave(work) })
         }
@@ -74,6 +77,25 @@ internal fun CommunityPostCard(post: ClubPost, enabled: Set<String>, onWork: (Wo
 internal fun ClubDetailDialog(club: Club, board: ClubBoard?, checked: Boolean, enabled: Set<String>,
     onOpenWork: (Work) -> Unit, isSaved: (Work) -> Boolean, onSave: (Work) -> Unit, onDiscussion: (ClubPost) -> Unit,
     open: (String) -> Unit, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var projects by remember(club.url, board) { mutableStateOf(board?.works.orEmpty()) }
+    var next by remember(club.url, board) { mutableStateOf(board?.nextProjects) }
+    val seen = remember(club.url, board) { mutableSetOf<String>() }
+    var loadingProjects by remember(club.url, board) { mutableStateOf(false) }
+    fun more() {
+        val cursor = next ?: return
+        if (loadingProjects || !seen.add(cursor)) return
+        loadingProjects = true
+        scope.launch {
+            try {
+                val page = CommunityBoards.moreProjects(club, cursor)
+                projects = CatalogPolicy.unique(projects + page.works)
+                next = page.next?.takeUnless { it in seen }
+            } finally {
+                loadingProjects = false
+            }
+        }
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth(.97f).fillMaxHeight(.92f), color = LocalReaderTheme.current.paper) {
             Column(Modifier.padding(16.dp)) {
@@ -81,11 +103,13 @@ internal fun ClubDetailDialog(club: Club, board: ClubBoard?, checked: Boolean, e
                 if (!checked) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     board?.description?.takeIf(String::isNotBlank)?.let { desc -> item { Text(desc) } }
-                    if (!board?.works.isNullOrEmpty()) item("works") { ClubWorks(board?.works.orEmpty(), enabled, onOpenWork, isSaved, onSave) }
+                    if (projects.isNotEmpty() || next != null) item("works") {
+                        ClubWorks(projects, enabled, onOpenWork, isSaved, onSave, next.takeUnless { loadingProjects }, ::more)
+                    }
                     items(board?.posts.orEmpty(), key = ClubPost::url) { post ->
                         CommunityPostCard(post, enabled, onOpenWork, isSaved, onSave, { onDiscussion(post) }, open)
                     }
-                    if (checked && board?.works.isNullOrEmpty() && board?.posts.isNullOrEmpty()) item { EndOfResults() }
+                    if (checked && projects.isEmpty() && next == null && board?.posts.isNullOrEmpty()) item { EndOfResults() }
                 }
             }
         }

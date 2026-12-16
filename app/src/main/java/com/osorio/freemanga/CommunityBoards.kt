@@ -13,7 +13,9 @@ internal data class ClubPost(val url: String, val title: String, val author: Str
     val media: List<NewsMedia> = emptyList(), val works: List<Work> = emptyList(), val replies: List<ClubReply> = emptyList(),
     val nextReplies: String? = null)
 internal data class ClubForum(val posts: List<ClubPost> = emptyList(), val next: String? = null, val failed: Boolean = false)
-internal data class ClubBoard(val description: String, val works: List<Work>, val posts: List<ClubPost>)
+internal data class ClubBoard(val description: String, val works: List<Work>, val posts: List<ClubPost>,
+    val nextProjects: String? = null)
+internal data class ClubProjects(val works: List<Work>, val next: String?)
 
 internal object CommunityBoards {
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).followRedirects(false).build()
@@ -87,13 +89,40 @@ internal object CommunityBoards {
     fun boardFromHtml(html: String, url: String): ClubBoard {
         val doc = Jsoup.parse(html, url)
         val desc = doc.selectFirst("meta[property=og:description]")?.attr("content").orEmpty()
-        val works = (doc.selectFirst("#proyectos, .zt-gproj, .group-projects, main")?.let(::projects)).orEmpty()
+        val projectArea = listOf("#proyectos", ".zt-gproj", ".group-projects").firstNotNullOfOrNull(doc::selectFirst)
+            ?: doc.selectFirst("main")
+        val works = projectArea?.let(::projects).orEmpty()
+        val nextProjects = projectArea?.select("a[href]")?.map { it.absUrl("href") }
+            ?.firstOrNull { isGroupCatalog(it, url) }
         val rows = doc.select(".comments-list, .group-comments, .community-post")
         val replies = rows.flatMap(::htmlReplies).distinctBy(ClubReply::id)
         val posts = if (replies.isEmpty()) emptyList() else listOf(
             ClubPost(url, "Comentarios", "", "", replies = replies)
         )
-        return ClubBoard(desc.take(560), works, posts)
+        return ClubBoard(desc.take(560), works, posts, nextProjects)
+    }
+
+    private fun isGroupCatalog(url: String, group: String): Boolean {
+        val target = url.toHttpUrlOrNull() ?: return false
+        val series = group.toHttpUrlOrNull() ?: return false
+        val id = series.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() && it.all(Char::isDigit) } ?: return false
+        return Sources.host(url) == "zonatmo.org" && Sources.host(group) == "zonatmo.org" &&
+            series.pathSegments.firstOrNull() == "groups" && target.encodedPath.trimEnd('/') == "/biblioteca" &&
+            target.queryParameter("group") == id
+    }
+
+    suspend fun moreProjects(group: Club, cursor: String): ClubProjects {
+        if (!isGroupCatalog(cursor, group.url)) return ClubProjects(emptyList(), null)
+        val response = get(cursor)
+        val page = response.finalUrl ?: cursor
+        if (response.status != Status.OK || !isGroupCatalog(page, group.url)) return ClubProjects(emptyList(), null)
+        val doc = Jsoup.parse(response.body, page)
+        val current = page.toHttpUrlOrNull()?.queryParameter("page")?.toIntOrNull() ?: 1
+        val next = doc.select("a[rel=next], .pagination a[href], .pager a[href]").map { it.absUrl("href") }
+            .filter { isGroupCatalog(it, group.url) }
+            .mapNotNull { link -> link.toHttpUrlOrNull()?.queryParameter("page")?.toIntOrNull()
+                ?.takeIf { it > current }?.let { it to link } }.minByOrNull { it.first }?.second
+        return ClubProjects(doc.selectFirst("main")?.let(::projects).orEmpty(), next)
     }
 
     private fun props(doc: Document): JSONObject? = doc.selectFirst("#app[data-page]")?.attr("data-page")

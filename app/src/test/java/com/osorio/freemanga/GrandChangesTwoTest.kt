@@ -36,6 +36,21 @@ class GrandChangesTwoTest {
         assertEquals("https://zonatmo.org/comunidad?page=2", page.next)
     }
 
+    @Test fun showsOnlyPublishedProjectsFromTheSelectedGroup() {
+        val html = """
+            <main>
+              <section id="proyectos">
+                <a href="/biblioteca?group=43">Ver todos</a>
+                <a href="/library/manga/1/proyecto"><h4>Group project</h4></a>
+              </section>
+              <section><a href="/library/manga/9/related"><h4>Site recommendation</h4></a></section>
+            </main>
+        """.trimIndent()
+        val board = CommunityBoards.boardFromHtml(html, "https://zonatmo.org/groups/43/a-group")
+        assertEquals(listOf("Group project"), board.works.map(Work::title))
+        assertEquals("https://zonatmo.org/biblioteca?group=43", board.nextProjects)
+    }
+
     @Test fun restrictsEmbeddedPlayersToSupportedOrigins() {
         assertEquals("https://www.youtube.com/embed/fJ9rUzIMcZQ", NewsMediaParser.embedUrl("https://youtu.be/fJ9rUzIMcZQ"))
         assertEquals("https://player.vimeo.com/video/123456", NewsMediaParser.embedUrl("https://vimeo.com/123456"))
