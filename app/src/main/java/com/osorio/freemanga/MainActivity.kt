@@ -23,6 +23,9 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Job
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,13 +85,14 @@ class MainActivity : ComponentActivity() {
             var languageChoice by remember { mutableStateOf(savedLanguage(this@MainActivity)) }
             var showLanguage by rememberSaveable { mutableStateOf(false) }
             val language=languageCode(languageChoice)
+            val animatedTheme=animatedReaderTheme(theme)
             SideEffect {
-                val background = theme.background.toArgb()
+                val background = animatedTheme.background.toArgb()
                 val bars = if (theme.dark) SystemBarStyle.dark(background) else SystemBarStyle.light(background, background)
                 enableEdgeToEdge(bars, bars)
             }
-            CompositionLocalProvider(LocalReaderTheme provides theme, LocalThemeGradient provides gradient, LocalAppLanguage provides language) {
-                MaterialTheme(colorScheme = theme.colorScheme()) {
+            CompositionLocalProvider(LocalReaderTheme provides animatedTheme, LocalThemeGradient provides gradient, LocalAppLanguage provides language) {
+                MaterialTheme(colorScheme = animatedTheme.colorScheme()) {
                     FreeManga(newsIntent, onThemes = { showThemes = true }, onLanguage = { showLanguage = true })
                     if(showLanguage)LanguageDialog(languageChoice,{choice->
                         languageChoice=choice
@@ -125,14 +129,30 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun FreeManga(newsIntent: Int, onThemes: () -> Unit, onLanguage: () -> Unit) {
     val pager=rememberPagerState(initialPage=if(newsIntent>0)2 else 0,pageCount={NavigationPages.count})
-    val tab=NavigationPages.menu(pager.currentPage)
+    val tab=NavigationPages.menu(pager.settledPage)
     val navigationScope=rememberCoroutineScope()
-    fun navigate(page:Int){navigationScope.launch{pager.animateScrollToPage(page.coerceIn(0,NavigationPages.count-1))}}
+    var navigationJob by remember{mutableStateOf<Job?>(null)}
+    var navigationDestination by remember{mutableStateOf<Int?>(null)}
+    fun navigate(page:Int){
+        val target=page.coerceIn(0,NavigationPages.count-1)
+        navigationJob?.cancel()
+        navigationDestination=target
+        navigationJob=navigationScope.launch{
+            try{
+                while(pager.currentPage!=target){
+                    val next=pager.currentPage+if(target>pager.currentPage)1 else -1
+                    pager.animateScrollToPage(next,animationSpec=tween(190,easing=FastOutSlowInEasing))
+                }
+                if(pager.currentPageOffsetFraction!=0f)pager.animateScrollToPage(target,animationSpec=tween(190,easing=FastOutSlowInEasing))
+            }finally{if(navigationDestination==target)navigationDestination=null}
+        }
+    }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var navigationHistory by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
     var lastVisitedPage by rememberSaveable { mutableIntStateOf(pager.settledPage) }
-    LaunchedEffect(pager.settledPage) {
+    LaunchedEffect(pager.settledPage,navigationDestination) {
+        if(navigationDestination!=null)return@LaunchedEffect
         val destination=pager.settledPage
         if(destination!=lastVisitedPage){
             navigationHistory=ArrayList(NavigationHistory.visit(navigationHistory,lastVisitedPage,destination))
@@ -149,12 +169,12 @@ class MainActivity : ComponentActivity() {
             val (destination,remaining)=NavigationHistory.back(navigationHistory,current)
             navigationHistory=ArrayList(remaining)
             lastVisitedPage=destination
-            navigationScope.launch{pager.scrollToPage(destination)}
+            navigate(destination)
         }
     }
     var insights by rememberSaveable { mutableIntStateOf(-1) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(newsIntent) { if(newsIntent>0)pager.scrollToPage(2) }
+    LaunchedEffect(newsIntent) { if(newsIntent>0)navigate(2) }
     LaunchedEffect(pager.settledPage){if(pager.settledPage !in 0..1)search=false}
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("library", 0) }
@@ -177,6 +197,7 @@ class MainActivity : ComponentActivity() {
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
+    var popularWorks by remember{mutableStateOf<List<Work>>(emptyList())}
     var correctedMetadata by remember{mutableStateOf<Map<String,Work>>(emptyMap())}
     fun applyCorrections(works:List<Work>)=works.map{w->correctedMetadata[CatalogPolicy.canonical(w.url)]?:w}
     var selectedWork by remember { mutableStateOf<Work?>(null) }
@@ -208,6 +229,10 @@ class MainActivity : ComponentActivity() {
             CatalogCloud(context.applicationContext,store).seedBundled()
             StarterCatalog.combine(store.feedWorks())
         }
+    }
+    LaunchedEffect(catalogRevision){
+        val ranked=wrapper.publicRankings()
+        if(ranked.isNotEmpty())popularWorks=ranked
     }
     fun moreFeed(){
         if(feedLoading||!feedBatch.hasMore)return
@@ -410,16 +435,18 @@ class MainActivity : ComponentActivity() {
         }
     }){insets->
         Column(Modifier.padding(insets).fillMaxSize()){
-            val labels=NavigationPages.labels[tab]
-            val first=NavigationPages.starts[tab]
-            TabRow(selectedTabIndex=(pager.currentPage-first).coerceIn(0,labels.lastIndex),
-                containerColor=Cream,contentColor=Green,divider={}){
-                labels.forEachIndexed{i,label->
-                    Tab(selected=pager.currentPage==first+i,onClick={navigate(first+i)},
-                        text={Text(tr(label),maxLines=1)})
+            Crossfade(targetState=tab,animationSpec=tween(180),label="menu tabs"){group->
+                val labels=NavigationPages.labels[group]
+                val first=NavigationPages.starts[group]
+                TabRow(selectedTabIndex=(pager.currentPage-first).coerceIn(0,labels.lastIndex),
+                    containerColor=Cream,contentColor=Green,divider={}){
+                    labels.forEachIndexed{i,label->
+                        Tab(selected=pager.currentPage==first+i,onClick={navigate(first+i)},
+                            text={Text(tr(label),maxLines=1)})
+                    }
                 }
             }
-            HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top){page->
+            HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,beyondViewportPageCount=1){page->
                 when(page){
                     0,1->HomeCatalog(if(requested.isNotBlank())searchIndex else homeIndex,search,query,
                         if(requested.isNotBlank())searchingSources else feedLoading,
@@ -431,7 +458,7 @@ class MainActivity : ComponentActivity() {
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        mixed=page==0,activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
+                        mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
                         onChapter={work,chapter->selectBook(work,chapter)})
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
@@ -509,7 +536,8 @@ class MainActivity : ComponentActivity() {
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
                 readerResult?.reason != null -> readerResult?.reason
-                chapter == null && chapterResult != null -> tr("No se encontraron capítulos accesibles.")
+                chapter == null && chapterResult != null -> work.source+" · "+tr("No se encontraron capítulos accesibles.")+
+                    (chapterResult?.reason?.let{"\n"+it}?:"")
                 else -> null
             },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
@@ -614,7 +642,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
-    mixed:Boolean=false,activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
+    mixed:Boolean=false,popularWorks:List<Work> = emptyList(),activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
     onChapter:(Work,ChapterLink)->Unit = {_,_->}
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
@@ -693,15 +721,17 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                         placeholder={Text(tr("Buscar por título"))})
                 }
             }
-            if(requested.isBlank())item("featured"){
-                Box(Modifier.fillMaxWidth().height(300.dp)){
+            if(mixed&&requested.isBlank())item("featured"){
+                val ranked=remember(index,popularWorks,language){
+                    val available=popularWorks+works.filter{it.ranks.isNotEmpty()}
+                    CatalogLocalIndex(available,language).works.filter{it.ranks.isNotEmpty()&&it.cover!=null}
+                        .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
+                }
+                Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
                     CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
-                    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal=10.dp),
-                        horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.Bottom){
-                        works.filter{it.ranks.isNotEmpty()}.ifEmpty{works}.take(3).forEachIndexed{i,w->
-                            WorkCover(w,Modifier.weight(1f).height(if(i==1)166.dp else 142.dp),isSaved(w),{onOpen(w)},{onSave(w)})
-                        }
-                    }
+                    Text(tr("Populares por fuente"),style=MaterialTheme.typography.titleMedium,color=Green)
+                    if(ranked.isNotEmpty())PopularCoverFlow(ranked,isSaved,onOpen,onSave)
+                    else Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
                 }
             }
             if(requested.isNotBlank()){
@@ -770,4 +800,33 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         if(loading)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
         else Text(tr("Más obras"))
     }
+}
+
+/** Centered cover-flow with depth and rotation derived from the continuous swipe offset. */
+@Composable private fun PopularCoverFlow(works:List<Work>,isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit){
+    val state=rememberPagerState(initialPage=0){works.size}
+    BoxWithConstraints(Modifier.fillMaxWidth().height(230.dp)){
+        val cardWidth=(maxWidth*.48f).coerceIn(110.dp,174.dp)
+        val side=((maxWidth-cardWidth)/2).coerceAtLeast(0.dp)
+        HorizontalPager(state=state,pageSize=PageSize.Fixed(cardWidth),contentPadding=PaddingValues(horizontal=side),
+            pageSpacing=(-18).dp,beyondViewportPageCount=2,verticalAlignment=Alignment.CenterVertically,
+            modifier=Modifier.fillMaxSize(),key={CatalogStore.workKey(works[it])}){page->
+            val offset=(page-state.currentPage)-state.currentPageOffsetFraction
+            val distance=kotlin.math.abs(offset).coerceIn(0f,1f)
+            val w=works[page]
+            Box(Modifier.fillMaxWidth().height(205.dp).zIndex(1f-distance).graphicsLayer{
+                scaleX=1f-.23f*distance
+                scaleY=1f-.23f*distance
+                rotationZ=offset.coerceIn(-1f,1f)*8f
+                rotationY=-offset.coerceIn(-1f,1f)*22f
+                cameraDistance=12f*density
+                translationY=12.dp.toPx()*distance
+                alpha=1f-.10f*distance
+            }){
+                WorkCover(w,Modifier.fillMaxSize(),isSaved(w),{onOpen(w)},{onSave(w)})
+            }
+        }
+    }
+    Text("${state.currentPage+1} / ${works.size}",style=MaterialTheme.typography.labelSmall,color=Ink,
+        modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
 }

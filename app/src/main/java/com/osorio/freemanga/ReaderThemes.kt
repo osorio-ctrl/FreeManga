@@ -1,6 +1,9 @@
 package com.osorio.freemanga
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -39,7 +42,7 @@ internal val readerThemes = listOf(
     ReaderTheme("mono", "Monochrome", listOf(Color(0xFF292929), Color(0xFF555555), Color(0xFF888888), Color(0xFFB6B6B6), Color(0xFFDDDDDD)), Color(0xFFF0EFEA), Color(0xFFFAFAF8), Color(0xFF252525), Color(0xFF555555), false),
 )
 internal val LocalThemeGradient = staticCompositionLocalOf { false }
-internal val LocalReaderTheme = staticCompositionLocalOf { readerThemes.first() }
+internal val LocalReaderTheme = compositionLocalOf { readerThemes.first() }
 
 internal fun ReaderTheme.band(gradient: Boolean): Brush {
     if (gradient) return Brush.horizontalGradient(colors)
@@ -69,4 +72,18 @@ internal fun ReaderTheme.band(gradient: Boolean): Brush {
             }
         }
     }, confirmButton = { TextButton(onClick = onClose) { Text(tr("Listo")) } })
+}
+
+@Composable internal fun animatedReaderTheme(target:ReaderTheme):ReaderTheme{
+    val spec=tween<Color>(380,easing=FastOutSlowInEasing)
+    val bg by animateColorAsState(target.background,spec,label="background")
+    val paper by animateColorAsState(target.paper,spec,label="paper")
+    val ink by animateColorAsState(target.ink,spec,label="ink")
+    val accent by animateColorAsState(target.accent,spec,label="accent")
+    val c0 by animateColorAsState(target.colors[0],spec,label="band0")
+    val c1 by animateColorAsState(target.colors[1],spec,label="band1")
+    val c2 by animateColorAsState(target.colors[2],spec,label="band2")
+    val c3 by animateColorAsState(target.colors[3],spec,label="band3")
+    val c4 by animateColorAsState(target.colors[4],spec,label="band4")
+    return target.copy(background=bg,paper=paper,ink=ink,accent=accent,colors=listOf(c0,c1,c2,c3,c4))
 }

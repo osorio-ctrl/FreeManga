@@ -11,6 +11,9 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Populares por fuente" to ("Populares por fonte" to "Popular by source"),
+    "No hay rankings disponibles todavía." to ("Ainda não há rankings disponíveis." to "Rankings are not available yet."),
+    "Elegir fuente o capítulo" to ("Escolher fonte ou capítulo" to "Choose source or chapter"),
     "Leer noticia" to ("Ler notícia" to "Read news"),
     "Resumen de la publicación" to ("Resumo da publicação" to "Publisher summary"),
     "Multimedia" to ("Multimídia" to "Media"),

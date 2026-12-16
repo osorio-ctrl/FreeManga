@@ -89,7 +89,8 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 val complete=expected>0&&chapters.distinctBy(CatalogPolicy::chapterKey).size>=expected
                 return inspection(result, chapters, complete)
             }
-            return inspection(work, emptyList(), false)
+            // Only published chapter links, never guessed episode URLs.
+            return inspection(work, EpisodeIndex.parse(response.body,work,source), false)
         }
 
         val chapters = doc.select("li[data-chapter-number] a[href]").mapNotNull { link ->
@@ -113,7 +114,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
 
     private fun inspection(work: Work, chapters: List<ChapterLink>, complete: Boolean): WorkInspection {
         val ordered = ChapterOrder.sorted(chapters)
-        return WorkInspection(work, ChapterResult(ordered, if (ordered.isEmpty()) Status.EMPTY else Status.OK, complete))
+        return WorkInspection(work, ChapterResult(ordered, if (ordered.isEmpty()) Status.EMPTY else Status.OK, complete,if(ordered.isEmpty()) "No chapter index recognized in published series data" else null))
     }
 
     companion object {

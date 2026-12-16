@@ -132,7 +132,9 @@ internal fun LocalComicReader(
                 when {
                     loading -> CircularProgressIndicator()
                     error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
-                        Text(error, color = Color.White)
+                        if(title.isNotBlank())Text(title,color=Color.White,style=MaterialTheme.typography.titleLarge)
+                        Text(error, color = Color.White,modifier=Modifier.padding(vertical=12.dp))
+                        if(editions.isNotEmpty()||chapters.isNotEmpty())TextButton(onClick=openMenu){Text(tr("Elegir fuente o capítulo"),color=Color.White)}
                         TextButton(onClick = onRetry) { Text(tr("Reintentar"), color = Color.White) }
                         TextButton(onClick = onClose) { Text(tr("Salir"), color = Color.White) }
                     }

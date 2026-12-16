@@ -314,7 +314,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
             artists = artists.ifEmpty { work.artists }, category = type.ifBlank { work.category },
             aliases = (work.aliases + work.title).filter { it != title }.distinct())
         return WorkInspection(result, ChapterResult(ChapterOrder.sorted(rows),
-            if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead,partialReason))
+            if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead,partialReason?:if(rows.isEmpty()) "No published chapter links matched this source layout" else null))
     }
     companion object {
         fun parse(html: String, source: Source, query: String, url: String = source.root): List<Work> {
@@ -461,6 +461,14 @@ class WrapperExtractor(cacheDirectory: File? = null) {
             catch(e:CancellationException){throw e}
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
         }
+    }
+    internal suspend fun publicRankings():List<Work> = supervisorScope{
+        adapters.filter{it.source.name in setOf("LectorTMO","ZonaTMO")}.map{adapter->async{
+            limit.withPermit{
+                try{adapter.popular().works.filter{it.ranks.isNotEmpty()&&PublishedTitle.valid(it.title)}}
+                catch(ex:CancellationException){throw ex}catch(_:Exception){emptyList<Work>()}
+            }
+        }}.awaitAll().flatten()
     }
     suspend fun chapters(work:Work): ChapterResult = inspect(work).chapters
     internal suspend fun inspect(work:Work): WorkInspection {
