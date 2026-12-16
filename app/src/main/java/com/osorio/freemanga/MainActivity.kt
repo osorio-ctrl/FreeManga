@@ -542,6 +542,9 @@ class MainActivity : ComponentActivity() {
                     (chapterResult?.reason?.let{"\n"+it}?:"")
                 else -> null
             },
+            onOpenPublishedReader = chapter?.takeIf {
+                it.source == "MangaVault" && Sources.match(it.url)?.name == "MangaVault"
+            }?.let { published -> { open(published.url) } },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
             onReadStarted = {

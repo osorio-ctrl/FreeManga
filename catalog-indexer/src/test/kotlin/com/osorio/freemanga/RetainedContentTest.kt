@@ -17,7 +17,8 @@ class RetainedContentTest{
             "KuManga" to """<div class="reading-content"><img src="/p1.png"><img data-src="/p2.png"></div>""",
             "Manga Oni" to """<div class="page-break"><img src="/p1.png"><img data-src="/p2.png"></div>""",
             "MangaVault" to """<div class="chapter-content"><img src="/p1.png"><img data-src="/p2.png"></div>""",
-            "Uchuujin Mangas" to """<div class="reading-content"><img src="/p1.png"><img data-src="/p2.png"></div>""",
+            "Uchuujin Mangas" to """<div id="readerarea"><img src="/loading.svg"></div>
+              <script>ts_reader.run({"protected":false,"defaultSource":"Servidor 1","sources":[{"source":"Servidor 1","images":["https://uchuujinmangas.com/p1.png","https://uchuujinmangas.com/p2.png"]}]});</script>""",
             "ZonaTMO" to """<img class="reader-image" src="/p1.png"><img class="reader-image" data-src="/p2.png">""",
             "WEBTOON" to """<div id="_imageList"><img class="_images" data-url="/p1.png"><img class="_images" data-url="/p2.png"></div>""",
             "MGeko" to """<img class="mgr-page" src="/p1.png"><img class="mgr-page" data-src="/p2.png">""",
@@ -52,6 +53,43 @@ class RetainedContentTest{
         assertEquals(listOf("https://uploads.mangadex.org/data/1234567890abcdef/1.png","https://uploads.mangadex.org/data/1234567890abcdef/2.png"),result.chapter?.pages)
         println("MangaDex: fixture manifest PASS")
     }
+    @Test fun mangaDexAtHomeCommunityNode() = runBlocking {
+        val id = "12345678-1234-1234-1234-123456789abc"
+        suspend fun read(host: String) = ChapterReader(client { request ->
+            200 to if (request.url.encodedPath.startsWith("/at-home/"))
+                """{"baseUrl":"https://$host","chapter":{"hash":"1234567890abcdef","data":["1.png"]}}"""
+            else """{"data":{"attributes":{"pages":1,"externalUrl":null},"relationships":[]}}"""
+        }).load(ChapterLink(id, "Chapter 1", "1", null, "es", "https://mangadex.org/chapter/$id", "MangaDex", 1))
+        assertEquals(listOf("https://node-123.mangadex.network/data/1234567890abcdef/1.png"),
+            read("node-123.mangadex.network").chapter?.pages)
+        assertNull(read("node-123.mangadex.network.example.org").chapter)
+    }
+
+    @Test fun uchuProtectedReaderDoesNotUseHtmlFallback() = runBlocking {
+        val source = Sources.all.first { it.name == "Uchuujin Mangas" }
+        val html = """<script>ts_reader.run({"protected":true,"sources":[]});</script>
+            <div class="reading-content"><img src="/p1.png"><img src="/p2.png"></div>"""
+        val result = ChapterReader(client { 200 to html }).load(
+            ChapterLink("1", "Chapter 1", "1", null, "es", source.root + "chapter-1/", source.name))
+        assertEquals(Status.BLOCKED, result.status)
+        assertNull(result.chapter)
+    }
+
+    @Test fun mangaVaultUsesOnlyReaderMediaWhenPresent() = runBlocking {
+        val source = Sources.all.first { it.name == "MangaVault" }
+        val chapter = ChapterLink("1", "Chapter 1", "1", null, "es", source.root + "manga/fixture/1", source.name, 2)
+        val base = "https://media.mangavault.lat/manga/aabbcc/ch-1"
+        val html = """<astro-island component-url="/_astro/ReaderViewer.sample.js">
+            <img alt="Página 1" src="$base/0000.jpg"><img alt="Página 2" src="$base/0001.jpg">
+            <img alt="Volver" src="/logo.jpg"></astro-island>"""
+        assertEquals(listOf("$base/0000.jpg", "$base/0001.jpg"),
+            ChapterReader(client { 200 to html }).load(chapter).chapter?.pages)
+        val shell = """<astro-island component-url="/_astro/ReaderViewer.sample.js">Cargando páginas…</astro-island>"""
+        val result = ChapterReader(client { 200 to shell }).load(chapter)
+        assertEquals(Status.EMPTY, result.status)
+        assertNull(result.chapter)
+    }
+
     @Test fun accessDenialNeverReturnsImages()=runBlocking{
         val s=Sources.preferred.first()
         val result=ChapterReader(client{403 to "Denied"}).load(ChapterLink("1","Chapter 1","1",null,"es",s.root+"view_uploads/1",s.name))

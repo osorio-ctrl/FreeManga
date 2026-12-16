@@ -48,7 +48,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
                 else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
             val manifest=PublishedImages.manifest(response.body,chapter.copy(url=response.finalUrl?:chapter.url))
             return@withContext if(manifest.reason!=null)
-                ReaderResult(reason=chapter.source+": "+manifest.reason,status=Status.EMPTY)
+                ReaderResult(reason=chapter.source+": "+manifest.reason,status=manifest.status)
             else ReaderResult(ReadableChapter(manifest.urls,chapter.source,Sources.match(chapter.url)?.root),status=Status.OK)
         }
         val id=chapter.id
@@ -71,10 +71,13 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             }
             val data=json("https://api.mangadex.org/at-home/server/$id?forcePort443=true")
             val root=data.getString("baseUrl").toHttpUrlOrNull()?:error("Invalid server")
-            // Only first-party HTTPS delivery in this first version. Third-party nodes require
-            // separate network reporting and security review; do not replace or proxy blocked nodes.
-            require(root.isHttps&&root.port==443&&root.username.isEmpty()&&root.password.isEmpty()&&
-                (root.host=="mangadex.org"||root.host.endsWith(".mangadex.org"))){"Servidor de lectura no compatible"}
+            // At-Home assigns HTTPS delivery nodes under mangadex.network as well as mangadex.org.
+            val node = root.host.substringBefore(".mangadex.network")
+            val isNetworkNode = root.host.endsWith(".mangadex.network") &&
+                node.matches(Regex("[a-z0-9][a-z0-9-]{0,62}"))
+            require(root.isHttps && root.port == 443 && root.username.isEmpty() && root.password.isEmpty() &&
+                (root.host == "mangadex.org" || root.host.endsWith(".mangadex.org") || isNetworkNode)
+            ) { "Servidor de lectura no compatible" }
             require(root.query==null&&root.fragment==null)
             val payload=data.getJSONObject("chapter")
             val hash=payload.getString("hash");require(hash.matches(Regex("[a-fA-F0-9]{16,128}")))
