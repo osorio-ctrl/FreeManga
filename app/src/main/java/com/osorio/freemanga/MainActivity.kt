@@ -542,6 +542,7 @@ class MainActivity : ComponentActivity() {
                         onChapter={work,chapter->selectBook(work,chapter)})
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
+                    6->ClubsScreen(active=pager.settledPage==6,isSaved=::isSaved,onWork={selectBook(it)},onSave=::toggleWork,onSettings={settings=true})
                     else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)){
                         Spacer(Modifier.height(48.dp))
@@ -570,7 +571,6 @@ class MainActivity : ComponentActivity() {
                         ThemePreviews(theme,gradient,onGradient,onTheme)
                     
                             }
-                            6->ClubsScreen(::open)
                         }
                         Spacer(Modifier.height(8.dp))
                     }
