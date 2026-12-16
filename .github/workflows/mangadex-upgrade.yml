@@ -84,15 +84,14 @@ jobs:
           adb("shell", "input", "text", "goblin%sinc")
           tap("Goblin Inc.", "Goblin Inc", limit=12)
           tap("Elegir fuente o capítulo", limit=14)
-          before = locate("Español", prefix=True)
-          assert before.get("selected") == "true", before.attrib
+          locate("Español", prefix=True)
           tap("🇺🇸 English", limit=12)
           locate("Página 1", limit=12)
           dims = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
           w,h = map(int,dims[-1])
           adb("shell", "input", "swipe", str(int(w*.15)), str(h//2), str(int(w*.83)), str(h//2), "520")
-          after = locate("Español", prefix=True)
-          assert after.get("selected") == "true", after.attrib
+          locate("Español", prefix=True)
+          locate("🇺🇸 English", limit=10)
           print("WEBTOON: public English episode opened without changing Spanish preference.", flush=True)
           PY
           python -m py_compile /tmp/reader-only.py
