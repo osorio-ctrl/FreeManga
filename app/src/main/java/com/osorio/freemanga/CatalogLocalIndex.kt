@@ -10,7 +10,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
             put(key,get(key)?.let{CatalogPolicy.mergeMetadata(it,w)}?:w)
         }
     }.values.filter{PublishedTitle.valid(it.title)}
-    val identity=WorkIdentity(if(strictLanguage)merged.mapNotNull{DiscoveryLanguage.project(it,preferredLanguage)} else merged,preferredLanguage)
+    val identity=WorkIdentity(if(strictLanguage)merged.mapNotNull{DiscoveryLanguage.discoveryProject(it,preferredLanguage)} else merged,preferredLanguage)
     val works=DiscoveryRanking.ordered(identity.works)
     val shelves:Map<String,List<Work>> = linkedMapOf<String,List<Work>>().apply{
         if(works.isNotEmpty())put("@all",works)

@@ -224,9 +224,10 @@ class MainActivity : ComponentActivity() {
     var feedLoading by remember(feedSession){mutableStateOf(false)}
     val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
         value=withContext(Dispatchers.Default){
-            val visible=applyCorrections(feedSeed+feedBatch.works)
-            val matching=visible.mapNotNull{DiscoveryLanguage.project(it,language)}
-            val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.project(it,language)}
+            val blockedKeys=searchArchive.filter(PublishedExternalReader::excluded).map{CatalogPolicy.canonical(it.url)}.toHashSet()
+            val visible=applyCorrections(feedSeed+feedBatch.works).filter{CatalogPolicy.canonical(it.url) !in blockedKeys}
+            val matching=visible.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
+            val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
             val extra=if(matching.size<80)DiscoveryRanking.ordered(archive).take(125) else emptyList()
             CatalogLocalIndex(visible+extra,language,true)
         }
@@ -247,7 +248,7 @@ class MainActivity : ComponentActivity() {
             val local=archiveIndex.findDiscovery(requested).flatMap{archiveIndex.identity.editions(it)}
             val equivalents=allLanguageIndex.findTitles(requested).take(24).flatMap{known->
                 allLanguageIndex.identity.editions(known).mapNotNull{edition->
-                    DiscoveryLanguage.project(edition,language)?.let{localized->
+                    DiscoveryLanguage.discoveryProject(edition,language)?.let{localized->
                         localized.copy(aliases=(localized.aliases+known.title+known.aliases).filter{it!=localized.title}.distinct())
                     }
                 }
@@ -741,8 +742,8 @@ class MainActivity : ComponentActivity() {
                 else -> null
             },
             onOpenPublishedReader = chapter?.takeIf {
-                it.source in setOf("MangaVault","Manga Oni") && Sources.match(it.url)?.name == it.source
-            }?.let { published -> { open(published.url) } } ?: chapterResult?.externalChapters?.firstOrNull{it.url==chapter?.url}?.let{published->{publisherReader=published}} ?: chapterResult?.externalChapters?.firstOrNull()?.let{published->{openExternal(published)}},
+                it.source in setOf("MangaVault","Manga Oni","KuManga") && Sources.match(it.url)?.name == it.source
+            }?.let { published -> { publisherReader=PublishedExternalChapter(published.title,published.number,published.language,published.url,published.id,published.volume) } } ?: chapterResult?.externalChapters?.firstOrNull{it.url==chapter?.url}?.let{published->{publisherReader=published}} ?: chapterResult?.externalChapters?.firstOrNull()?.let{published->{openExternal(published)}},
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
             loadingContent = if (chapter != null && isMangaVaultChapter(chapter)) {

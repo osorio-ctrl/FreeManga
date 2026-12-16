@@ -92,6 +92,10 @@ internal object DiscoveryLanguage {
             projected.copy(language=variant,title=w.localizedTitles[variant]?:projected.title)
         }
     }
+    fun discoveryProject(w:Work,language:String):Work?{
+        if(PublishedExternalReader.excluded(w))return null
+        return project(w,language)
+    }
     fun project(w:Work,language:String):Work?{
         val target=base(language)
         if(w.source=="MangaDex"){
@@ -117,11 +121,23 @@ data class PublishedExternalChapter(val title:String,val number:String?,val lang
     val id:String="",val volume:String?=null)
 internal object PublishedExternalReader{
     private val publishers=mapOf(
-        "mangaplus.shueisha.co.jp" to "MANGA Plus","viz.com" to "VIZ / Shonen Jump",
-        "shonenjump.com" to "Shonen Jump","kodansha.us" to "Kodansha",
-        "kmanga.kodansha.com" to "K MANGA","azuki.co" to "Azuki",
-        "comikey.com" to "Comikey","mangaup.com" to "MANGA UP!",
+        "mangaplus.shueisha.co.jp" to "MANGA Plus","kodansha.us" to "Kodansha",
+        "kmanga.kodansha.com" to "K MANGA","azuki.co" to "Omoi","omoi.com" to "Omoi",
+        "comikey.com" to "Comikey","br.comikey.com" to "Comikey Brasil",
+        "mangaup.com" to "MANGA UP!","global.manga-up.com" to "MANGA UP!",
         "webtoons.com" to "WEBTOON")
+    // Backward-compatible metadata flags in a non-ranking key namespace.
+    private const val checked="publisher:checked"
+    private const val viz="publisher:viz"
+    fun excluded(w:Work)=w.ranks[viz]==1
+    fun excludedUrl(url:String)=Sources.host(url) in setOf("viz.com","shonenjump.com")
+    fun publisherFlags(official:String?):Map<String,Int> =
+        if(official.isNullOrBlank()||official=="null")mapOf(checked to 1)
+        else if(excludedUrl(official))mapOf(checked to 1,viz to 1) else mapOf(checked to 1)
+    fun mergeFlags(incoming:Map<String,Int>,merged:Map<String,Int>):Map<String,Int>{
+        if(incoming[checked]!=1)return merged
+        return (merged-viz)+incoming.filterKeys{it==checked||it==viz}
+    }
     fun allowed(url:String):Boolean{
         val host=Sources.host(url)?:return false
         return host in publishers||Sources.match(url)?.name?.let{it!="MangaDex"}==true
@@ -142,8 +158,9 @@ internal object PublishedExternalReader{
         if(!allowed(initial)||!allowed(target))return false
         val from=Sources.host(initial);val to=Sources.host(target)
         if(from==to)return true
-        // VIZ explicitly directs readers in other territories to its official partner.
-        return from in setOf("viz.com","shonenjump.com")&&to=="mangaplus.shueisha.co.jp"
+        return (from=="azuki.co"&&to=="omoi.com")||
+            (from=="mangaup.com"&&to=="global.manga-up.com")||
+            (from=="comikey.com"&&to=="br.comikey.com")
     }
 }
 
@@ -194,7 +211,7 @@ internal object DiscoveryRanking{
     // A language-filtered feed window may contain no popularity ranks at all.
     fun featuredForLanguage(window:List<Work>,archive:List<Work>,language:String,
         previous:List<Work> = emptyList(),limit:Int=20):List<Work>{
-        val pool=combine(window+archive).mapNotNull{DiscoveryLanguage.project(it,language)}
+        val pool=combine(window+archive).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
         val preferred=window.map{CatalogPolicy.canonical(it.url)}.toHashSet()
         val seen=previous.map{CatalogPolicy.canonical(it.url)}.toHashSet()
         val ranked=pool.filter{score(it)>0}
@@ -341,7 +358,7 @@ object CatalogPolicy {
             category = preferred.category.ifBlank { other.category },
             genres = (preferred.genres + other.genres).distinct(),
             artists = (preferred.artists + other.artists).distinct(),
-            ranks = DiscoveryRanking.merge(previous.ranks,incoming.ranks),
+            ranks = PublishedExternalReader.mergeFlags(incoming.ranks,DiscoveryRanking.merge(previous.ranks,incoming.ranks)),
             verified = previous.verified || incoming.verified,
             synopsis=preferred.synopsis?:other.synopsis,
             availableLanguages=incoming.availableLanguages.ifEmpty{previous.availableLanguages},
@@ -767,7 +784,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
                 val descriptions=attrs.optJSONObject("description")
                 val synopsis=descriptions?.let{d->listOfNotNull(discoveryLanguage,language,"en","es","pt-br").firstNotNullOfOrNull{k->d.optString(k).takeIf{it.isNotBlank()&&it!="null"}}}
                 if (name.isBlank()) null else Work(name, "https://mangadex.org/title/$id", source.name,
-                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists,synopsis=synopsis,availableLanguages=available,localizedTitles=localized)
+                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists,ranks=PublishedExternalReader.publisherFlags(attrs.optJSONObject("links")?.optString("engtl")),synopsis=synopsis,availableLanguages=available,localizedTitles=localized)
             }
             val next = (offset + data.length()).takeIf { data.length() > 0 && it < payload.optInt("total") }
             val ranked=if(query.isBlank()&&ids.isEmpty())DiscoveryRanking.stamp(rows,if(order=="followedCount")"popular" else "recent",offset)else rows
@@ -895,7 +912,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         return limit.withPermit {
             try{
                 val result=if(query==null)adapter.catalog(cursor) else adapter.searchPage(query,cursor)
-                if(discoveryLanguage==null)result else result.copy(works=result.works.mapNotNull{DiscoveryLanguage.project(it,discoveryLanguage)})
+                if(discoveryLanguage==null)result else result.copy(works=result.works.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)})
             }
             catch(e:CancellationException){throw e}
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
@@ -929,7 +946,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
                 }catch(ex:CancellationException){throw ex}catch(_:Exception){emptyList<Work>()}
             }
         }}.awaitAll().flatten().let{rows->
-            if(discoveryLanguage==null)rows else rows.mapNotNull{DiscoveryLanguage.project(it,discoveryLanguage)}
+            if(discoveryLanguage==null)rows else rows.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)}
         }
     }
     internal suspend fun publicRankings():List<Work> = supervisorScope{

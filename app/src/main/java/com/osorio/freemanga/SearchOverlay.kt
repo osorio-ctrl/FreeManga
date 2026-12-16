@@ -139,7 +139,7 @@ internal class SearchHistory(context:Context){
     val matches by produceState(emptyList<Work>(),index,query,visualMatches){
         value=withContext(Dispatchers.Default){
             val text=if(query.isBlank())emptyList()else index.findDiscovery(query)
-            CatalogPolicy.unique(text+visualMatches.mapNotNull{DiscoveryLanguage.project(it,language)}).take(240)
+            CatalogPolicy.unique(text+visualMatches.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}).take(240)
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.76f*progress))){

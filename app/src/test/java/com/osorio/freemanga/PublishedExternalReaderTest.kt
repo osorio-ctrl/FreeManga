@@ -15,8 +15,19 @@ class PublishedExternalReaderTest {
         assertEquals(c.url,routed?.url)
         assertEquals("chapter-id",routed?.id)
     }
+    @Test fun publisherDomainsAndVizExclusion(){
+        assertTrue(PublishedExternalReader.allowed("https://global.manga-up.com/manga/1"))
+        assertTrue(PublishedExternalReader.allowed("https://www.omoi.com/series/a"))
+        assertTrue(PublishedExternalReader.allowed("https://br.comikey.com/read/a"))
+        assertTrue(PublishedExternalReader.permitsNavigation("https://www.azuki.co/series/a","https://www.omoi.com/series/a"))
+        val viz=Work("Example","https://mangadex.org/title/example","MangaDex",
+            availableLanguages=listOf("en"),ranks=PublishedExternalReader.publisherFlags("https://www.viz.com/shonenjump/a"))
+        assertNull(DiscoveryLanguage.discoveryProject(viz,"en"))
+        assertNotNull(DiscoveryLanguage.project(viz,"en"))
+        assertFalse(PublishedExternalReader.allowed("https://www.viz.com/shonenjump/a"))
+    }
     @Test fun navigationDoesNotAcceptArbitraryRedirects(){
-        assertTrue(PublishedExternalReader.permitsNavigation("https://www.viz.com/shonenjump/chapters/a","https://mangaplus.shueisha.co.jp/viewer/1"))
+        assertFalse(PublishedExternalReader.permitsNavigation("https://www.viz.com/shonenjump/chapters/a","https://mangaplus.shueisha.co.jp/viewer/1"))
         assertFalse(PublishedExternalReader.allowed("https://mangaplus.shueisha.co.jp.evil.org/viewer/1"))
         assertFalse(PublishedExternalReader.allowed("http://mangaplus.shueisha.co.jp/viewer/1"))
         assertFalse(PublishedExternalReader.permitsNavigation("https://mangaplus.shueisha.co.jp/viewer/1","https://example.org/a"))
