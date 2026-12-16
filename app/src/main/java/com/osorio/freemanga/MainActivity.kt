@@ -646,21 +646,13 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val language=LocalAppLanguage.current
     val works=index.works
     val requested=if(search)query else ""
-    val matches=remember(index,requested){index.findTitles(requested)}
-    val genres=remember(index){GenreTags.groups(works)}
-    // Keep arrival order so appending a new batch does not move the visible shelf.
-    val ordered=works
-    val untagged=remember(index){ordered.filter{GenreTags.keys(it.genres).isEmpty()}}
+    val matches by produceState(emptyList<Work>(),index,requested){
+        value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findTitles(requested)}
+    }
+    val shelves=index.shelves
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
     val resultsLabel=tr("Resultados")
-    val shelves=remember(ordered,genres,untagged){
-        linkedMapOf<String,List<Work>>().apply{
-            if(ordered.isNotEmpty())put("@all",ordered)
-            putAll(genres)
-            if(untagged.isNotEmpty())put("@unknown",untagged)
-        }
-    }
     fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
     val shelfScroll=rememberLazyListState()
     val gridScroll=rememberLazyGridState()
@@ -719,10 +711,12 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 }
             }
             if(mixed&&requested.isBlank())item("featured"){
-                val ranked=remember(index,popularWorks,language){
-                    val available=popularWorks+works.filter{it.ranks.isNotEmpty()}
-                    CatalogLocalIndex(available,language).works.filter{it.ranks.isNotEmpty()&&it.cover!=null}
-                        .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
+                val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
+                    value=withContext(Dispatchers.Default){
+                        val available=popularWorks+works.filter{it.ranks.isNotEmpty()}
+                        WorkIdentity(available,language).works.filter{it.ranks.isNotEmpty()&&it.cover!=null}
+                            .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
+                    }
                 }
                 Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
                     CozyArt(8,Modifier.fillMaxWidth().height(205.dp))

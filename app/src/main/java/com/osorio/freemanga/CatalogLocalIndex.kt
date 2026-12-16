@@ -12,6 +12,12 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     }.values.filter{PublishedTitle.valid(it.title)}
     val identity=WorkIdentity(merged,preferredLanguage)
     val works=identity.works
+    val shelves:Map<String,List<Work>> = linkedMapOf<String,List<Work>>().apply{
+        if(works.isNotEmpty())put("@all",works)
+        putAll(GenreTags.groups(works))
+        val untagged=works.filter{GenreTags.keys(it.genres).isEmpty()}
+        if(untagged.isNotEmpty())put("@unknown",untagged)
+    }
     private val fields=works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     }

@@ -13,8 +13,8 @@ data class ReadableChapter(val pages:List<String>,val credit:String,val referer:
 data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR)
 
 /** Use the provider's documented public reading API only. Never infer page URLs or access paid chapters. */
-class ChapterReader {
-    private val client=OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+class ChapterReader internal constructor(private val client:OkHttpClient) {
+    constructor():this(OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build())
     private fun json(url:String):JSONObject=client.newCall(Request.Builder().url(url)
         .header("User-Agent","FreeManga/0.1 (Android public reader)").header("Accept","application/json").build()).execute().use{r->
         if(!r.isSuccessful)throw ReaderHttpException(r.code)
@@ -23,7 +23,7 @@ class ChapterReader {
     private class ReaderHttpException(val code:Int):Exception("HTTP "+code)
     internal suspend fun loadCached(chapter: ChapterLink, force:Boolean=false): ReaderResult {
         val key = chapter.url
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
         synchronized(manifests) {
             manifests[key]?.takeIf { !force && now - it.first < 180_000L }?.let { return it.second }
         }
@@ -42,7 +42,7 @@ class ChapterReader {
         if(Sources.match(chapter.url)?.name!=chapter.source)
             return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")
         if (chapter.source != "MangaDex") {
-            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=chapter.source in setOf("LectorTMO","ZonaTMO"))
+            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=chapter.source=="ZonaTMO")
             if (response.status != Status.OK) return@withContext ReaderResult(reason =
                 if (response.status == Status.BLOCKED) "La fuente restringe este episodio. "+response.reason.orEmpty()
                 else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
