@@ -137,7 +137,9 @@ internal fun LocalComicReader(
                 controller?.show(WindowInsetsCompat.Type.systemBars())
             }
         }
-        BackHandler(menuOpen) { closeMenu() }
+        BackHandler(menuOpen || commentsTarget != null) {
+            if (commentsTarget != null) commentsTarget = null else closeMenu()
+        }
         val menuVisible=menuOpen||progress>0f
         Box(Modifier.fillMaxSize().background(Color(0xFF171511))
             .readerMenuGesture(menuOpen,mode,openMenu,closeMenu)
@@ -197,12 +199,12 @@ internal fun LocalComicReader(
                     }
                 }
             }
+            commentsTarget?.let { target ->
+                Box(Modifier.matchParentSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}) {
+                    WorkCommentsPanel(target, editions.map { it.work }, onClose = { commentsTarget = null })
+                }
+            }
         }
-    }
-    // Separate window and composition: comments only start after explicit selection.
-    // The reader remains mounted at its exact position without comment list/translation state.
-    commentsTarget?.let{target->
-        WorkCommentsDialog(target,editions.map{it.work},onClose={commentsTarget=null})
     }
 }
 

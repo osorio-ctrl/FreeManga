@@ -14,7 +14,15 @@ internal object StarterCatalog {
         item("Omniscient Reader","/en/action/omniscient-reader/list?title_no=2154","/20261124_186/1795497300803diPHr_PNG/3Omniscient_Reader_Landing_Page_Character.png","en",listOf("Lector omnisciente")),
         item("Lore Olympus","/en/romance/lore-olympus/list?title_no=1320","/20200802_66/15963235483478wkcP_PNG/03_EC9E91ED9288EC8381EC84B8_PC_ECBA90EBA6ADED84B0.png"),
         item("unOrdinary","/en/super-hero/unordinary/list?title_no=679","/20211209_125/16390047730591meV1_PNG/4unOrdinary_desktop_landingpage_FG.png"),
-        item("The Remarried Empress","/en/fantasy/the-remarried-empress/list?title_no=2135","/20241227_121/1735266287793rN8qs_PNG/7EpisodeList_PC_Character.png")
+        item("The Remarried Empress","/en/fantasy/the-remarried-empress/list?title_no=2135","/20241227_121/1735266287793rN8qs_PNG/7EpisodeList_PC_Character.png"),
+        Work("I'm the Queen in This Life", "$ROOT/en/fantasy/im-the-queen-in-this-life/list?title_no=4886",
+            "WEBTOON", language = "en", category = "Webtoon", genres = listOf("Fantasy")),
+        Work("The Otherworldly Family Man", "$ROOT/en/fantasy/the-otherworldly-family-man/list?title_no=10750",
+            "WEBTOON", language = "en", category = "Webtoon", genres = listOf("Fantasy")),
+        Work("Callate dragona malvada, ya no quiero criar hijos contigo",
+            "https://zonatmo.org/library/manhua/32154/callate-dragona-malvada-ya-no-quiero-criar-hijos-contigo",
+            "ZonaTMO", language = "es", category = "Manhua", genres = listOf("Fantasy", "Romance"),
+            aliases = listOf("Shut Up, Malevolent Dragon! I Don’t Want to Have Any More Children With You"))
     )
     fun combine(discovered:List<Work>):List<Work> {
         val byUrl=discovered.associateBy{CatalogPolicy.canonical(it.url)}

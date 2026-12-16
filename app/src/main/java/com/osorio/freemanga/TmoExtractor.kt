@@ -14,7 +14,20 @@ private val zonaUpload = Regex("/view_uploads/\\d+/?")
 
 internal class TmoExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
     init { require(source.name=="ZonaTMO") }
-    override suspend fun search(query: String) = searchPublishedCatalog(query)
+    override suspend fun search(query: String) = if (query.isBlank()) catalog(null) else searchPage(query, null)
+    override suspend fun searchPage(query: String, cursor: String?): CatalogResult {
+        val url = source.root.toHttpUrl().newBuilder().addPathSegment("biblioteca")
+            .addQueryParameter("filter_by", "title").addQueryParameter("title", query.trim())
+            .addQueryParameter("page", cursor?.toIntOrNull()?.toString() ?: "1").build().toString()
+        val response = fetchPublic(client, url, "text/html", sameHostRedirects = true)
+        if (response.status != Status.OK) return CatalogResult(source, emptyList(), response.status, response.reason)
+        val doc = Jsoup.parse(response.body, response.finalUrl ?: url)
+        val works = zonaWorks(doc, source).filter { CatalogPolicy.titleMatches(it, query) }
+        val next = CatalogNavigation.next(doc, source, response.finalUrl ?: url)
+            ?.toHttpUrlOrNull()?.queryParameter("page")
+        return CatalogResult(source, works, if (works.isEmpty()) Status.EMPTY else Status.OK, next = next)
+    }
+
     override suspend fun metadata(work:Work):CatalogResult {
         val result=inspect(work)
         if(result.chapters.status in setOf(Status.BLOCKED,Status.ERROR))

@@ -31,7 +31,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
             var ok=cloudSources.isNotEmpty()
             // Continue the local directory even when cloud snapshots already exist.
             // One page per source per cycle, with persistent cursors and backoff.
-            val missing=Sources.all.map{it.name}.toSet()-cloudSources
+            val missing=Sources.primary.map{it.name}.toSet()-cloudSources
             if(wrapper.adapters.isNotEmpty()){
                 val cursors=applicationContext.getSharedPreferences("rotating-feed-cursors-v1",0)
                 for(adapter in wrapper.adapters){
@@ -122,7 +122,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                 }
                 val archive=store.searchWorks().groupBy{it.source}
                 val current=store.feedWorks().groupBy{it.source}
-                for(source in Sources.preferred){
+                for(source in Sources.primary){
                     val ranked=archive[source.name].orEmpty().filter{DiscoveryRanking.score(it)>0}
                     if(ranked.isEmpty())continue
                     val next=DiscoveryRanking.window(ranked,current[source.name].orEmpty(),rotation,limit=300,previous=previousFeed[source.name].orEmpty())

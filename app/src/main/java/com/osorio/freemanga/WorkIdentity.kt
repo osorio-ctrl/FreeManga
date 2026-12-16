@@ -42,7 +42,7 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
         val groups=originals.indices.groupBy{root(it)}.values
         works=groups.map{ids->
             val editions=ids.map{originals[it]}
-            val best=editions.sortedWith(compareByDescending<Work>{it.verified}
+            val best=editions.sortedWith(compareBy<Work>{it.source=="MangaVault"}.thenByDescending{it.verified}
                 .thenByDescending{DiscoveryLanguage.base(it.language)==preferredLanguage}
                 .thenByDescending{it.source=="ZonaTMO"}
                 .thenByDescending{it.cover!=null}

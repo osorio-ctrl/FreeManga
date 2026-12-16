@@ -138,13 +138,18 @@ internal class SearchHistory(context:Context){
     val language=LocalAppLanguage.current
     LaunchedEffect(active){if(!active){task?.cancel();onBusy(false)}}
     DisposableEffect(Unit){onDispose{task?.cancel();pendingFile?.delete()}}
-    val sections by produceState(emptyMap<String,List<Work>>(),index,query,visualMatches,language){
-        value=withContext(Dispatchers.Default){
-            val groups=index.searchSections(query).toMutableMap()
-            val visual=visualMatches.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
-            if(visual.isNotEmpty())groups["Coincidencias visuales aproximadas"]=CatalogPolicy.unique(visual)
-            groups
+    val matches by produceState(emptyList<Work>(), index, query, visualMatches) {
+        value = withContext(Dispatchers.Default) {
+            CatalogPolicy.unique(index.findTitles(query).takeIf { query.isNotBlank() }.orEmpty() + visualMatches)
         }
+    }
+    LaunchedEffect(community, query, language) {
+        val state = community ?: return@LaunchedEffect
+        state.queryGroups = emptyList()
+        if (CatalogPolicy.titleKey(query).length < 3) return@LaunchedEffect
+        delay(400)
+        state.queryGroups = GroupsRepository.groups(language, null, name = query.trim().take(100)).items
+            .map { it.copy(banner = null, avatar = null, works = emptyList()) }
     }
     val vertical=rememberLazyListState()
     val latestMore by rememberUpdatedState(onMore)
@@ -206,24 +211,13 @@ internal class SearchHistory(context:Context){
                     }
                 }else{
                     if(community!=null){communitySearchResults(community,query,ink)}else{
-                    item{Text(tr("Resultados")+" · "+sections.values.flatten().distinctBy(CatalogStore::workKey).size,color=ink)}
-                    sections.forEach{(name,works)->
-                        item("heading:"+name){Text(tr(name)+" · "+works.size,color=ink,style=MaterialTheme.typography.titleMedium)}
-                        val lanes=if(works.size>3)2 else 1
-                        for(lane in 0 until lanes){
-                            item("lane:"+name+":"+lane){
-                                val row=works.filterIndexed{i,_->i%lanes==lane}
-                                val state=rememberLazyListState()
-                                LaunchedEffect(state,query){
-                                    snapshotFlow{state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset}.collect{(i,offset)->
-                                        val info=state.layoutInfo
-                                        if((i>0||offset>0)&&canMore&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-3}==true)latestMore()
-                                    }
-                                }
-                                LazyRow(state=state,horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                                    items(row,key=CatalogStore::workKey){w->WorkCover(w,Modifier.width(112.dp).height(160.dp),isSaved(w),{onOpen(w)},{onSave(w)})}
-                                }
+                    item { Text(tr("Resultados") + " · " + matches.size, color = ink) }
+                    items(matches.chunked(3), key = { row -> "result:" + CatalogStore.workKey(row.first()) }) { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            row.forEach { work ->
+                                WorkCover(work, Modifier.weight(1f).aspectRatio(.70f), isSaved(work), { onOpen(work) }, { onSave(work) })
                             }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                     }

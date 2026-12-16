@@ -225,7 +225,8 @@ class MainActivity : ComponentActivity() {
         visualMatches=emptyList()
     }
     val discoveryWrapper=remember(language,enabledContent){WrapperExtractor(java.io.File(context.cacheDir,"catalog-http-"+language),language,enabledContent)}
-    val discoverySources=remember(language){Sources.preferred.filter{DiscoveryLanguage.sourceAllowed(it,language)}}
+    val discoverySources = Sources.primary
+    val searchWrapper = remember(enabledContent) { WrapperExtractor(enabledContent = enabledContent) }
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
     var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
     var popularWorks by remember(language){mutableStateOf<List<Work>>(emptyList())}
@@ -240,28 +241,28 @@ class MainActivity : ComponentActivity() {
     val persistPage:suspend (CatalogResult)->Unit={page->
         if(page.status==Status.OK&&page.works.isNotEmpty())withContext(Dispatchers.IO+kotlinx.coroutines.NonCancellable){store.save(page)}
     }
-    val feedSession=remember(language,enabledContent){LiveCatalogSession(discoverySources,null,discoveryWrapper::discoveryPage,onPage=persistPage)}
+    val feedSession=remember(language,enabledContent){LiveCatalogSession(discoverySources,null,searchWrapper::discoveryPage,onPage=persistPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
     val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
         value=withContext(Dispatchers.Default){
             val blockedKeys=searchArchive.filter(PublishedExternalReader::excluded).map{CatalogPolicy.canonical(it.url)}.toHashSet()
-            val visible=applyCorrections(feedSeed+feedBatch.works).filter{CatalogPolicy.canonical(it.url) !in blockedKeys}
-            val matching=visible.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
-            val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
-            val extra=if(matching.size<300)DiscoveryRanking.ordered(archive.filter{CatalogPolicy.canonical(it.url) !in blockedKeys}).take(600) else emptyList()
-            CatalogLocalIndex(visible+extra,language,true,enabledContent)
+            val visible = applyCorrections(feedSeed + feedBatch.works)
+                .filter { it.source != "MangaVault" && CatalogPolicy.canonical(it.url) !in blockedKeys }
+            val localized = visible.mapNotNull { DiscoveryLanguage.discoveryProject(it, language) }
+            val fallback = if (localized.size < 24) DiscoveryRanking.ordered(visible.filterNot(PublishedExternalReader::excluded)).take(120) else emptyList()
+            CatalogLocalIndex(localized + fallback, language, false, enabledContent).also { it.shelves }
         }
     }
     val requested=if(search&&!groupSearch)query.trim() else ""
-    val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage,onPage=persistPage)}
+    val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(Sources.preferred,requested,searchWrapper::discoveryPage,onPage=persistPage)}
     LaunchedEffect(search,groupSearch,query){
         val active=search&&!groupSearch
         searchResume.edit().putBoolean("active",active).putString("query",if(active)query.take(180)else "").apply()
     }
     LaunchedEffect(requested,language){
         if(CatalogPolicy.titleKey(requested).length>=3){
-            delay(1000)
+            delay(2500)
             BackgroundTitleSearch.enqueue(context.applicationContext,requested,language)
         }
     }
@@ -270,20 +271,13 @@ class MainActivity : ComponentActivity() {
     val allLanguageIndex by produceState(CatalogLocalIndex(emptyList()),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
         value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language)}
     }
-    val archiveIndex by produceState(CatalogLocalIndex(emptyList(),language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
-        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language,true,enabledContent)}
-    }
-    val searchIndex by produceState(archiveIndex,archiveIndex,allLanguageIndex,searchBatch.works,language,requested,enabledContent){
-        value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
-            val local=archiveIndex.findDiscovery(requested).flatMap{archiveIndex.identity.editions(it)}
-            val equivalents=allLanguageIndex.findTitles(requested).take(24).flatMap{known->
-                allLanguageIndex.identity.editions(known).mapNotNull{edition->
-                    DiscoveryLanguage.discoveryProject(edition,language)?.let{localized->
-                        localized.copy(aliases=(localized.aliases+known.title+known.aliases).filter{it!=localized.title}.distinct())
-                    }
-                }
-            }
-            CatalogLocalIndex(local+equivalents+searchBatch.works,language,true,enabledContent)
+    val archiveIndex = allLanguageIndex
+    val searchIndex by produceState(archiveIndex, archiveIndex, searchBatch.works, language, requested, enabledContent) {
+        value = if (requested.isBlank()) homeIndex else withContext(Dispatchers.Default) {
+            val local = archiveIndex.findTitles(requested).take(180).flatMap { archiveIndex.identity.editions(it) }
+            val matched = (local + searchBatch.works).filterNot(PublishedExternalReader::excluded)
+            val primary = matched.filterNot { it.source == "MangaVault" }
+            CatalogLocalIndex(primary.ifEmpty { matched }, language, false, enabledContent)
         }
     }
     fun isSaved(w:Work)=remote.any{CatalogStore.workKey(it)==CatalogStore.workKey(w)&&DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(w.language)}
@@ -292,10 +286,9 @@ class MainActivity : ComponentActivity() {
         persistRemote()
     }
     LaunchedEffect(catalogRevision,language){
-        feedSeed=withContext(Dispatchers.IO){
-            CatalogCloud(context.applicationContext,store).seedBundled()
-            StarterCatalog.combine(store.feedWorks())
-        }
+        feedSeed = withContext(Dispatchers.IO) { StarterCatalog.combine(store.feedWorks()) }
+        withContext(Dispatchers.IO) { CatalogCloud(context.applicationContext,store).seedBundled() }
+        feedSeed = withContext(Dispatchers.IO) { StarterCatalog.combine(store.feedWorks()) }
         searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
     }
     // Fetch actual rankings for the selected language, including MangaDex's
@@ -330,7 +323,7 @@ class MainActivity : ComponentActivity() {
         liveScope.launch{
             try{
                 feedBatch=feedSession.next{feedBatch=it}
-                 searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
+
             }finally{feedLoading=false}
         }
     }
@@ -356,10 +349,6 @@ class MainActivity : ComponentActivity() {
                     delay(650)
                     searchBatch=searchSession.next{searchBatch=it}
                 }
-            }
-            val found=searchBatch.works
-            if(found.isNotEmpty()){
-                 searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
             }
         }finally{searchingSources=false}
     }
@@ -421,7 +410,6 @@ class MainActivity : ComponentActivity() {
     var targetNumber by remember { mutableStateOf<String?>(null) }
     var indexAttempt by remember { mutableIntStateOf(0) }
     var readerAttempt by remember { mutableIntStateOf(0) }
-    var vaultResolution by remember(readingChapter,readerAttempt){mutableStateOf<ReaderResult?>(null)}
     var indexResolving by remember(selectedWork,indexAttempt){mutableStateOf(selectedWork!=null)}
     val chapterReader = remember { ChapterReader() }
     val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
@@ -450,6 +438,12 @@ class MainActivity : ComponentActivity() {
             dismissButton={TextButton(enabled=!deletingHistory,onClick={deleteHistoryWork=null}){Text(tr("Cancelar"))}})
     }
     fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
+        if (chapter == null && work.source == "MangaVault") {
+            val alternate = (StarterCatalog.works + allLanguageIndex.identity.editions(work) + searchIndex.identity.editions(work))
+                .firstOrNull { it.source != "MangaVault" && DiscoveryLanguage.base(it.language) == DiscoveryLanguage.base(work.language) &&
+                    DiscoveryLanguage.samePublishedTitle(work, it) }
+            if (alternate != null) { selectBook(alternate, null, number); return }
+        }
         if (selectedWork == work && chapter == null) return
         targetNumber = number
         readerLanguage=null;readerLanguageLoading=false;multilingualIndex=null
@@ -591,8 +585,21 @@ class MainActivity : ComponentActivity() {
             }
             if(!tryIndexes(known))tryIndexes(findReaderEditions(inspection.work,target))
         }
-        if(work.source=="MangaVault"&&readingChapter==null&&ReaderFallbackPolicy.needsIndex(chapterResult)){
-            vaultIndexDialog=inspection.work
+        if (work.source == "MangaVault" && ReaderFallbackPolicy.needsIndex(chapterResult)) {
+            val target = DiscoveryLanguage.base(work.language).ifBlank { "es" }
+            val candidates = findReaderEditions(work, target).filterNot { it.source == "MangaVault" }
+            for (edition in candidates) {
+                val alternate = inspectEdition(edition)
+                val rows = chapterLanguage(alternate.chapters.chapters, edition, target)
+                if (rows.size <= chapterResult?.chapters.orEmpty().size) continue
+                val previous = readingChapter?.number
+                chapterResult = alternate.chapters.copy(chapters = ChapterOrder.sorted(rows))
+                inspectedWork = alternate.work
+                if (previous == null) start(rows)
+                else rows.firstOrNull { ChapterOrder.numeric(it.number) == ChapterOrder.numeric(previous) }
+                    ?.takeIf { readingChapter?.source == "MangaVault" }?.let(::readChapter)
+                break
+            }
         }
         }finally{indexResolving=false}
     }
@@ -662,14 +669,13 @@ class MainActivity : ComponentActivity() {
             }
         }finally{readerLanguageLoading=false}
     }
-    LaunchedEffect(readingChapter,readerAttempt,vaultResolution) {
+    LaunchedEffect(readingChapter,readerAttempt) {
         val chapter=readingChapter?:return@LaunchedEffect
         val work=selectedWork?:return@LaunchedEffect
         // MangaVault's rendered-page resolver is asynchronous; its failure must enter
         // the very same cross-source fallback as every other reader.
         val startedAt=android.os.SystemClock.elapsedRealtime()
-        var result=if(isMangaVaultChapter(chapter))vaultResolution?:return@LaunchedEffect
-            else chapterReader.loadCached(chapter,force=readerAttempt>0)
+        var result = chapterReader.loadCached(chapter, force = readerAttempt > 0)
         var resolved=chapter
         var replacementIndex:ChapterResult?=null
         if(result.chapter?.pages.isNullOrEmpty()){
@@ -934,15 +940,6 @@ class MainActivity : ComponentActivity() {
             },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
-            loadingContent = if (chapter != null && isMangaVaultChapter(chapter)&&vaultResolution==null) {
-                {
-                    key(chapter, readerAttempt) {
-                        MangaVaultPageResolver(chapter) { result ->
-                            vaultResolution=result
-                        }
-                    }
-                }
-            } else null,
             onReadStarted = {
                 scope.launch {
                     val metadata=inspectedWork?.takeIf{it.source==work.source&&CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(work.url)}?.let{CatalogPolicy.mergeMetadata(work,it)}?:work
@@ -1098,7 +1095,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val works=index.works
     val requested=if(search)query else ""
     val matches by produceState(emptyList<Work>(),index,requested){
-        value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findDiscovery(requested)}
+        value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findTitles(requested)}
     }
     var genreFilter by rememberSaveable{mutableStateOf("")}
     var tagFilter by rememberSaveable{mutableStateOf("")}
@@ -1152,7 +1149,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val coverWidth=with(density){174.dp.roundToPx()}
     val coverHeight=with(density){205.dp.roundToPx()}
     DisposableEffect(coverContext,ranked,coverWidth,coverHeight,mixed,activePage){
-        val requests=if(mixed&&activePage)ranked.mapNotNull{w->
+        val requests=if(mixed&&activePage)ranked.take(3).mapNotNull{w->
             val data=bundledCover(w)?:w.cover?:return@mapNotNull null
             val request=coil.request.ImageRequest.Builder(coverContext)
                 .data(data).size(coverWidth,coverHeight).scale(coil.size.Scale.FILL)

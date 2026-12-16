@@ -49,12 +49,12 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         return true
     }
     // Local history of discovered metadata, independent of the latest feed window.
-    fun searchWorks():List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC LIMIT 72000",null).use{c->
+    fun searchWorks():List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC LIMIT 12000",null).use{c->
         buildList { while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}?.let{add(it)} }
     }
     fun feedWorks():List<Work>{
         val db=readableDatabase
-        return Sources.all.flatMap{source->
+        return Sources.primary.flatMap{source->
             val table=if(hasFeed(source))"rotating_feed" else "works"
             db.rawQuery("SELECT payload FROM "+table+" WHERE source=? ORDER BY seen DESC LIMIT 900",arrayOf(source.name)).use{c->
                 buildList<Work>{while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it)}?.let{add(it)}}

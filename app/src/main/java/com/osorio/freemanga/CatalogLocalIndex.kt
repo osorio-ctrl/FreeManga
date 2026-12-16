@@ -12,16 +12,18 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     }.values.filter{PublishedTitle.valid(it.title)&&(enabledContent==null||ContentVisibility.allows(it,enabledContent))}
     val identity=WorkIdentity(if(strictLanguage)merged.mapNotNull{DiscoveryLanguage.discoveryProject(it,preferredLanguage)} else merged,preferredLanguage)
     val works=DiscoveryRanking.ordered(identity.works)
-    val shelves:Map<String,List<Work>> = linkedMapOf<String,List<Work>>().apply{
+    val shelves:Map<String,List<Work>> by lazy { linkedMapOf<String,List<Work>>().apply{
         if(works.isNotEmpty())put("@all",works)
         putAll(GenreTags.groups(works))
         val untagged=works.filter{GenreTags.keys(it.genres).isEmpty()}
         if(untagged.isNotEmpty())put("@unknown",untagged)
     }
-    private val fields=works.map { w ->
+    }
+    private val fields by lazy { works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     }
-    private val titleKeys=works.map{w->(listOf(w.title)+w.aliases).map{CatalogPolicy.titleKey(it).take(240)}}
+    }
+    private val titleKeys by lazy { works.map{w->(listOf(w.title)+w.aliases).map{CatalogPolicy.titleKey(it).take(240)}} }
     fun searchSections(query:String):Map<String,List<Work>>{
         val q=CatalogPolicy.titleKey(query)
         if(q.isBlank())return emptyMap()

@@ -44,7 +44,8 @@ object Sources {
         val path=work.url.toHttpUrlOrNull()?.encodedPath?:return false
         return path.startsWith("/manga/")&&!Regex("(?i)/manga/(?:c|leer|reader|chapter)/.+").matches(path)
     }
-    val preferred=all.sortedBy{if(it.name=="ZonaTMO")0 else 1}
+    val preferred=all.sortedBy{when(it.name){"ZonaTMO"->0;"MangaVault"->2;else->1}}
+    val primary = preferred.filterNot { it.name == "MangaVault" }
     fun host(url: String): String? = runCatching {
         val u = URI(url)
         if (u.scheme != "https" || u.userInfo != null || u.port !in listOf(-1, 443)) null
@@ -477,7 +478,7 @@ internal interface CatalogExtractor {
     suspend fun catalog(cursor: String?): CatalogResult = search("")
     // A source may implement native public search pagination. Otherwise follow its published catalog.
     suspend fun searchPage(query:String,cursor:String?):CatalogResult =
-        catalog(cursor).let{it.copy(works=it.works.filter{w->CatalogPolicy.discoveryMatches(w,query)})}
+        catalog(cursor).let{it.copy(works=it.works.filter{w->CatalogPolicy.titleMatches(w,query)})}
     suspend fun metadata(work:Work):CatalogResult=CatalogResult(source,emptyList(),Status.EMPTY,"No metadata adapter")
     suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
     suspend fun featured():CatalogResult=popular()
@@ -574,34 +575,39 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
     private val webtoonDirectories=java.util.concurrent.ConcurrentHashMap<String,Pair<Long,List<Work>>>()
     override suspend fun searchPage(query:String,cursor:String?):CatalogResult{
         if(source.name!="WEBTOON")return super.searchPage(query,cursor)
-        // Search official published directories independently of the rotating feed.
-        // Genres are only discovery partitions; final scoring uses title/aliases only.
-        val genres=listOf("fantasy","romance","action","drama","comedy","slice-of-life","superhero","sci-fi","thriller","supernatural","mystery","sports","historical","heartwarming","horror","graphic-novel")
-        val languages=discoveryLanguage?.let{if(it=="pt")listOf("pt","pt-br")else listOf(it)}?:listOf("en","es","pt","pt-br","fr","de","id","th","zh-hant")
-        val paths=languages.map{"${source.root}$it/originals"}+languages.flatMap{lang->genres.map{"${source.root}$lang/genres/$it"}}
-        val start=cursor?.toIntOrNull()?.coerceAtLeast(0)?:0
-        if(start>=paths.size)return CatalogResult(source,emptyList(),Status.EMPTY)
-        val selected=if(start==0)listOf(0,languages.size) else listOf(start)
-        val matches=mutableListOf<Work>();var accessible=0;var reason:String?=null;var failure=Status.ERROR
-        for(i in selected.filter{it<paths.size}){
-            val url=paths[i]
-            val now=System.currentTimeMillis()
-            val cached=webtoonDirectories[url]?.takeIf{now-it.first<30*60*1000}
-            val rows=if(cached!=null)cached.second else {
-                val result=fetchPublic(client,url,"text/html",12_000_000L,sameHostRedirects=true)
-                if(result.status!=Status.OK){
-                    reason=result.reason;failure=result.status
-                    if(result.status==Status.BLOCKED)return CatalogResult(source,matches,if(accessible>0)Status.OK else failure,reason)
-                    continue
-                }
-                parse(result.body,source,"",result.finalUrl?:url).also{webtoonDirectories[url]=now to it}
+        if (cursor != null) return CatalogResult(source, emptyList(), Status.EMPTY)
+        val languages = listOfNotNull(discoveryLanguage, "en", "es").distinct()
+        val best = mutableListOf<Work>()
+        var success = false
+        var last: Fetch? = null
+        for (language in languages) {
+            val url = source.root.toHttpUrl().newBuilder().addPathSegment(language).addPathSegment("search")
+                .addQueryParameter("keyword", query.replace('’', '\'').trim()).build().toString()
+            val response = fetchPublic(client, url, "text/html", sameHostRedirects = true)
+            last = response
+            if (response.status == Status.BLOCKED) break
+            if (response.status != Status.OK) continue
+            success = true
+            val doc = Jsoup.parse(response.body, response.finalUrl ?: url)
+            best += doc.select("a._card_item[href]").mapNotNull { card ->
+                val url = card.absUrl("href")
+                val title = card.selectFirst(".title, .subj, .title_name")?.text() ?: return@mapNotNull null
+                if (!EpisodeIndex.isSeriesLink(url, source) || !PublishedTitle.valid(title)) return@mapNotNull null
+                Work(title, url, source.name, card.selectFirst("img")?.let(PublishedImages::imageUrl), language,
+                    category = "Webtoon").takeIf { CatalogPolicy.titleMatches(it, query) }
             }
-            accessible++
-            matches+=rows.filter{CatalogPolicy.discoveryMatches(it,query)}
-            if(i!=selected.last())delay(650)
         }
-        val next=(start+1).let{if(it==languages.size)it+1 else it}.takeIf{it<paths.size}
-        return CatalogResult(source,CatalogPolicy.unique(matches),if(accessible>0)Status.OK else failure,reason,next=next?.toString())
+        if (best.isEmpty() && success) {
+            // The publisher's search sometimes misses typos that the local matcher accepts.
+            for (language in languages.take(2)) {
+                val url = "${source.root}$language/originals"
+                val page = fetchPublic(client, url, "text/html", sameHostRedirects = true)
+                if (page.status == Status.OK) best += parse(page.body, source, "", page.finalUrl ?: url)
+                    .filter { CatalogPolicy.titleMatches(it, query) }
+            }
+        }
+        val status = if (success) { if (best.isEmpty()) Status.EMPTY else Status.OK } else last?.status ?: Status.ERROR
+        return CatalogResult(source, CatalogPolicy.unique(best), status, if (success) null else last?.reason)
     }
     override suspend fun metadata(work:Work)=publicWorkMetadata(client,source,work)
     override suspend fun popular():CatalogResult{
@@ -741,25 +747,8 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
     override val source = Sources.all.first { it.name == "MangaDex" }
     override suspend fun search(query: String) = page(query, 0)
     override suspend fun searchPage(query:String,cursor:String?):CatalogResult{
-        // Native title search first; also scan the real ranked directory for metadata matches.
-        // The independent cursor keeps exact-title pagination available.
-        val parts=cursor?.split(":")
-        val titleOffset=parts?.getOrNull(0)?.toIntOrNull()?:if(cursor==null)0 else -1
-        val browseOffset=parts?.getOrNull(1)?.toIntOrNull()?:if(cursor==null)0 else -1
-        val title=if(titleOffset>=0)page(query,titleOffset) else null
-        if(title?.status==Status.BLOCKED)return title
-        if(title!=null&&browseOffset>=0)delay(650)
-        val browse=if(browseOffset>=0){
-            val actualOffset=(browseOffset/2)*100
-            page("",actualOffset,if(browseOffset%2==0)"latestUploadedChapter" else "followedCount")
-        }else null
-        val rows=DiscoveryRanking.combine(title?.works.orEmpty()+browse?.works.orEmpty())
-            .filter{CatalogPolicy.discoveryMatches(it,query)}
-        val nextTitle=title?.next?.toIntOrNull()?:-1
-        val nextBrowse=if(browse!=null&&(browse.next!=null||browseOffset%2==0)&&browse.status==Status.OK)browseOffset+1 else -1
-        val next=if(nextTitle>=0||nextBrowse>=0)"$nextTitle:$nextBrowse" else null
-        val accessible=listOfNotNull(title,browse).any{it.status==Status.OK||it.status==Status.EMPTY}
-        return CatalogResult(source,rows,if(accessible)Status.OK else title?.status?:browse?.status?:Status.EMPTY,next=next)
+        val offset = cursor?.substringBefore(':')?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        return page(query, offset).let { it.copy(works = it.works.filter { work -> CatalogPolicy.titleMatches(work, query) }) }
     }
     override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
     override suspend fun popular()=page("",0,"followedCount")
@@ -955,7 +944,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         return limit.withPermit {
             try{
                 val result=if(query==null)adapter.catalog(cursor) else adapter.searchPage(query,cursor)
-                val localized=if(discoveryLanguage==null)result.works else result.works.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)}
+                val localized = if (discoveryLanguage == null || query != null) result.works else result.works.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)}
                 result.copy(works=localized.filter{enabledContent==null||ContentVisibility.allows(it,enabledContent)})
             }
             catch(e:CancellationException){throw e}
@@ -967,7 +956,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         // Never translate a title literally and treat it as a published edition.
         val resolved=TitleResolver.resolve(work,known,client)
         val existing=(listOf(resolved)+known).filter{EditionCompatibility.sameWork(resolved,it)||DiscoveryLanguage.samePublishedTitle(resolved,it)}
-        val discovered=adapters.filter{discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage)}.map{adapter->async{
+        val discovered=adapters.filter{it.source.name!="MangaVault" && (discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage))}.map{adapter->async{
             limit.withPermit{
                 val result=mutableListOf<Work>()
                 // Give each source its own budget. Keep matches even when later searches time out.
@@ -986,7 +975,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         DiscoveryRanking.combine(existing+discovered)
     }
     internal suspend fun discoveryRankings():List<Work> = supervisorScope{
-        adapters.filter{discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage)}.map{adapter->async{
+        adapters.filter{it.source.name!="MangaVault" && (discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage))}.map{adapter->async{
             limit.withPermit{
                 try{
                     val rows=adapter.featured().works

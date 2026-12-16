@@ -64,6 +64,7 @@ internal class CommunitySearchState{
     var groups by mutableStateOf<List<CommunityGroup>>(emptyList())
     var posts by mutableStateOf<List<CommunityPost>>(emptyList())
     var loading by mutableStateOf(false)
+    var queryGroups by mutableStateOf<List<CommunityGroup>>(emptyList())
     var hasMore by mutableStateOf(false)
     var requestMore:()->Unit={}
     var openGroup:(CommunityGroup)->Unit={}
@@ -124,8 +125,8 @@ internal object GroupsRepository {
             Work(title.take(240),url,"ZonaTMO",image(img),"es",category=path.split('/').getOrNull(2).orEmpty())
         }.distinctBy{CatalogPolicy.canonical(it.url)}.take(30)
     }
-    suspend fun groups(language:String,cursor:String?):CommunityPage<CommunityGroup>{
-        if(language=="es"){
+    suspend fun groups(language:String,cursor:String?,name:String?=null):CommunityPage<CommunityGroup>{
+        if(language=="es" && name==null){
             val url=cursor?:"https://zonatmo.org/groups"
             if(Sources.host(url)!="zonatmo.org"||url.toHttpUrlOrNull()?.encodedPath?.trimEnd('/')!="/groups")return CommunityPage(emptyList(),null,Status.ERROR)
             val r=get(url)
@@ -141,7 +142,8 @@ internal object GroupsRepository {
         }
         val offset=cursor?.toIntOrNull()?.coerceAtLeast(0)?:0
         val url="https://api.mangadex.org/group".toHttpUrl().newBuilder().addQueryParameter("limit","30")
-            .addQueryParameter("offset",offset.toString()).addQueryParameter("order[createdAt]","desc").build().toString()
+            .addQueryParameter("offset",offset.toString()).addQueryParameter("order[createdAt]","desc")
+            .apply { if (!name.isNullOrBlank()) addQueryParameter("name", name) }.build().toString()
         val r=get(url,"application/json")
         if(r.status!=Status.OK)return CommunityPage(emptyList(),null,r.status)
         return runCatching{
@@ -149,7 +151,7 @@ internal object GroupsRepository {
             val items=rows.objects().mapNotNull{row->
                 val id=row.optString("id");val a=row.optJSONObject("attributes")?:return@mapNotNull null
                 val langs=a.optJSONArray("focusedLanguages")?.let{ar->(0 until ar.length()).map{ar.optString(it)}}.orEmpty()
-                if(!uuid.matches(id)||a.optString("name").isBlank()||(langs.isNotEmpty()&&langs.none{DiscoveryLanguage.base(it)==language}))return@mapNotNull null
+                if(!uuid.matches(id)||a.optString("name").isBlank()||(name==null&&langs.isNotEmpty()&&langs.none{DiscoveryLanguage.base(it)==language}))return@mapNotNull null
                 CommunityGroup(a.optString("name"),"https://mangadex.org/group/$id","MangaDex",description=a.optString("description").takeIf{it!="null"}.orEmpty())
             }
             val next=(offset+rows.length()).takeIf{rows.length()>0&&it<json.optInt("total")}
@@ -366,14 +368,14 @@ internal object GroupsRepository {
     }
     SideEffect{
         communitySearch?.let{state->
-            state.groups=verifiedGroups;state.posts=verifiedPosts
+            state.groups = (groups + followed).distinctBy { it.url }
+                .filter { ContentVisibility.groupAllowed(it.name + " " + it.description, enabledContent) }
+                .map { group -> if (CommunityVisibility.allows(hydrated[group.url] ?: group, enabledContent)) group
+                    else group.copy(banner = null, avatar = null, works = emptyList()) }
+            state.posts=verifiedPosts
             state.loading=loading||pending.isNotEmpty()
-            state.hasMore=moreGroups||morePosts||groups.any{it.url !in hydrated}
-            state.requestMore={
-                val waiting=groups.filter{it.url !in hydrated&&it.url !in pending}
-                if(waiting.isNotEmpty()&&pending.size<4)hydrate(waiting.take(6-pending.size))
-                else if(pending.isEmpty())load()
-            }
+            state.hasMore=moreGroups||morePosts
+            state.requestMore={load()}
             state.openGroup={officialPage=it.url}
             state.openPost={selected=it}
         }
@@ -577,9 +579,12 @@ internal object GroupsRepository {
 }
 
 internal fun LazyListScope.communitySearchResults(state:CommunitySearchState,query:String,ink:androidx.compose.ui.graphics.Color){
-    val q=CatalogPolicy.searchKey(query)
-    val groups=state.groups.filter{CatalogPolicy.searchKey(it.name+" "+it.description).contains(q)}
-    val posts=state.posts.filter{CatalogPolicy.searchKey(it.title+" "+it.body+" "+it.author).contains(q)}
+    val q = CatalogPolicy.titleKey(query)
+    fun score(title: String) = CatalogPolicy.titleScoreKeys(listOf(CatalogPolicy.titleKey(title)), q)
+    val groups = (state.groups + state.queryGroups).distinctBy { it.url }
+        .map { it to score(it.name) }.filter { it.second > 0 }.sortedByDescending { it.second }.map { it.first }
+    val posts = state.posts.filter { score(it.title) > 0 || score(it.author) > 0 ||
+        (q.length >= 3 && CatalogPolicy.titleKey(it.body).contains(q)) }
     item("community-count"){Text(tr("Resultados")+" · "+(groups.size+posts.size),color=ink)}
     if(groups.isNotEmpty()){
         item("community-groups"){Text(tr("Grupos"),color=ink,style=MaterialTheme.typography.titleMedium)}

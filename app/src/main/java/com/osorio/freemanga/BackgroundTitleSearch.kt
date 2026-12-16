@@ -21,7 +21,7 @@ class BackgroundTitleSearch(context:Context,params:WorkerParameters):CoroutineWo
         var failed=false
         var remaining=false
         try{
-            for(source in Sources.preferred.filter{DiscoveryLanguage.sourceAllowed(it,language)}){
+            for(source in Sources.primary.filter{DiscoveryLanguage.sourceAllowed(it,language)}){
                 val prefix=key+":"+source.name
                 if(prefs.getBoolean(prefix+":done",false)){
                     if(System.currentTimeMillis()-prefs.getLong(prefix+":finished",0L)<TimeUnit.HOURS.toMillis(24))continue
@@ -72,7 +72,7 @@ class BackgroundTitleSearch(context:Context,params:WorkerParameters):CoroutineWo
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setInputData(workDataOf("query" to q,"language" to language))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.MINUTES).build()
-            WorkManager.getInstance(context).enqueueUniqueWork("title-search-"+key(q,language),ExistingWorkPolicy.KEEP,request)
+            WorkManager.getInstance(context).enqueueUniqueWork("active-title-search",ExistingWorkPolicy.REPLACE,request)
         }
     }
 }

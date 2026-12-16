@@ -175,20 +175,18 @@ internal class WorkCommentState{
     state.official?.let{url->OfficialCommunityDialog(url,extraHost=Sources.host(url)){state.official=null}}
     return state
 }
-@Composable internal fun WorkCommentsDialog(work:Work,known:List<Work>,onClose:()->Unit){
-    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
-        Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surface){
-            val state=rememberWorkComments(work,known)
-            val scope=rememberCoroutineScope()
-            val language=LocalAppLanguage.current
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp,vertical=8.dp)){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text(tr("Comentarios"),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-                    IconButton(onClick=onClose){Icon(Icons.Outlined.Close,tr("Cerrar"))}
-                }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    workComments(state,scope,language,work)
-                }
+@Composable internal fun WorkCommentsPanel(work: Work, known: List<Work>, onClose: () -> Unit) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        val state = rememberWorkComments(work, known)
+        val scope = rememberCoroutineScope()
+        val language = LocalAppLanguage.current
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, tr("Cerrar")) }
+                Text(tr("Comentarios"), style = MaterialTheme.typography.titleLarge)
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                workComments(state, scope, language, work)
             }
         }
     }

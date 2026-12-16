@@ -18,17 +18,22 @@ internal class LiveCatalogSession(
     private val positions=sources.associateWith{Cursor()}
     private val records=linkedMapOf<String,Work>()
     private val lock=Mutex()
+    private var rounds = 0
     data class Batch(val works:List<Work>,val hasMore:Boolean,val unavailable:Int,val capped:Boolean)
     suspend fun next(onPartial:suspend (Batch)->Unit = {}):Batch=lock.withLock {
         if(records.size>=maxRecords)return@withLock snapshot()
-        val pending=positions.filterValues{!it.ended&&!it.failed}.keys.toList()
+        val available = positions.filterValues { !it.ended && !it.failed }.keys
+        val primary = available.filterNot { it.name == "MangaVault" }
+        val vault = available.filter { it.name == "MangaVault" && query != null && records.isEmpty() }
+        val pending = if (primary.isEmpty() || rounds >= 2) primary + vault else primary
+        rounds++
         fun accept(source:Source,page:CatalogResult){
             val cursor=positions.getValue(source)
             if(page.status!=Status.OK&&page.status!=Status.EMPTY){cursor.failed=true;return}
             cursor.visited.add(cursor.next)
             for(work in page.works){
                 if(work.source!=source.name||!Sources.isCatalogWork(work)||work.title.isBlank())continue
-                if(query!=null&&!CatalogPolicy.discoveryMatches(work,query))continue
+                if(query!=null&&!CatalogPolicy.titleMatches(work,query))continue
                 val key=CatalogPolicy.canonical(work.url)
                 val old=records[key]
                 if(old!=null)records[key]=CatalogPolicy.mergeMetadata(old,work)
@@ -46,8 +51,9 @@ internal class LiveCatalogSession(
                 val page=try{fetch(s,query,positions.getValue(s).next)}
                     catch(e:CancellationException){throw e}
                     catch(_:Exception){CatalogResult(s,emptyList(),Status.ERROR,"Source failure")}
-                onPage(page)
                 results.send(s to page)
+                try { onPage(page) } catch (e: CancellationException) { throw e } catch (_: java.io.IOException) { }
+                  catch (_: RuntimeException) { }
             }}
             repeat(pending.size){val (source,page)=results.receive();accept(source,page);onPartial(snapshot())}
             results.close()
@@ -55,6 +61,8 @@ internal class LiveCatalogSession(
         snapshot()
     }
     private fun snapshot()=Batch(records.values.toList(),
-        records.size<maxRecords&&positions.values.any{!it.ended&&!it.failed},
+        records.size < maxRecords && positions.any { (source, cursor) ->
+            !cursor.ended && !cursor.failed && (source.name != "MangaVault" || (query != null && records.isEmpty()))
+        },
         positions.values.count{it.failed},records.size>=maxRecords)
 }
