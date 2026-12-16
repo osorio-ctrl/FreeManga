@@ -103,7 +103,8 @@ class MainActivity : ComponentActivity() {
             SideEffect {
                 val background = animatedTheme.background.toArgb()
                 val bars = if (theme.dark) SystemBarStyle.dark(background) else SystemBarStyle.light(background, background)
-                enableEdgeToEdge(bars, bars)
+                enableEdgeToEdge(if(theme.dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT), bars)
+                if(android.os.Build.VERSION.SDK_INT>=29)window.isStatusBarContrastEnforced=false
             }
             CompositionLocalProvider(LocalReaderTheme provides animatedTheme, LocalThemeGradient provides gradient, LocalAppLanguage provides language) {
                 MaterialTheme(colorScheme = animatedTheme.colorScheme()) {
@@ -606,7 +607,7 @@ class MainActivity : ComponentActivity() {
     val showSearchBar=tab==0&&pager.settledPage in 0..1
     val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
     Box(Modifier.fillMaxSize()){
-    Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp).clearAndSetSemantics{} else Modifier),containerColor=Cream,bottomBar={
+    Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp).clearAndSetSemantics{} else Modifier),containerColor=Cream,contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom),bottomBar={
         Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()){
             Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
             Row(Modifier.fillMaxWidth().pointerInput(pager){
@@ -651,6 +652,7 @@ class MainActivity : ComponentActivity() {
                     6->ClubsScreen(active=pager.settledPage==6,isSaved=::isSaved,onWork={selectBook(it)},onSave=::toggleWork,onSettings={settings=true})
                     else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)){
+                        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
                         Spacer(Modifier.height(48.dp))
                         if(page==5||page==6)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
                             Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
@@ -684,7 +686,7 @@ class MainActivity : ComponentActivity() {
             }
             ProgressiveTabBackdrop(tabsBackdrop,Modifier.align(Alignment.TopCenter))
             Crossfade(targetState=tab,animationSpec=tween(180),label="menu tabs",
-                modifier=Modifier.align(Alignment.TopCenter)){group->
+                modifier=Modifier.align(Alignment.TopCenter).statusBarsPadding()){group->
                 val labels=NavigationPages.labels[group]
                 val first=NavigationPages.starts[group]
                 TabRow(selectedTabIndex=(pager.currentPage-first).coerceIn(0,labels.lastIndex),
@@ -878,7 +880,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
  * No opaque tab surface or rectangular bottom edge. */
 @Composable private fun ProgressiveTabBackdrop(backdrop:GraphicsLayer,modifier:Modifier=Modifier){
     val theme=LocalReaderTheme.current
-    Box(modifier.fillMaxWidth().height(84.dp).graphicsLayer{
+    val statusHeight=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(modifier.fillMaxWidth().height(84.dp+statusHeight).graphicsLayer{
         compositingStrategy=CompositingStrategy.Offscreen
     }.drawWithContent{
         drawContent()
@@ -1006,7 +1009,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         }
     }else{
         LazyColumn(Modifier.fillMaxSize().then(if(mixed)Modifier.nestedScroll(gardenScroll) else Modifier),
-            state=shelfScroll,contentPadding=PaddingValues(top=if(mixed)0.dp else 52.dp,bottom=84.dp),
+            state=shelfScroll,contentPadding=PaddingValues(top=if(mixed)0.dp else 52.dp+WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),bottom=84.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
             if(search)item("search"){
                 AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){

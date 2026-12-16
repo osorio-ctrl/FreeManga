@@ -336,7 +336,7 @@ internal object GroupsRepository {
             if(!loading&&filter=="Todos"&&(moreGroups||morePosts)&&last>=entries.size-10)load()
         }
     }
-    LazyColumn(Modifier.fillMaxSize(),state=list,contentPadding=PaddingValues(start=16.dp,end=16.dp,top=56.dp,bottom=26.dp),
+    LazyColumn(Modifier.fillMaxSize(),state=list,contentPadding=PaddingValues(start=16.dp,end=16.dp,top=56.dp+WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),bottom=26.dp),
         verticalArrangement=Arrangement.spacedBy(16.dp)){
         item("controls"){
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
