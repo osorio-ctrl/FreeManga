@@ -226,7 +226,7 @@ internal object GroupsRepository {
     }
 }
 
-@Composable internal fun ClubsScreen(active:Boolean,isSaved:(Work)->Boolean,onWork:(Work)->Unit,onSave:(Work)->Unit,onSettings:()->Unit){
+@Composable internal fun ClubsScreen(enabledContent:Set<String> = emptySet(),active:Boolean,isSaved:(Work)->Boolean,onWork:(Work)->Unit,onSave:(Work)->Unit,onSettings:()->Unit){
     val context=LocalContext.current
     val language=LocalAppLanguage.current
     val prefs=remember{context.getSharedPreferences("followed-clubs",0)}
@@ -322,7 +322,7 @@ internal object GroupsRepository {
         }
     }
     LaunchedEffect(active,language){if(active&&visitedGroups.isEmpty())load()}
-    val visibleGroups=if(filter=="Seguidos")followed.filter{it.name.contains(query,true)} else groups.filter{it.name.contains(query,true)}
+    val visibleGroups=(if(filter=="Seguidos")followed else groups).filter{it.name.contains(query,true)&&ContentVisibility.groupAllowed(it.name,enabledContent)}
     val visiblePosts=if(filter=="Seguidos")emptyList() else posts.filter{query.isBlank()||(it.title+" "+it.body+" "+it.author).contains(query,true)}
     val entries=buildList<Any>{
         val count=maxOf(visibleGroups.size,visiblePosts.size)
@@ -362,8 +362,9 @@ internal object GroupsRepository {
                         IconButton(onClick={toggle(group)}){Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,tr(if(saved)"Dejar de seguir" else "Seguir grupo"))}
                     }
                     if(group.description.isNotBlank())Text(group.description,style=MaterialTheme.typography.bodySmall,maxLines=3)
-                    if(group.works.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                        items(group.works,key=CatalogStore::workKey){w->WorkCover(w,Modifier.width(104.dp).height(148.dp),isSaved(w),{onWork(w)},{onSave(w)})}
+                    val allowedWorks=group.works.filter{ContentVisibility.allows(it,enabledContent)}
+                    if(allowedWorks.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                        items(allowedWorks,key=CatalogStore::workKey){w->WorkCover(w,Modifier.width(104.dp).height(148.dp),isSaved(w),{onWork(w)},{onSave(w)})}
                     }else if(!group.detailLoaded&&item.url !in hydrated){
                         Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
                             repeat(3){Box(Modifier.weight(1f).height(112.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant))}

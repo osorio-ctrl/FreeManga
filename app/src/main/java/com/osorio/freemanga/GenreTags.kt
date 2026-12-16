@@ -36,8 +36,8 @@ internal object GenreTags {
         "harem" to listOf("Harén","Harém","Harem","harem"),
         "reverse harem" to listOf("Harén inverso","Harém reverso","Reverse harem","harem inverso","harem reverso"),
         "ecchi" to listOf("Ecchi","Ecchi","Ecchi","etchi"),
-        "adult" to listOf("Adulto","Adulto","Adult","adultos","adult only","18+","mayores de 18"),
-        "gore" to listOf("Gore","Gore","Gore","sangriento"),
+        "adult" to listOf("Adulto","Adulto","Adult","adultos","adult only","18+","mayores de 18","mature","sexual content","contenido sexual","conteúdo sexual","sexual themes","smut","nsfw","erotica","erótico","erotico","suggestive","explicit","hentai","pornographic"),
+        "gore" to listOf("Gore","Gore","Gore","sangriento","graphic violence","violencia gráfica","violência gráfica","blood and gore","guro","extreme violence"),
         "survival" to listOf("Supervivencia","Sobrevivência","Survival","sobrevivencia"),
         "military" to listOf("Militar","Militar","Military","militares"),
         "war" to listOf("Guerra","Guerra","War","guerras"),
@@ -124,4 +124,32 @@ internal object GenreTags {
     fun groups(works:List<Work>):Map<String,List<Work>> = works.flatMap{w->
         keys(w.genres).map{it to w}
     }.groupBy({it.first},{it.second}).toSortedMap().mapValues{(_,v)->CatalogPolicy.unique(v)}
+}
+
+internal object ContentVisibility{
+    val categories=listOf("boys love","girls love","adult","gore")
+    fun restricted(tags:List<String>):Set<String>{
+        val keys=GenreTags.keys(tags)
+        return buildSet{
+            if("boys love" in keys)add("boys love")
+            if("girls love" in keys)add("girls love")
+            if("adult" in keys||"ecchi" in keys||"suggestive" in keys)add("adult")
+            if("gore" in keys)add("gore")
+        }
+    }
+    fun allows(tags:List<String>,enabled:Set<String>)=enabled.containsAll(restricted(tags))
+    fun allows(work:Work,enabled:Set<String>)=allows(work.genres+work.category,enabled)
+    fun groupAllowed(name:String,enabled:Set<String>):Boolean{
+        val normalized=CatalogPolicy.titleKey(name)
+        val labels=categories.filter{kind->
+            val terms=when(kind){
+                "boys love"->listOf("yaoi","boys love","bl")
+                "girls love"->listOf("yuri","girls love","gl")
+                "adult"->listOf("adult only","nsfw","hentai","smut")
+                else->listOf("gore","guro")
+            }
+            terms.any{term->(" "+normalized+" ").contains(" "+term+" ")}
+        }
+        return enabled.containsAll(labels)
+    }
 }

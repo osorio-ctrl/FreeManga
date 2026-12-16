@@ -210,7 +210,14 @@ class MainActivity : ComponentActivity() {
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
-    val discoveryWrapper=remember(language){WrapperExtractor(java.io.File(context.cacheDir,"catalog-http-"+language),language)}
+    val visibilityPrefs=remember{context.getSharedPreferences("discovery-content-v1",0)}
+    var enabledContent by remember{mutableStateOf(visibilityPrefs.getStringSet("enabled",emptySet()).orEmpty().intersect(ContentVisibility.categories.toSet()))}
+    fun toggleContent(category:String){
+        enabledContent=if(category in enabledContent)enabledContent-category else enabledContent+category
+        visibilityPrefs.edit().putStringSet("enabled",enabledContent.toSet()).apply()
+        visualMatches=emptyList()
+    }
+    val discoveryWrapper=remember(language,enabledContent){WrapperExtractor(java.io.File(context.cacheDir,"catalog-http-"+language),language,enabledContent)}
     val discoverySources=remember(language){Sources.preferred.filter{DiscoveryLanguage.sourceAllowed(it,language)}}
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
     var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
@@ -222,31 +229,31 @@ class MainActivity : ComponentActivity() {
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
     val liveScope=rememberCoroutineScope()
-    val feedSession=remember(catalogRevision,language){LiveCatalogSession(discoverySources,null,discoveryWrapper::discoveryPage)}
+    val feedSession=remember(catalogRevision,language,enabledContent){LiveCatalogSession(discoverySources,null,discoveryWrapper::discoveryPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
-    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
+    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
         value=withContext(Dispatchers.Default){
             val blockedKeys=searchArchive.filter(PublishedExternalReader::excluded).map{CatalogPolicy.canonical(it.url)}.toHashSet()
             val visible=applyCorrections(feedSeed+feedBatch.works).filter{CatalogPolicy.canonical(it.url) !in blockedKeys}
-            val matching=visible.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
-            val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}
+            val matching=visible.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
+            val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
             val extra=if(matching.size<80)DiscoveryRanking.ordered(archive).take(125) else emptyList()
-            CatalogLocalIndex(visible+extra,language,true)
+            CatalogLocalIndex(visible+extra,language,true,enabledContent)
         }
     }
     val requested=if(search)query.trim() else ""
-    val searchSession=remember(requested,language){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage)}
+    val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage)}
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
     val allLanguageIndex by produceState(CatalogLocalIndex(emptyList()),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
         val input=applyCorrections(feedSeed+feedBatch.works+searchArchive)
         value=withContext(Dispatchers.Default){CatalogLocalIndex(input,language)}
     }
-    val archiveIndex by produceState(CatalogLocalIndex(emptyList(),language,true),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
-        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language,true)}
+    val archiveIndex by produceState(CatalogLocalIndex(emptyList(),language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
+        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language,true,enabledContent)}
     }
-    val searchIndex by produceState(archiveIndex,archiveIndex,allLanguageIndex,searchBatch.works,language,requested){
+    val searchIndex by produceState(archiveIndex,archiveIndex,allLanguageIndex,searchBatch.works,language,requested,enabledContent){
         value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
             val local=archiveIndex.findDiscovery(requested).flatMap{archiveIndex.identity.editions(it)}
             val equivalents=allLanguageIndex.findTitles(requested).take(24).flatMap{known->
@@ -256,7 +263,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            CatalogLocalIndex(local+equivalents+searchBatch.works,language,true)
+            CatalogLocalIndex(local+equivalents+searchBatch.works,language,true,enabledContent)
         }
     }
     fun isSaved(w:Work)=remote.any{CatalogStore.workKey(it)==CatalogStore.workKey(w)&&DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(w.language)}
@@ -273,7 +280,7 @@ class MainActivity : ComponentActivity() {
     }
     // Fetch actual rankings for the selected language, including MangaDex's
     // followedCount endpoint, independently of the generic feed directory.
-    LaunchedEffect(language,catalogRevision){
+    LaunchedEffect(language,catalogRevision,enabledContent){
         rankingLoading=true
         try{
             val rows=discoveryWrapper.discoveryRankings()
@@ -289,9 +296,9 @@ class MainActivity : ComponentActivity() {
     }
     var previousRankings by remember(language){mutableStateOf<List<Work>>(emptyList())}
     LaunchedEffect(catalogRevision){previousRankings=popularWorks}
-    LaunchedEffect(feedSeed,feedBatch.works,searchArchive,liveRankings,language,previousRankings){
+    LaunchedEffect(feedSeed,feedBatch.works,searchArchive,liveRankings,language,previousRankings,enabledContent){
         popularWorks=withContext(Dispatchers.Default){
-            DiscoveryRanking.featuredForLanguage(feedSeed+feedBatch.works,searchArchive+liveRankings,language,previousRankings,limit=80)
+            DiscoveryRanking.featuredForLanguage((feedSeed+feedBatch.works).filter{ContentVisibility.allows(it,enabledContent)},(searchArchive+liveRankings).filter{ContentVisibility.allows(it,enabledContent)},language,previousRankings,limit=80)
         }
     }
     fun moreFeed(){
@@ -648,16 +655,18 @@ class MainActivity : ComponentActivity() {
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),rankingLoading=rankingLoading,activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
+                        personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks.filter{ContentVisibility.allows(it,enabledContent)} else emptyList(),rankingLoading=rankingLoading,activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
                         onChapter={work,chapter->selectBook(work,chapter)})
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
-                    6->ClubsScreen(active=pager.settledPage==6,isSaved=::isSaved,onWork={selectBook(it)},onSave=::toggleWork,onSettings={settings=true})
+                    6->ClubsScreen(enabledContent=enabledContent,active=pager.settledPage==6,isSaved=::isSaved,onWork={selectBook(it)},onSave=::toggleWork,onSettings={settings=true})
                     else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)){
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
                         Spacer(Modifier.height(48.dp))
-                        if(page==5||page==6)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                        if(page==5||page==6)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            if(page==5)ContentPreferenceButtons(enabledContent,::toggleContent)
+                            Spacer(Modifier.weight(1f))
                             Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
                         }
                         when(page){
@@ -709,7 +718,7 @@ class MainActivity : ComponentActivity() {
         SearchOverlay(
             progress=searchProgress,active=search,query=query,
             onQuery={query=it;visualMatches=emptyList();searchMessage=null},
-            index=searchIndex,archive=archiveIndex,history=searchHistory,visualMatches=visualMatches,
+            index=searchIndex,archive=archiveIndex,history=searchHistory,visualMatches=visualMatches.filter{ContentVisibility.allows(it,enabledContent)},
             busy=searchBusy,remoteLoading=searchingSources,hasMore=searchBatch.hasMore,
             message=searchMessage,onMore=::moreSearch,
             onBusy={searchBusy=it},onMessage={searchMessage=it},
@@ -1038,7 +1047,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
                     Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
-                        chapters.take(3).forEach{(work,chapter)->ChapterNewsCard(work,chapter){onChapter(work,chapter)}}
+                        LibraryChapterShelf(chapters,onChapter)
                     }
                 }
                 // Alternate complete genre shelves with illustrated news cards.
@@ -1141,4 +1150,19 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
     Text("${state.currentPage+1} / ${works.size}",style=MaterialTheme.typography.labelSmall,color=Ink,
         modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+}
+
+@Composable private fun ContentPreferenceButtons(enabled:Set<String>,onToggle:(String)->Unit){
+    Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+        listOf("boys love" to "👨‍❤️‍👨","girls love" to "👩‍❤️‍👩","adult" to "🔞","gore" to "🩸").forEach{(category,emoji)->
+            val checked=category in enabled
+            val label=GenreTags.label(category,LocalAppLanguage.current)
+            IconToggleButton(checked=checked,onCheckedChange={onToggle(category)},
+                modifier=Modifier.size(46.dp).semantics{contentDescription=label},
+                colors=IconButtonDefaults.iconToggleButtonColors(
+                    containerColor=Color.Transparent,checkedContainerColor=Green.copy(alpha=.20f))){
+                Text(emoji,style=MaterialTheme.typography.titleLarge,modifier=Modifier.alpha(if(checked)1f else .35f))
+            }
+        }
+    }
 }

@@ -794,7 +794,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
                     .mapNotNull { it.optJSONObject("attributes")?.optString("name")?.takeIf(String::isNotBlank) }.distinct()
                 val genres = attrs.optJSONArray("tags")?.objects().orEmpty().filter {
                     it.optJSONObject("attributes")?.optString("group") in listOf("genre","theme")
-                }.mapNotNull { it.optJSONObject("attributes")?.optJSONObject("name")?.optString("en") }
+                }.mapNotNull { it.optJSONObject("attributes")?.optJSONObject("name")?.optString("en") } + listOfNotNull(attrs.optString("contentRating").takeIf{it in setOf("suggestive","erotica","pornographic")})
                 val descriptions=attrs.optJSONObject("description")
                 val synopsis=descriptions?.let{d->listOfNotNull(discoveryLanguage,language,"en","es","pt-br").firstNotNullOfOrNull{k->d.optString(k).takeIf{it.isNotBlank()&&it!="null"}}}
                 if (name.isBlank()) null else Work(name, "https://mangadex.org/title/$id", source.name,
@@ -889,7 +889,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
         return ChapterResult(ChapterOrder.sorted(found),if(found.isEmpty())Status.EMPTY else Status.OK,false,"Page budget reached",external.distinctBy{it.url})
     }
 }
-class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguage:String?=null) {
+class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguage:String?=null,private val enabledContent:Set<String>?=null) {
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
         .apply { cacheDirectory?.let { cache(Cache(it, 16L * 1024 * 1024)) } }.build()
@@ -926,7 +926,8 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         return limit.withPermit {
             try{
                 val result=if(query==null)adapter.catalog(cursor) else adapter.searchPage(query,cursor)
-                if(discoveryLanguage==null)result else result.copy(works=result.works.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)})
+                val localized=if(discoveryLanguage==null)result.works else result.works.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)}
+                result.copy(works=localized.filter{enabledContent==null||ContentVisibility.allows(it,enabledContent)})
             }
             catch(e:CancellationException){throw e}
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
@@ -964,7 +965,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
                 }catch(ex:CancellationException){throw ex}catch(_:Exception){emptyList<Work>()}
             }
         }}.awaitAll().flatten().let{rows->
-            if(discoveryLanguage==null)rows else rows.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)}
+            (if(discoveryLanguage==null)rows else rows.mapNotNull{DiscoveryLanguage.discoveryProject(it,discoveryLanguage)}).filter{enabledContent==null||ContentVisibility.allows(it,enabledContent)}
         }
     }
     internal suspend fun publicRankings():List<Work> = supervisorScope{

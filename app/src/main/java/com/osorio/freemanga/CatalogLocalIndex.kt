@@ -1,7 +1,7 @@
 package com.osorio.freemanga
 
 /** Immutable local index; grouping and normalization run once per snapshot. */
-internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es",strictLanguage:Boolean=false){
+internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es",strictLanguage:Boolean=false,enabledContent:Set<String>?=null){
     // Merge newly discovered metadata for identical URLs without changing arrival order.
     private val merged=linkedMapOf<String,Work>().apply{
         for(w in input){
@@ -9,7 +9,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
             val key=CatalogPolicy.canonical(w.url)
             put(key,get(key)?.let{CatalogPolicy.mergeMetadata(it,w)}?:w)
         }
-    }.values.filter{PublishedTitle.valid(it.title)}
+    }.values.filter{PublishedTitle.valid(it.title)&&(enabledContent==null||ContentVisibility.allows(it,enabledContent))}
     val identity=WorkIdentity(if(strictLanguage)merged.mapNotNull{DiscoveryLanguage.discoveryProject(it,preferredLanguage)} else merged,preferredLanguage)
     val works=DiscoveryRanking.ordered(identity.works)
     val shelves:Map<String,List<Work>> = linkedMapOf<String,List<Work>>().apply{

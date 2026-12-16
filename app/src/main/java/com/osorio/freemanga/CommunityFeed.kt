@@ -90,9 +90,7 @@ internal object CommunityFeed {
         }
         if(filter in listOf("Todos","Mis obras")&&chapters.isNotEmpty()){
             item("chapter-title"){Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleMedium)}
-            items(chapters,key={(_,chapter)->CatalogPolicy.chapterKey(chapter)}){(work,chapter)->
-                ChapterNewsCard(work,chapter){read(work,chapter)}
-            }
+            item("chapter-shelf"){LibraryChapterShelf(chapters,read)}
         }
         if(loading&&articles.isEmpty())item("loading"){LinearProgressIndicator(Modifier.fillMaxWidth())}
         else if(matches.isEmpty())item("empty"){Text(tr(if(articles.isEmpty())"Las noticias no están disponibles ahora." else "Sin novedades para esta sección."))}
@@ -101,12 +99,21 @@ internal object CommunityFeed {
     }
 }
 
+@Composable internal fun LibraryChapterShelf(chapters:List<Pair<Work,ChapterLink>>,read:(Work,ChapterLink)->Unit){
+    LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+        items(chapters.distinctBy{(w,c)->CatalogStore.workKey(w)+"|"+CatalogPolicy.chapterKey(c)},key={(w,c)->CatalogStore.workKey(w)+"|"+CatalogPolicy.chapterKey(c)}){(work,chapter)->
+            Box(Modifier.width(258.dp)){
+                ChapterNewsCard(work,chapter){read(work,chapter)}
+            }
+        }
+    }
+}
 @Composable internal fun ChapterNewsCard(work:Work,chapter:ChapterLink,onRead:()->Unit){
     Panel{
         Row(Modifier.fillMaxWidth().clickable(onClick=onRead).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
-                Text(work.title,style=MaterialTheme.typography.titleSmall)
-                Text(chapter.title.ifBlank{tr("Capítulo")+" "+chapter.number.orEmpty()},style=MaterialTheme.typography.bodySmall)
+                Text(work.title,style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(chapter.title.ifBlank{tr("Capítulo")+" "+chapter.number.orEmpty()},style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
             Icon(Icons.Outlined.ChevronRight,tr("Abrir capítulo"))
         }
