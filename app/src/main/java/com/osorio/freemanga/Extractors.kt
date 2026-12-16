@@ -560,7 +560,11 @@ internal suspend fun publicWorkMetadata(client:OkHttpClient,source:Source,work:W
     val genres=doc.select(CatalogProfiles.get(source).tags+", .zt-hd__genre, .genre-chip, .manga-genres a, [itemprop=genre], meta[property=book:genre]")
         .map{it.attr("content").ifBlank{it.text()}.trim()}.filter{it.isNotBlank()&&it.length<=120}.distinct()
     val artists=doc.select("[itemprop=author], [itemprop=illustrator], .author-content a, .artist-content a").eachText().distinct()
-    return CatalogResult(source,listOf(work.copy(genres=(work.genres+genres).distinct(),artists=(work.artists+artists).distinct())),Status.OK,
+    val ratings=doc.select("[itemprop=contentRating],meta[name=rating],[data-content-rating],[data-age-rating]").map{
+        it.attr("content").ifBlank{it.attr("data-content-rating")}.ifBlank{it.attr("data-age-rating")}.ifBlank{it.text()}
+    }.filter{it.isNotBlank()&&it.length<=60}
+    val explicitAdult=doc.select("[data-adult=true],[data-adult=1],[data-nsfw=true],[data-nsfw=1]").isNotEmpty()
+    return CatalogResult(source,listOf(work.copy(genres=(work.genres+genres+ratings+(if(explicitAdult)listOf("adult")else emptyList())).distinct(),artists=(work.artists+artists).distinct())),Status.OK,
         if(genres.isEmpty())"No explicit genre tags" else null)
 }
 

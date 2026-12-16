@@ -170,9 +170,9 @@ internal object GroupsRepository {
             val classified=coroutineScope{raw.map{work->async{
                 val cached=known[CatalogPolicy.canonical(work.url)]
                 val merged=cached?.let{CatalogPolicy.mergeMetadata(work,it)}?:work
-                if(CommunityVisibility.verified(merged))merged else permit.withPermit{
+                if(CommunityVisibility.verified(merged)&&ContentVisibility.restricted(merged.genres).isNotEmpty())merged else permit.withPermit{
                     val metadata=publicWorkMetadata(client,zona,merged)
-                    metadata.works.firstOrNull()?:merged
+                    metadata.works.firstOrNull()?.takeIf{metadata.reason==null}?:merged.copy(genres=emptyList())
                 }
             }}.awaitAll()}
             return@withPermit group.copy(banner=banner?:group.banner,avatar=avatar?:group.avatar,description=description.take(500),
@@ -299,7 +299,7 @@ internal object GroupsRepository {
     val scope=rememberCoroutineScope()
     val hydrated=remember(language){mutableStateMapOf<String,CommunityGroup>().apply{groups.filter{it.detailLoaded}.forEach{put(it.url,it)}}}
     val known=remember(knownWorks){knownWorks.associateBy{CatalogPolicy.canonical(it.url)}}
-    val pending=remember(language){mutableSetOf<String>()}
+    val pending=remember(language){mutableStateMapOf<String,Boolean>()}
     val visitedGroups=remember(language){mutableSetOf<String>()}
     val visitedPosts=remember(language){mutableSetOf<String>()}
     fun persistGroups(){
@@ -314,7 +314,7 @@ internal object GroupsRepository {
         context.getSharedPreferences("groups-cache-v3",0).edit().putString(language,json.toString()).apply()
     }
     fun hydrate(rows:List<CommunityGroup>){
-        rows.filter{it.url !in hydrated&&pending.add(it.url)}.forEach{g->scope.launch{
+        rows.filter{it.url !in hydrated&&pending.put(it.url,true)==null}.forEach{g->scope.launch{
             try{val result=GroupsRepository.details(g,language,known);hydrated[g.url]=result;if(result.detailLoaded)persistGroups()}
             finally{pending.remove(g.url)}
         }}
@@ -369,7 +369,11 @@ internal object GroupsRepository {
             state.groups=verifiedGroups;state.posts=verifiedPosts
             state.loading=loading||pending.isNotEmpty()
             state.hasMore=moreGroups||morePosts||groups.any{it.url !in hydrated}
-            state.requestMore={load()}
+            state.requestMore={
+                val waiting=groups.filter{it.url !in hydrated&&it.url !in pending}
+                if(waiting.isNotEmpty()&&pending.size<4)hydrate(waiting.take(6-pending.size))
+                else if(pending.isEmpty())load()
+            }
             state.openGroup={officialPage=it.url}
             state.openPost={selected=it}
         }
