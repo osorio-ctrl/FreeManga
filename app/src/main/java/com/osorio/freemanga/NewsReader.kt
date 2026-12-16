@@ -197,7 +197,7 @@ private fun openPublished(context:Context,url:String):Boolean{
                         when(entry.kind){
                             NewsMediaKind.IMAGE,NewsMediaKind.GIF->NewsPicture(entry){zoom=entry}
                             NewsMediaKind.VIDEO,NewsMediaKind.AUDIO->MediaCard(entry,activeMedia==entry.url,{activeMedia=if(activeMedia==entry.url)null else entry.url},{open(entry.url)})
-                            NewsMediaKind.YOUTUBE,NewsMediaKind.EMBED->EmbeddedNewsVideo(entry,activeMedia==entry.url){activeMedia=if(activeMedia==entry.url)null else entry.url}
+                            NewsMediaKind.YOUTUBE,NewsMediaKind.EMBED->ExternalMediaCard(entry){open(entry.url)}
                             NewsMediaKind.FILE->OutlinedButton(onClick={open(entry.url)},modifier=Modifier.fillMaxWidth()){
                                 Icon(Icons.Outlined.InsertDriveFile,null);Spacer(Modifier.width(8.dp))
                                 Text(entry.label.ifBlank{tr("Abrir archivo")},modifier=Modifier.weight(1f),maxLines=2)

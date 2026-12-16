@@ -19,30 +19,6 @@ object EpisodeIndex {
             else -> false
         }
     }
-    /** Only rendered, published links belonging to this exact MangaVault series. */
-    internal fun mangaVaultVisibleIndex(raw:String,work:Work):List<ChapterLink>{
-        if(work.source!="MangaVault"||Sources.match(work.url)?.name!=work.source)return emptyList()
-        val root=work.url.toHttpUrlOrNull()?:return emptyList()
-        val series=root.pathSegments.dropLastWhile(String::isEmpty)
-        if(series.size!=2||series.first()!="manga")return emptyList()
-        val json=runCatching{org.json.JSONArray(raw)}.getOrNull()?:return emptyList()
-        if(json.length()>2000)return emptyList()
-        val rows=(0 until json.length()).mapNotNull{i->
-            val row=json.optJSONArray(i)?:return@mapNotNull null
-            val url=row.optString(0)
-            if(Sources.match(url)?.name!=work.source)return@mapNotNull null
-            val u=url.toHttpUrlOrNull()?:return@mapNotNull null
-            val path=u.pathSegments.dropLastWhile(String::isEmpty)
-            if(path.size!=3||path.take(2)!=series)return@mapNotNull null
-            val text=row.optString(1).trim().take(240)
-            val n=num(label.find(text)?.groupValues?.get(1)
-                ?:text.takeIf{it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
-                ?:path.last().takeIf{it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))})
-                ?:return@mapNotNull null
-            ChapterLink(CatalogPolicy.canonical(url),text.ifBlank{"Capítulo $n"},n,null,work.language,url,work.source)
-        }
-        return ChapterOrder.sorted(rows)
-    }
     fun parse(html:String, work:Work, source:Source):List<ChapterLink>{
         if(Sources.match(work.url)!=source)return emptyList()
         val doc=Jsoup.parse(html,work.url)
@@ -70,10 +46,7 @@ object EpisodeIndex {
                     // associated with this work. Never infer unpublished episode URLs.
                     val sameSeries=u.encodedPath.startsWith(root.encodedPath.trimEnd('/')+"/")
                     val selector=ContentProfiles.get(source.name)?.rows.orEmpty()
-                    // Manga Oni publishes the chapter's marker inside the anchor,
-                    // not on the anchor or its parent. Only accept the observed entry structure.
-                    val oniEntry = if(source.name=="Manga Oni") a.selectFirst(".entry-title .timeago[data-num]") else null
-                    val chapterList = (selector.isNotBlank() && a.closest(selector)!=null) || oniEntry!=null
+                    val chapterList = selector.isNotBlank() && a.closest(selector)!=null
                     val context=chapterList || a.parents().take(3).any{p -> p.classNames().any{it.contains("chapter",true)||it.contains("episode",true)||it.contains("capitulo",true)}}
                     val marked=label.find(a.attr("title") + " " + title)?.groupValues?.get(1)
                     val path=pathNumber.find(u.encodedPath)?.groupValues?.get(1)
@@ -83,7 +56,6 @@ object EpisodeIndex {
                     // Some public lists use just "12.5" rather than "Chapter 12.5".
                     // Require a dedicated chapter container for bare numeric anchor text.
                     val bare=title.takeIf{chapterList&&it.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
-                    // Prefer the visible chapter label. A timeago marker is not itself a reliable chapter number.
                     num(marked?:path?:rowNumber?:bare?:if(sameSeries)u.pathSegments.lastOrNull() else null)
                 }
             }?:return@mapNotNull null
@@ -102,37 +74,6 @@ internal object ChapterOrder {
         .thenBy{numeric(it.number)==null}.thenBy{numeric(it.number)?:BigDecimal.ZERO}
         .thenBy{CatalogPolicy.normalize(it.title)}.thenBy{it.language.orEmpty()}
     fun sorted(chapters:List<ChapterLink>)=chapters.distinctBy(CatalogPolicy::chapterKey).sortedWith(comparator)
-    /** Continue only to a known, later numbered chapter in the same source and language. */
-    internal fun nextPublished(current:ChapterLink?,chapters:List<ChapterLink>):ChapterLink?{
-        current?:return null
-        val number=numeric(current.number)?:return null
-        val rows=sorted(chapters.filter{it.source==current.source&&it.language==current.language&&numeric(it.number)!=null})
-        val index=rows.indexOfFirst{CatalogPolicy.chapterKey(it)==CatalogPolicy.chapterKey(current)}
-        if(index<0)return null
-        val volume=numeric(current.volume)
-        return rows.drop(index+1).firstOrNull{candidate->
-            val nextVolume=numeric(candidate.volume)
-            if(volume!=null&&nextVolume!=null&&nextVolume>volume)true
-            else if(candidate.volume==current.volume||(volume!=null&&nextVolume==volume))
-                numeric(candidate.number)!!>number
-            else false
-        }
-    }
-    /** Same numbered chapter in an independently verified edition. A missing volume
-     * is permitted only when the candidate is unambiguous. Never change language. */
-    fun alternative(current:ChapterLink,rows:List<ChapterLink>,targetLanguage:String):ChapterLink?{
-        val number=numeric(current.number)?:return null
-        val language=DiscoveryLanguage.base(targetLanguage)
-        if(language.isBlank())return null
-        val volume=numeric(current.volume)
-        val matches=sorted(rows.filter{
-            numeric(it.number)==number&&DiscoveryLanguage.base(it.language)==language&&
-                (volume==null||numeric(it.volume)==null||numeric(it.volume)==volume)
-        })
-        val volumes=matches.mapNotNull{numeric(it.volume)}.distinct()
-        if(volumes.size>1)return null
-        return matches.firstOrNull{sameChapter(current,it)}?:matches.singleOrNull()
-    }
     fun sameChapter(a:ChapterLink,b:ChapterLink):Boolean {
         val n=numeric(a.number)?:return false
         if(n.compareTo(numeric(b.number)?:return false)!=0)return false
@@ -146,65 +87,12 @@ internal object ChapterOrder {
     }
 }
 
-internal object ChapterTimeline {
-    private fun volume(chapter: ChapterLink): String? =
-        ChapterOrder.numeric(chapter.volume)?.toPlainString() ?: chapter.volume?.trim()?.takeIf { it.isNotEmpty() }
-
-    fun merge(
-        chapters: List<ChapterLink>,
-        language: String,
-        preferredSource: String,
-        current: ChapterLink? = null,
-    ): List<ChapterLink> {
-        val target = DiscoveryLanguage.base(language)
-        val rows = (listOfNotNull(current) + chapters)
-            .filter { DiscoveryLanguage.base(it.language) == target }
-            .distinctBy(CatalogPolicy::chapterKey)
-        val preference = compareBy<ChapterLink> { it.source == "MangaVault" }
-            .thenByDescending { it.source == preferredSource }
-        val numbered = rows.filter { ChapterOrder.numeric(it.number) != null }
-            .groupBy { ChapterOrder.numeric(it.number) }
-        val entries = numbered.values.flatMap { copies ->
-            val volumes = copies.mapNotNull(::volume).distinct()
-            if (volumes.size > 1) {
-                copies.filter { volume(it) != null }.groupBy(::volume).values.map { editions ->
-                    editions.firstOrNull { it == current } ?: editions.minWith(preference)
-                } + copies.filter { volume(it) == null }
-            } else {
-                listOf(copies.firstOrNull { it == current } ?: copies.minWith(preference))
-            }
-        }
-        // Volume orders series whose numbering restarts. Otherwise sort globally by chapter,
-        // since some publishers omit the volume even when their numbering is continuous.
-        val restarts = numbered.values.any { copies -> copies.mapNotNull(::volume).distinct().size > 1 }
-        val ordered = if (restarts) ChapterOrder.sorted(entries)
-            else entries.sortedBy { ChapterOrder.numeric(it.number) }
-        return ordered + ChapterOrder.sorted(rows.filter { ChapterOrder.numeric(it.number) == null })
-    }
-
-    fun next(current: ChapterLink?, chapters: List<ChapterLink>): ChapterLink? {
-        current ?: return null
-        val number = ChapterOrder.numeric(current.number) ?: return null
-        val position = chapters.indexOfFirst { CatalogPolicy.chapterKey(it) == CatalogPolicy.chapterKey(current) }
-        val language = DiscoveryLanguage.base(chapters.getOrNull(position)?.language).takeIf { it.isNotBlank() }
-            ?: return null
-        return chapters.drop(position + 1).firstOrNull {
-            val next = ChapterOrder.numeric(it.number) ?: return@firstOrNull false
-            val fromVolume = ChapterOrder.numeric(current.volume)
-            val toVolume = ChapterOrder.numeric(it.volume)
-            DiscoveryLanguage.base(it.language) == language &&
-                (if (fromVolume != null && toVolume != null && fromVolume != toVolume)
-                    toVolume > fromVolume else next > number)
-        }
-    }
-}
-
 /** Explicit per-source selectors. These are parsing profiles, not proof of site support. */
 internal data class ContentProfile(val rows:String,val title:String,val images:String)
 internal object ContentProfiles{
     private val profiles=mapOf(
         "KuManga" to ContentProfile("#chapterlist, .chapter-list, .chapters","main h1, h1, .manga-title",".reading-content img, .chapter-images img, img.manga-page"),
-        "Manga Oni" to ContentProfile(".listing-chapters_wrap, .wp-manga-chapter, .chapter-list, [data-chapter-number], [data-chapter], [data-num]",".post-title h1, main h1, h1",".reading-content img, .page-break img"),
+        "Manga Oni" to ContentProfile(".listing-chapters_wrap, .wp-manga-chapter, .chapter-list",".post-title h1, main h1, h1",".reading-content img, .page-break img"),
         "MangaVault" to ContentProfile(".chapter-list, #chapterlist, .chapters","main h1, .series-title, h1",".chapter-content img, .reader-images img"),
         "MangaDex" to ContentProfile("","h1",""),
         "Uchuujin Mangas" to ContentProfile(".wp-manga-chapter, .chapter-list, #chapterlist",".post-title h1, h1","#readerarea noscript img, .reading-content img, .page-break img"),

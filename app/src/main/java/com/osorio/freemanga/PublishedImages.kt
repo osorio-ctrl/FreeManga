@@ -22,9 +22,9 @@ internal object PublishedImages {
         if (Sources.match(work.url)?.name != work.source) return null
         covers.get(work.url)?.let { return it }
         return limit.withPermit {
-            val page = fetchPublic(client, work.url, "text/html",sameHostRedirects=true)
+            val page = fetchPublic(client, work.url, "text/html")
             if (page.status != Status.OK) return@withPermit null
-            val doc = Jsoup.parse(page.body, page.finalUrl?:work.url)
+            val doc = Jsoup.parse(page.body, work.url)
             doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")
                 ?.absUrl("content")?.takeIf { Sources.host(it) != null }
                 ?.also { covers.put(work.url, it) }
@@ -131,8 +131,6 @@ internal object PublishedImages {
         }
         val reason=when{
             found.isEmpty() && dynamicVault -> "MangaVault carga estas páginas en su visor web."
-            found.isEmpty() && chapter.source=="KuManga" -> "KuManga: el lector respondió, pero no publicó páginas reconocibles en el HTML inicial. Abre la fuente original para comprobar la disponibilidad."
-            found.isEmpty() && chapter.source=="Manga Oni" && doc.selectFirst("#lector #slider img:not([src])")!=null -> "El visor interactivo aún no publica las páginas en el HTML inicial."
             found.isEmpty()->"No published reader pages"
             rejected>0->"Reader contains unresolved page images"
             expected!=null&&found.size!=expected->"Expected $expected pages; found "+found.size

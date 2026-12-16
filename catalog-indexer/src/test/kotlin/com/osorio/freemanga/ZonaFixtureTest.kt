@@ -33,19 +33,4 @@ class ZonaFixtureTest {
         assertNull(Sources.match("https://lectortmo.com/"))
         assertEquals(9,Sources.all.map(Sources::snapshotId).distinct().size)
     }
-    @Test fun nestedChapterMarkersAndNonLiRows(){
-        val s=Sources.all.first{it.name=="ZonaTMO"}
-        val w=Work("Fixture",s.root+"library/manhwa/42/fixture",s.name)
-        val html="""<h2>Capítulos 3</h2>
-            <a href="/view_uploads/300"><span data-chapter-number="3">Read</span></a>
-            <div data-chapter-number="2,5"><a href="/view_uploads/250">Read</a></div>
-            <a data-chapter-number="1" href="/view_uploads/100">Read</a>
-            <a href="/view_uploads/99">Unnumbered</a>
-            <a href="/view_uploads/800" data-chapter-number="8"><span data-chapter-number="9">Conflict</span></a>
-            <a data-chapter-number="4" href="https://example.org/view_uploads/4">External</a>
-            <nav><a data-chapter-number="7" href="/view_uploads/7">Unrelated</a></nav>"""
-        val result=TmoExtractor(s,OkHttpClient()).inspectPublished(w,html)
-        assertEquals(listOf("1","2.5","3"),result.chapters.chapters.map{it.number})
-        assertTrue(result.chapters.complete)
-    }
 }

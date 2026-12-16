@@ -14,20 +14,7 @@ private val zonaUpload = Regex("/view_uploads/\\d+/?")
 
 internal class TmoExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
     init { require(source.name=="ZonaTMO") }
-    override suspend fun search(query: String) = if (query.isBlank()) catalog(null) else searchPage(query, null)
-    override suspend fun searchPage(query: String, cursor: String?): CatalogResult {
-        val url = source.root.toHttpUrl().newBuilder().addPathSegment("biblioteca")
-            .addQueryParameter("filter_by", "title").addQueryParameter("title", query.trim())
-            .addQueryParameter("page", cursor?.toIntOrNull()?.toString() ?: "1").build().toString()
-        val response = fetchPublic(client, url, "text/html", sameHostRedirects = true)
-        if (response.status != Status.OK) return CatalogResult(source, emptyList(), response.status, response.reason)
-        val doc = Jsoup.parse(response.body, response.finalUrl ?: url)
-        val works = zonaWorks(doc, source).filter { CatalogPolicy.titleMatches(it, query) }
-        val next = CatalogNavigation.next(doc, source, response.finalUrl ?: url)
-            ?.toHttpUrlOrNull()?.queryParameter("page")
-        return CatalogResult(source, works, if (works.isEmpty()) Status.EMPTY else Status.OK, next = next)
-    }
-
+    override suspend fun search(query: String) = searchPublishedCatalog(query)
     override suspend fun metadata(work:Work):CatalogResult {
         val result=inspect(work)
         if(result.chapters.status in setOf(Status.BLOCKED,Status.ERROR))
@@ -58,11 +45,10 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
         val doc = Jsoup.parse(response.body, source.root)
         val rankings = listOf("Populares", "En tendencia")
             .zip(listOf("#pills-populars", "#pills-trending")).flatMap { (label, selector) ->
-                DiscoveryRanking.stamp(zonaWorks(doc, source, selector),"popular")
+                zonaWorks(doc, source, selector).mapIndexed { index, work -> work.copy(ranks = mapOf(label to index + 1)) }
             }
-        val additional=DiscoveryRanking.fromHtml(doc,source){html->zonaWorks(Jsoup.parse("<main>"+html+"</main>",response.finalUrl?:source.root),source)}
-        val merged = (rankings+additional).groupBy { CatalogPolicy.canonical(it.url) }.values.map { editions ->
-            editions.reduce(CatalogPolicy::mergeMetadata)
+        val merged = rankings.groupBy { CatalogPolicy.canonical(it.url) }.values.map { editions ->
+            editions.first().copy(ranks = editions.flatMap { it.ranks.entries }.associate { it.toPair() })
         }
         return CatalogResult(source, merged, if (merged.isEmpty()) Status.EMPTY else Status.OK)
     }
@@ -92,25 +78,17 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             cover=doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.absUrl("content")
                 ?.takeIf(PublishedImages::validUrl)?:work.cover,
             genres=tags.ifEmpty{work.genres},
-            aliases=(work.aliases+work.title+PublishedTitleAliases.fromDocument(doc)).filter{it!=pageTitle}.distinct())
+            aliases=(work.aliases+work.title).filter{it!=pageTitle}.distinct())
         val declared=declaredChapterCount(doc)
-        // Preserve the published upload link. The chapter marker can be on the
-        // anchor, inside it, or on a containing row rather than only an li.
-        val chapters = doc.select("a[href]").mapNotNull { link ->
-            if(link.parents().any{it.tagName() in setOf("aside","nav","footer") || it.attr("role")=="advertisement"})return@mapNotNull null
+        val chapters = doc.select("li[data-chapter-number] a[href]").mapNotNull { link ->
             val url = link.absUrl("href")
             val path = url.toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null
             if (Sources.match(url) != source || !zonaUpload.matches(path)) return@mapNotNull null
-            val markers=(listOfNotNull(link.closest("[data-chapter-number]"))+
-                link.select("[data-chapter-number]")).mapNotNull{
-                    it.attr("data-chapter-number").trim().takeIf{n->n.matches(Regex("[0-9]+(?:[.,][0-9]+)?"))}
-                        ?.let(ChapterOrder::numeric)
-                }.distinct()
-            val number=markers.singleOrNull()?.toPlainString()?:return@mapNotNull null
+            val number = link.closest("[data-chapter-number]")?.attr("data-chapter-number")
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             ChapterLink(path.trimEnd('/').substringAfterLast('/'), "Capítulo $number", number, null, "es", url, source.name)
         }
-        val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists},
-            synopsis=publishedSynopsis(doc)?:meta.synopsis)
+        val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists})
         return inspection(result,chapters,declared,uniqueNumbers=true)
     }
 

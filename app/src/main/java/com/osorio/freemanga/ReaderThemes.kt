@@ -15,16 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
-import java.util.Locale
 import androidx.compose.ui.unit.dp
 
 internal data class ReaderTheme(
@@ -62,66 +52,26 @@ internal fun ReaderTheme.band(gradient: Boolean): Brush {
     return Brush.horizontalGradient(*stops)
 }
 
-@Composable internal fun ThemePreviews(theme:ReaderTheme,gradient:Boolean,onGradient:(Boolean)->Unit,onTheme:(ReaderTheme)->Unit){
-    val pager=rememberPagerState(readerThemes.indexOfFirst{it.id==theme.id}.coerceAtLeast(0)){readerThemes.size}
-    val scope=rememberCoroutineScope()
-    val candidate=readerThemes[pager.currentPage]
-    LaunchedEffect(pager.settledPage){
-        val selected=readerThemes[pager.settledPage]
-        if(selected.id!=theme.id)onTheme(selected)
-    }
-    Text(tr("Tu manga, tus colores."),style=MaterialTheme.typography.headlineSmall,
-        fontFamily=FontFamily.Serif,fontStyle=FontStyle.Italic)
-    Text(tr("Dale a cada lectura su propia atmósfera."),style=MaterialTheme.typography.bodyMedium,
-        color=theme.ink.copy(alpha=.72f))
-    HorizontalPager(state=pager,modifier=Modifier.fillMaxWidth(),pageSpacing=12.dp){i->
-        val palette=readerThemes[i]
-        Box(Modifier.fillMaxWidth().aspectRatio(1.58f).clip(RoundedCornerShape(22.dp))){
-            Row(Modifier.fillMaxSize()){
-                palette.colors.forEach{color->Box(Modifier.weight(1f).fillMaxHeight().background(color))}
+@Composable internal fun ThemesDialog(theme: ReaderTheme, gradient: Boolean, onGradient: (Boolean) -> Unit,
+    onTheme: (ReaderTheme) -> Unit, onClose: () -> Unit) {
+    val pager = rememberPagerState(readerThemes.indexOf(theme).coerceAtLeast(0)) { readerThemes.size }
+    LaunchedEffect(pager.settledPage) { onTheme(readerThemes[pager.settledPage]) }
+    AlertDialog(onDismissRequest = onClose, title = { Text(tr("Temas")) }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth(), pageSpacing = 10.dp) { index ->
+                val candidate = readerThemes[index]
+                val brush = candidate.band(gradient)
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(candidate.paper)) {
+                    Box(Modifier.fillMaxWidth().height(90.dp).background(brush))
+                    Text(candidate.name, Modifier.padding(14.dp), color = candidate.ink)
+                }
             }
-            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-                listOf(Color.Black.copy(alpha=.34f),Color.Black.copy(alpha=.15f),Color.Transparent))))
-            Column(Modifier.align(Alignment.CenterStart).padding(18.dp)){
-                Text(tr("TEMA DE LECTURA"),color=Color(0xFFFFF5E5),fontSize=11.sp,
-                    fontWeight=FontWeight.SemiBold,letterSpacing=2.6.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(palette.name,color=Color(0xFFFFF5E5),fontFamily=FontFamily.Serif,
-                    fontStyle=FontStyle.Italic,fontSize=29.sp,lineHeight=33.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("Degradado"), Modifier.weight(1f))
+                Switch(checked = gradient, onCheckedChange = onGradient)
             }
         }
-    }
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
-        Checkbox(checked=gradient,onCheckedChange=onGradient)
-        Text(tr("Degradado"),style=MaterialTheme.typography.titleMedium)
-    }
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-        IconButton(onClick={scope.launch{pager.animateScrollToPage((pager.currentPage-1).coerceAtLeast(0))}},
-            enabled=pager.currentPage>0){Icon(Icons.Outlined.ChevronLeft,tr("Tema anterior"))}
-        Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally),
-            verticalAlignment=Alignment.CenterVertically){
-            repeat(readerThemes.size){i->
-                val selected=i==pager.currentPage
-                Box(Modifier.width(if(selected)24.dp else 8.dp).height(8.dp)
-                    .clip(RoundedCornerShape(10.dp)).background(if(selected)theme.accent else theme.ink.copy(alpha=.25f)))
-            }
-        }
-        IconButton(onClick={scope.launch{pager.animateScrollToPage((pager.currentPage+1).coerceAtMost(readerThemes.lastIndex))}},
-            enabled=pager.currentPage<readerThemes.lastIndex){Icon(Icons.Outlined.ChevronRight,tr("Siguiente tema"))}
-    }
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-        candidate.colors.forEach{color->
-            Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){
-                Box(Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(8.dp)).background(color))
-                Spacer(Modifier.height(6.dp))
-                Text(String.format(Locale.ROOT,"#%06X",color.toArgb() and 0xFFFFFF),
-                    fontSize=9.sp,maxLines=1,color=theme.ink.copy(alpha=.75f))
-            }
-        }
-    }
-    Text(tr("Desliza para descubrir tu próximo tema."),Modifier.fillMaxWidth(),
-        fontFamily=FontFamily.Serif,fontStyle=FontStyle.Italic,
-        textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=theme.ink.copy(alpha=.72f))
+    }, confirmButton = { TextButton(onClick = onClose) { Text(tr("Listo")) } })
 }
 
 @Composable internal fun animatedReaderTheme(target:ReaderTheme):ReaderTheme{

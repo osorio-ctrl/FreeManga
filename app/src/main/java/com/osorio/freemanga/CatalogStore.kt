@@ -9,7 +9,6 @@ import org.json.JSONObject
 
 /** Public catalog metadata and published episode links only. No remote chapter media. */
 class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,"catalog-v1.db",null,2){
-    init{setWriteAheadLoggingEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE works (id TEXT PRIMARY KEY, source TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE episodes (work_id TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY(work_id,id))")
@@ -22,18 +21,10 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         db.execSQL("CREATE INDEX IF NOT EXISTS rotating_feed_source ON rotating_feed(source)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){if(oldVersion<2)createFeed(db)}
-    override fun onOpen(db:SQLiteDatabase){
-        super.onOpen(db)
-        if(!db.isReadOnly){
-            db.execSQL("CREATE INDEX IF NOT EXISTS works_seen ON works(seen DESC)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS works_source_seen ON works(source,seen DESC)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS feed_source_seen ON rotating_feed(source,seen DESC)")
-        }
-    }
     // Separate temporary feed from persistent work/chapter/history records.
     fun hasFeed(source:Source):Boolean=readableDatabase.rawQuery("SELECT 1 FROM rotating_feed WHERE source=? LIMIT 1",arrayOf(source.name)).use{it.moveToFirst()}
     fun replaceFeed(source:Source,works:List<Work>):Boolean {
-        val rows=CatalogPolicy.unique(works.filter{valid(it)&&it.source==source.name&&it.title.isNotBlank()}).take(900)
+        val rows=CatalogPolicy.unique(works.filter{valid(it)&&it.source==source.name&&it.title.isNotBlank()}).take(125)
         if(rows.isEmpty())return false
         val db=writableDatabase
         db.beginTransaction()
@@ -45,18 +36,13 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             })
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
-        save(CatalogResult(source,rows,Status.OK))
         return true
-    }
-    // Local history of discovered metadata, independent of the latest feed window.
-    fun searchWorks():List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC LIMIT 12000",null).use{c->
-        buildList { while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}?.let{add(it)} }
     }
     fun feedWorks():List<Work>{
         val db=readableDatabase
-        return Sources.primary.flatMap{source->
+        return Sources.all.flatMap{source->
             val table=if(hasFeed(source))"rotating_feed" else "works"
-            db.rawQuery("SELECT payload FROM "+table+" WHERE source=? ORDER BY seen DESC LIMIT 900",arrayOf(source.name)).use{c->
+            db.rawQuery("SELECT payload FROM "+table+" WHERE source=? ORDER BY seen DESC LIMIT 125",arrayOf(source.name)).use{c->
                 buildList<Work>{while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it)}?.let{add(it)}}
             }
         }
@@ -66,14 +52,12 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         fun encodeWork(w:Work)=JSONObject().put("title",w.title).put("url",w.url).put("source",w.source)
             .put("cover",w.cover.orEmpty()).put("language",w.language.orEmpty()).put("aliases",JSONArray(w.aliases))
             .put("category", w.category).put("genres", JSONArray(w.genres)).put("artists", JSONArray(w.artists))
-            .put("ranks", JSONObject(w.ranks)).put("verified", w.verified).put("synopsis",w.synopsis.orEmpty())
-            .put("availableLanguages",JSONArray(w.availableLanguages)).put("localizedTitles",JSONObject(w.localizedTitles))
+            .put("ranks", JSONObject(w.ranks)).put("verified", w.verified)
         fun decodeWork(o:JSONObject):Work{
             fun strings(key: String) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
             val ranks = o.optJSONObject("ranks")?.let { r -> r.keys().asSequence().associateWith(r::getInt) }.orEmpty()
             return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
-                o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"),o.optString("synopsis").ifBlank{null},strings("availableLanguages"),
-                o.optJSONObject("localizedTitles")?.let{m->m.keys().asSequence().associateWith{m.optString(it)}}.orEmpty())
+                o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"))
         }
         fun valid(w:Work)=Sources.match(w.url)?.name==w.source
         private fun encodeChapter(c:ChapterLink)=JSONObject().put("id",c.id).put("title",c.title).put("number",c.number.orEmpty())
@@ -126,14 +110,9 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             // Replace a confirmed complete index only, preserving history in ReadingLog.
             if(result.complete&&validChapters.isNotEmpty()){
                 val keep=validChapters.map(CatalogPolicy::chapterKey).toSet()
-                db.rawQuery("SELECT id,payload FROM episodes WHERE work_id=?",arrayOf(workKey(work))).use{cursor->
+                db.rawQuery("SELECT id FROM episodes WHERE work_id=?",arrayOf(workKey(work))).use{cursor->
                     val stale=mutableListOf<String>()
-                    while(cursor.moveToNext()){
-                        if(cursor.getString(0) in keep)continue
-                        val old=runCatching{decodeChapter(JSONObject(cursor.getString(1)))}.getOrNull()
-                        if(work.source=="MangaDex"&&work.language!=null&&old?.language!=work.language)continue
-                        stale.add(cursor.getString(0))
-                    }
+                    while(cursor.moveToNext())if(cursor.getString(0) !in keep)stale.add(cursor.getString(0))
                     stale.forEach{db.delete("episodes","work_id=? AND id=?",arrayOf(workKey(work),it))}
                 }
             }

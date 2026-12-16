@@ -42,16 +42,15 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
         val groups=originals.indices.groupBy{root(it)}.values
         works=groups.map{ids->
             val editions=ids.map{originals[it]}
-            val best=editions.sortedWith(compareBy<Work>{it.source=="MangaVault"}.thenByDescending{it.verified}
-                .thenByDescending{DiscoveryLanguage.base(it.language)==preferredLanguage}
+            val best=editions.sortedWith(compareByDescending<Work>{it.verified}
                 .thenByDescending{it.source=="ZonaTMO"}
+                .thenByDescending{it.language?.substringBefore('-')==preferredLanguage}
                 .thenByDescending{it.cover!=null}
                 .thenByDescending{it.ranks.isNotEmpty()}).first()
             val display=best.copy(
                 aliases=editions.flatMap{listOf(it.title)+it.aliases}.filter{it!=best.title}.distinct(),
                 genres=editions.flatMap{it.genres}.distinct(),
-                artists=editions.flatMap{it.artists}.distinct(),
-                ranks=editions.fold(emptyMap<String,Int>()){acc,edition->DiscoveryRanking.merge(acc,edition.ranks)})
+                artists=editions.flatMap{it.artists}.distinct())
             editions.forEach{byUrl[CatalogPolicy.canonical(it.url)]=editions}
             display
         }

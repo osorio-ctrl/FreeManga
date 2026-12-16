@@ -12,14 +12,6 @@ import java.util.concurrent.TimeUnit
 data class ReadableChapter(val pages:List<String>,val credit:String,val referer:String?=null)
 data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR)
 
-/** Native extraction wins whenever usable data exists, even for a partial index. */
-internal object ReaderFallbackPolicy{
-    fun needsIndex(index:ChapterResult?)=index!=null&&index.status!=Status.BLOCKED&&
-        index.chapters.isEmpty()&&index.externalChapters.isEmpty()
-    fun needsPages(result:ReaderResult?)=result!=null&&result.status!=Status.BLOCKED&&
-        result.chapter?.pages.isNullOrEmpty()
-}
-
 /** Use the provider's documented public reading API only. Never infer page URLs or access paid chapters. */
 class ChapterReader internal constructor(private val client:OkHttpClient) {
     constructor():this(OkHttpClient.Builder().callTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build())
@@ -36,7 +28,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             manifests[key]?.takeIf { !force && now - it.first < 180_000L }?.let { return it.second }
         }
         val result = load(chapter)
-        if (!result.chapter?.pages.isNullOrEmpty()) synchronized(manifests) { manifests[key] = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) to result }
+        if (result.chapter != null) synchronized(manifests) { manifests[key] = now to result }
         return result
     }
 
@@ -50,14 +42,14 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
         if(Sources.match(chapter.url)?.name!=chapter.source)
             return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")
         if (chapter.source != "MangaDex") {
-            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=true)
+            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=chapter.source=="ZonaTMO")
             if (response.status != Status.OK) return@withContext ReaderResult(reason =
                 if (response.status == Status.BLOCKED) "La fuente restringe este episodio. "+response.reason.orEmpty()
                 else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
             val manifest=PublishedImages.manifest(response.body,chapter.copy(url=response.finalUrl?:chapter.url))
             return@withContext if(manifest.reason!=null)
                 ReaderResult(reason=chapter.source+": "+manifest.reason,status=manifest.status)
-            else ReaderResult(ReadableChapter(manifest.urls,chapter.source,response.finalUrl?:chapter.url),status=Status.OK)
+            else ReaderResult(ReadableChapter(manifest.urls,chapter.source,Sources.match(chapter.url)?.root),status=Status.OK)
         }
         val id=chapter.id
         if(!id.matches(Regex("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")))
