@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: freemanga-reader-audit-final
+  group: freemanga-reader-audit-perf-final
   cancel-in-progress: true
 jobs:
   sources:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 9f4bd7d57280f55f4e52ba31aff8492a005354f2
+          ref: efd019a323cf3b410c74ad168e8fffa5469c842d
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -152,13 +152,13 @@ jobs:
               for _ in range(limit):
                   try:
                       last = nodes()
-                  if any("Update available" in names(node) or "Actualización disponible" in names(node) for node in last):
-                      close = next((node for node in last if "Later" in names(node) or "Más tarde" in names(node)), None)
-                      if close is not None:
-                          x,y = center(close)
-                          adb("shell","input","tap",str(x),str(y))
-                          time.sleep(.5)
-                          last = nodes()
+                      if any("Update available" in names(node) or "Actualización disponible" in names(node) for node in last):
+                          dismiss = next((node for node in last if "Later" in names(node) or "Más tarde" in names(node)), None)
+                          if dismiss is not None:
+                              x, y = center(dismiss)
+                              adb("shell", "input", "tap", str(x), str(y))
+                              time.sleep(.6)
+                              last = nodes()
                       for node in last:
                           if any(any(label.startswith(word) if prefix else label == word for word in expected) for label in names(node)):
                               return node
@@ -205,8 +205,9 @@ jobs:
           
           def verify_reader():
               tap("Search by title or genre","Buscar por título o género")
-              adb("shell","input","text","quiero%smatar%sa%smi%sesposa%sen%sla%smazmorra")
-              tap("Quiero matar a mi esposa en la mazmorra")
+              time.sleep(1.6)
+              adb("shell","input","text","mazmorra")
+              tap("Quiero matar a mi esposa en la mazmorra", "Yome wo Dungeon de Koroshitai")
               dims = re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))
               w,h = map(int,dims[-1])
               time.sleep(7)
@@ -228,9 +229,10 @@ jobs:
           if sys.argv[1] == "old":
               benchmark("166")
           else:
-              benchmark("171")
+              benchmark("172")
               verify_reader()
           PY
+          python -m py_compile /tmp/nav-reader.py
       - name: Measure all eight tabs and verify the Spanish chapter and back swipe
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -244,9 +246,9 @@ jobs:
           script: |
             adb install /tmp/old.apk
             python /tmp/nav-reader.py old
-            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-171/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
+            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-172/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
             adb install -r /tmp/new.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=171'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=172'
             adb logcat -c
             python /tmp/nav-reader.py new || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
