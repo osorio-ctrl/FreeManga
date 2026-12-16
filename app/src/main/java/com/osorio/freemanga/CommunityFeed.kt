@@ -193,18 +193,25 @@ internal object CommunityFeed {
             initialForumLoaded.value = true
         } finally { forumLoading = false }
     }
+    val zona = LocalZonaCatalog.current
+    val zonaMetadata = zona?.metadata?.collectAsState()?.value.orEmpty()
     val visible = (if (filter == "Seguidos") followed else clubs).filter { club ->
-        queries.isEmpty() || queries.any { SearchQueries.groupMatches(club.title, it) }
+        val board = showBoard(boards[club.url])
+        (queries.isEmpty() || queries.any { SearchQueries.groupMatches(club.title, it) }) &&
+            ContentPreferences.allowsCommunity(club.title + " " + board?.description.orEmpty(),
+                board?.works.orEmpty().map { mergeZonaMetadata(it, zonaMetadata) }, enabledContent)
     }
     val posts = forum.posts.filter { post ->
-        queries.isEmpty() || queries.any { SearchQueries.groupMatches("${post.title} ${post.author} ${post.body}", it) }
+        (queries.isEmpty() || queries.any { SearchQueries.groupMatches("${post.title} ${post.author} ${post.body}", it) }) &&
+            ContentPreferences.allowsCommunity("${post.title} ${post.author} ${post.body}",
+                post.works.map { mergeZonaMetadata(it, zonaMetadata) }, enabledContent)
     }
     val state = if (forumActive) forumState else list
     AutoPage(forumActive, !forumLoading && forum.next != null, forum.next, { forumState.nearEnd() }) { forumRequest++ }
     AutoPage(!forumActive, filter == "Todos" && loadPages.isEmpty() && next.isNotEmpty(), next,
         { list.nearEnd() }) { loadPages = next }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = state,
+    LazyColumn(Modifier.fillMaxSize(), state = state,
         contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace), verticalArrangement = Arrangement.spacedBy(13.dp)) {
         item("filters") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
@@ -223,12 +230,11 @@ internal object CommunityFeed {
                 else EndOfResults()
             }
         } else {
-            val featured = visible.take(9).map(Club::url).toSet()
             items(visible, key = Club::url) { club ->
-                if (club.url in featured) LaunchedEffect(club.url) {
+                LaunchedEffect(club.url) {
                     if (!boards.containsKey(club.url)) boards[club.url] = CommunityBoards.board(club)
                 }
-                Panel {
+                Panel(horizontalPadding = 0.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).clickable { selected = club }.padding(6.dp)) {
@@ -279,7 +285,7 @@ internal object CommunityFeed {
     val list = rememberLazyListState()
     var window by remember(anime, manga) { mutableIntStateOf(18) }
     AutoPage(true, !loading && window < articles.size, window, { list.nearEnd() }) { window += 18 }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = list,
+    LazyColumn(Modifier.fillMaxSize(), state = list,
         verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace)) {
         item("filters") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {

@@ -27,7 +27,7 @@ internal fun LibraryBooks(
         modifier = Modifier.fillMaxSize().pointerInput(target) {
             if (target != null) detectTapGestures { target = null }
         },
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topSpace, bottom = bottomSpace),
+        contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace),
         horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         items(books, key = ReadingLanguages::editionKey) { book ->
             val id = ReadingLanguages.editionKey(book)

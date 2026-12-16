@@ -19,6 +19,34 @@ class GrandChangesTwoTest {
         assertFalse(ContentPreferences.allows(work, setOf("adult", "horror")))
     }
 
+    @Test fun hiddenGenreWaitsForTagsMissingFromTheZonaTmoThumbnail() {
+        val card = Work("Neighbors", "https://zonatmo.org/library/manhwa/1/neighbors", "ZonaTMO",
+            ranks = TmoExtractor.audienceFlags("0"))
+        val hideBl = ContentPreferences.defaults - "boys love"
+        assertTrue(ContentPreferences.allows(card, ContentPreferences.defaults))
+        assertFalse(ContentPreferences.allows(card, hideBl))
+        val classified = card.copy(genres = listOf("Boys Love", "Yaoi (Soft)"),
+            ranks = card.ranks + ("publisher:zona-genres" to 1))
+        assertFalse(ContentPreferences.allows(classified, hideBl))
+        assertFalse(ContentPreferences.allowsCommunity("BL Yaoi ♥", emptyList(), hideBl))
+        assertFalse(ContentPreferences.allowsCommunity("Editorial", listOf(classified), hideBl))
+        assertTrue(ContentPreferences.allowsCommunity("Editorial", listOf(classified,
+            classified.copy(title = "Other", genres = listOf("Aventura"))), hideBl))
+        assertFalse(ContentPreferences.allows(classified.copy(genres = listOf("Smut")), ContentPreferences.defaults))
+    }
+
+    @Test fun readsGenreDirectoryLabelsAndKeepsOfficialAddresses() {
+        val directory = ZonaCatalog.parseGenres("""
+            <main>
+              <a href="/tag/boys-love"><span>Boys Love</span> <small>8,309</small></a>
+              <a href="/tag/gore"><span>Gore</span> <small>705</small></a>
+              <a href="https://example.org/tag/extra">Unrelated</a>
+            </main>
+        """.trimIndent(), "https://zonatmo.org/generos")
+        assertEquals(listOf("boys love", "gore"), directory.map(ZonaGenre::key))
+        assertEquals("https://zonatmo.org/tag/boys-love", directory.first().url)
+    }
+
     @Test fun readsPublishedForumImagesRepliesAndNextPage() {
         val raw = """
             {"props":{"posts":{"data":[

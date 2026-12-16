@@ -12,7 +12,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -22,6 +21,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as DrawSize
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -305,7 +307,8 @@ internal fun LocalComicReader(
             CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
                 LazyColumn(pulled.nestedScroll(nested), state = scroll, userScrollEnabled = qualify) {
                     itemsIndexed(pages) { index, uri ->
-                        ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f),
+                        ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f)
+                            .chapterEdgeFade(index == 0, index == pages.lastIndex, horizontal = false),
                             loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
                     }
                 }
@@ -322,27 +325,53 @@ internal fun LocalComicReader(
                             change.consume()
                     }
                 }) { index ->
-                ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize(),
+                val rtl = mode == "rtl"
+                ComicPanel(pages[index], index, referer, displayWidth, Modifier.fillMaxSize()
+                    .chapterEdgeFade(first = index == (if (rtl) pages.lastIndex else 0),
+                        last = index == (if (rtl) 0 else pages.lastIndex), horizontal = true,
+                        aspectRatio = loaded[index]),
                     loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
             }
-        }
-        val hasTop = if (vertical) !scroll.canScrollBackward else pager.currentPage == 0
-        val hasBottom = if (vertical) !scroll.canScrollForward else pager.currentPage == pages.lastIndex
-        if (hasTop || hasBottom || pull.distance != 0f) Canvas(Modifier.matchParentSize()) {
-            val height = 54.dp.toPx()
-            if (hasTop || pull.distance > 0f) drawRect(Brush.verticalGradient(
-                listOf(Color.Black, Color.Transparent), startY = 0f, endY = height),
-                size = androidx.compose.ui.geometry.Size(size.width, height))
-            if (hasBottom || pull.distance < 0f) drawRect(Brush.verticalGradient(
-                listOf(Color.Transparent, Color.Black), startY = size.height - height, endY = size.height),
-                topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - height),
-                size = androidx.compose.ui.geometry.Size(size.width, height))
         }
         if (pull.distance != 0f) {
             CircularProgressIndicator(progress = { pull.fraction },
                 modifier = Modifier.align(if (pull.distance > 0f) Alignment.TopCenter else Alignment.BottomCenter)
                     .padding(11.dp).size(31.dp),
                 strokeWidth = 3.dp, color = Color.White, trackColor = Color.White.copy(alpha = .24f))
+        }
+    }
+}
+
+private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: Boolean, aspectRatio: Float? = null): Modifier {
+    if (!first && !last) return this
+    return drawWithContent {
+        drawContent()
+        // Anchor the gradient to the artwork so it moves with the scroll and stretch.
+        val width = if (horizontal && aspectRatio != null) minOf(size.width, size.height * aspectRatio) else size.width
+        val left = (size.width - width) * .5f
+        val depth = 96.dp.toPx().coerceAtMost((if (horizontal) width else size.height) * .37f)
+        if (depth <= 0f) return@drawWithContent
+        val clear = Color.Black.copy(alpha = 0f)
+        val dark = Color.Black
+        val middle = Color.Black.copy(alpha = .24f)
+        if (horizontal) {
+            if (first) drawRect(Brush.horizontalGradient(0f to dark, .5f to middle, 1f to clear,
+                startX = left, endX = left + depth), topLeft = Offset(left, 0f), size = DrawSize(depth, size.height))
+            if (last) {
+                val right = left + width
+                drawRect(Brush.horizontalGradient(0f to clear, .5f to middle, 1f to dark,
+                    startX = right - depth, endX = right), topLeft = Offset(right - depth, 0f),
+                    size = DrawSize(depth, size.height))
+            }
+        } else {
+            if (first) drawRect(Brush.verticalGradient(0f to dark, .5f to middle, 1f to clear,
+                startY = 0f, endY = depth), size = DrawSize(size.width, depth))
+            if (last) {
+                val bottom = size.height
+                drawRect(Brush.verticalGradient(0f to clear, .5f to middle, 1f to dark,
+                    startY = bottom - depth, endY = bottom), topLeft = Offset(0f, bottom - depth),
+                    size = DrawSize(size.width, depth))
+            }
         }
     }
 }

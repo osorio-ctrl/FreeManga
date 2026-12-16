@@ -121,7 +121,7 @@ internal fun openPublished(context:Context,url:String):Boolean{
     val context=LocalContext.current
     val preview by produceState(article.image,article.url){value=NewsPreview.image(context,article)}
     val theme=LocalReaderTheme.current
-    Panel{
+    Panel(horizontalPadding = 0.dp) {
         Column(Modifier.fillMaxWidth().clickable(onClick=onOpen),verticalArrangement=Arrangement.spacedBy(8.dp)){
             preview?.let{AsyncImage(it,article.title,Modifier.fillMaxWidth().height(164.dp).clip(RoundedCornerShape(14.dp)),contentScale=ContentScale.Crop)}
             Text("Anime News Network",color=theme.accent,style=MaterialTheme.typography.labelMedium)

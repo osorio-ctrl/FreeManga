@@ -45,6 +45,25 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
         }
     }
 
+    internal suspend fun genrePage(path: String, page: Int): CatalogResult {
+        val tag = path.toHttpUrlOrNull()
+        if (tag == null || Sources.match(path) != source || tag.pathSegments.firstOrNull() != "tag" ||
+            tag.pathSegments.size != 2 || tag.pathSegments[1].isBlank())
+            return CatalogResult(source, emptyList(), Status.ERROR)
+        val url = tag.newBuilder().query(null).addQueryParameter("page", page.toString()).build()
+        val result = fetchPublic(client, url.toString(), "text/html", 8_000_000L, sameHostRedirects = true)
+        if (result.status != Status.OK) return CatalogResult(source, emptyList(), result.status, result.reason)
+        val doc = Jsoup.parse(result.body, result.finalUrl ?: url.toString())
+        val next = doc.select("a[rel=next], .pagination a[href], .page-link[href]").mapNotNull { anchor ->
+            anchor.absUrl("href").toHttpUrlOrNull()?.takeIf { it.host == url.host && it.encodedPath == url.encodedPath }
+                ?.queryParameter("page")?.toIntOrNull()?.takeIf { it > page }
+        }.minOrNull()
+        val title = doc.selectFirst("meta[property=og:title]")?.attr("content").orEmpty()
+        val works = zonaWorks(doc, source)
+        return CatalogResult(source, works, if (works.isEmpty() && title.isBlank()) Status.EMPTY else Status.OK,
+            next = next?.toString())
+    }
+
     override suspend fun popular(): CatalogResult {
         val response = fetchPublic(client, source.root, "text/html", 12_000_000L,sameHostRedirects=true)
         if (response.status != Status.OK) return CatalogResult(source, emptyList(), response.status, response.reason)
@@ -54,7 +73,8 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 zonaWorks(doc, source, selector).mapIndexed { index, work -> work.copy(ranks = work.ranks + (label to index + 1)) }
             }
         val merged = rankings.groupBy { CatalogPolicy.canonical(it.url) }.values.map { editions ->
-            editions.first().copy(ranks = editions.flatMap { it.ranks.entries }.associate { it.toPair() })
+            editions.first().copy(ranks = editions.flatMap { it.ranks.entries }.groupBy({ it.key }, { it.value })
+                .mapValues { (key, values) -> if (key.startsWith("publisher:")) values.max() else values.min() })
         }
         return CatalogResult(source, merged, if (merged.isEmpty()) Status.EMPTY else Status.OK)
     }
@@ -79,11 +99,18 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             doc.selectFirst("h1.zt-hd__title")?.text(),
             doc.selectFirst("meta[property=og:title]")?.attr("content")
         ).filterNotNull().map{it.trim()}.firstOrNull(PublishedTitle::valid)?:work.title
-        val tags=doc.select(".zt-hd__genre").eachText().distinct()
+        val header = doc.selectFirst("h1.zt-hd__title")
+        val tags = doc.select(".zt-hd__genre, header a[href*=/tag/], .zt-hd a[href*=/tag/]")
+            .eachText().filter(String::isNotBlank).distinct()
+        val age = doc.selectFirst(".zt-hd [data-zt-adult], header [data-zt-adult]")?.attr("data-zt-adult")
+        val explicitAdult = age == "1" || doc.select(".zt-hd__badges *, .zt-hd__badge, header .badge")
+            .any { it.ownText().trim() in setOf("+18", "+19", "18+", "19+") }
         val meta=work.copy(title=pageTitle,
             cover=doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.absUrl("content")
                 ?.takeIf(PublishedImages::validUrl)?:work.cover,
-            genres=tags.ifEmpty{work.genres},
+            genres=if (header != null) tags else (work.genres + tags).distinct(),
+            ranks=work.ranks + (if (header != null) mapOf("publisher:zona-genres" to 1) else emptyMap()) +
+                (if (explicitAdult) mapOf("publisher:adult" to 1) else emptyMap()),
             artists=(work.artists+doc.select("[itemprop=author], [itemprop=illustrator], .zt-hd__author a, .zt-hd__artist a").eachText()).distinct(),
             aliases=(work.aliases+work.title+WorkReferences.aliases(doc)).filter{it!=pageTitle}.distinct(),
             references=(work.references+WorkReferences.fromDocument(doc)).distinct())
@@ -126,6 +153,12 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
     }
 
     companion object {
+        internal fun audienceFlags(value: String?): Map<String, Int> = when (value) {
+            "1" -> mapOf("publisher:zona-audience" to 1, "publisher:adult" to 1)
+            "0" -> mapOf("publisher:zona-audience" to 1)
+            else -> emptyMap()
+        }
+
         internal fun zonaWorks(doc: Document, source: Source, selector: String = "main"): List<Work> =
             CatalogPolicy.unique(doc.select("$selector a[href]").mapNotNull { link ->
                 val url = link.absUrl("href")
@@ -134,8 +167,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 val cover = link.selectFirst("img.cover-bg-img, img")?.let(PublishedImages::imageUrl)
                 if (Sources.match(url) != source || title.isBlank()) return@mapNotNull null
                 Work(title, url, source.name, cover, "es", category = match.groupValues[1],
-                    ranks = if (link.closest("[data-zt-adult]")?.attr("data-zt-adult") == "1")
-                        mapOf("publisher:adult" to 1) else emptyMap())
+                    ranks = audienceFlags(link.closest("[data-zt-adult]")?.attr("data-zt-adult")))
             })
 
     }

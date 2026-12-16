@@ -23,7 +23,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ClubWorks(works: List<Work>, enabled: Set<String>, onOpen: (Work) -> Unit,
     isSaved: (Work) -> Boolean, onSave: (Work) -> Unit, next: String? = null, onMore: () -> Unit = {}) {
-    val visible = remember(works, enabled) { WorkIdentity(works.filter { ContentPreferences.allows(it, enabled) }).works }
+    val enriched = zonaWorksWithMetadata(works, inspect = !enabled.containsAll(ContentPreferences.categories))
+    val visible = remember(enriched, enabled) { WorkIdentity(enriched.filter { ContentPreferences.allows(it, enabled) }).works }
     val row = rememberLazyListState()
     AutoPage(true, next != null, next, { row.nearEnd(3) }, onMore)
     if (visible.isNotEmpty()) LazyRow(state = row, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -57,7 +58,7 @@ private fun CommunityMedia(media: List<NewsMedia>, open: (String) -> Unit) {
 @Composable
 internal fun CommunityPostCard(post: ClubPost, enabled: Set<String>, onWork: (Work) -> Unit,
     isSaved: (Work) -> Boolean, onSave: (Work) -> Unit, onDiscussion: () -> Unit, open: (String) -> Unit) {
-    Panel {
+    Panel(horizontalPadding = 0.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (post.author.isNotBlank()) Text(post.author, style = MaterialTheme.typography.labelMedium)
             if (post.title.isNotBlank()) Text(tr(post.title), style = MaterialTheme.typography.titleMedium)
@@ -97,8 +98,8 @@ internal fun ClubDetailDialog(club: Club, board: ClubBoard?, checked: Boolean, e
         }
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.97f).fillMaxHeight(.92f), color = LocalReaderTheme.current.paper) {
-            Column(Modifier.padding(16.dp)) {
+        Surface(Modifier.fillMaxWidth().fillMaxHeight(.92f), color = LocalReaderTheme.current.paper) {
+            Column(Modifier.padding(vertical = 10.dp)) {
                 CommunityHeader(club.title, onClose)
                 if (!checked) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -133,8 +134,8 @@ internal fun ClubDiscussionDialog(seed: ClubPost, enabled: Set<String>, onOpenWo
     AutoPage(true, !loading && post.nextReplies?.let { it !in visited } == true,
         post.nextReplies, { list.nearEnd() }) { request++ }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.97f).fillMaxHeight(.92f), color = LocalReaderTheme.current.paper) {
-            Column(Modifier.padding(16.dp)) {
+        Surface(Modifier.fillMaxWidth().fillMaxHeight(.92f), color = LocalReaderTheme.current.paper) {
+            Column(Modifier.padding(vertical = 10.dp)) {
                 CommunityHeader(post.title.ifBlank { tr("Comentarios") }, onClose)
                 LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (post.body.isNotBlank() || post.media.isNotEmpty() || post.works.isNotEmpty()) item("post") {

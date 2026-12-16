@@ -53,7 +53,7 @@ internal object CommunityBoards {
         }
     }
 
-    private fun work(url: String, label: String, cover: String? = null, adult: Boolean = false): Work? {
+    private fun work(url: String, label: String, cover: String? = null, adult: String? = null): Work? {
         val source = Sources.match(url) ?: return null
         val path = url.toHttpUrlOrNull()?.encodedPath ?: return null
         val valid = when (source.name) {
@@ -67,7 +67,7 @@ internal object CommunityBoards {
         return Work(label, url.substringBefore('#'), source.name, cover?.takeIf(PublishedImages::validUrl),
             when (source.name) { "ZonaTMO", "Uchuujin Mangas" -> "es"; "MGeko" -> "en"; else -> ReadingLanguages.webtoonLanguage(url) },
             category = path.split('/').getOrNull(2).orEmpty(),
-            ranks = if (adult) mapOf("publisher:adult" to 1) else emptyMap())
+            ranks = TmoExtractor.audienceFlags(adult))
     }
 
     private fun projects(doc: Element): List<Work> = doc.select("a[href]").mapNotNull { anchor ->
@@ -76,7 +76,7 @@ internal object CommunityBoards {
             anchor.attr("title"), image?.attr("alt"), anchor.text())
             .filterNotNull().firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
         work(anchor.absUrl("href"), label, image?.let(PublishedImages::imageUrl),
-            anchor.closest("[data-zt-adult]")?.attr("data-zt-adult") == "1")
+            anchor.closest("[data-zt-adult]")?.attr("data-zt-adult"))
     }.let(CatalogPolicy::unique).take(32)
 
     suspend fun board(club: Club): ClubBoard? {

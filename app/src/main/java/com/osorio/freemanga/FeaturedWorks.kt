@@ -44,29 +44,32 @@ internal object PopularLoop {
 
 @Composable
 internal fun FeaturedWorks(
-    ranked: List<Work>, active: Boolean, isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
+    ranked: List<Work>, active: Boolean, enabled: Set<String>, isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
 ) {
-    var works by remember { mutableStateOf(emptyList<Work>()) }
-    LaunchedEffect(ranked, active) {
-        if (works.isEmpty() || !active) works = ranked
+    var works by remember(enabled) { mutableStateOf(emptyList<Work>()) }
+    val available = remember(ranked, enabled) { ranked.filter { ContentPreferences.allows(it, enabled) } }
+    val current = remember(available) { available.associateBy(CatalogStore::workKey) }
+    LaunchedEffect(available, active) {
+        works = if (!active) available else
+            (works.mapNotNull { current[CatalogStore.workKey(it)] } + available).distinctBy(CatalogStore::workKey)
     }
-    val deck = works
+    val deck = remember(current, works) { works.mapNotNull { current[CatalogStore.workKey(it)] } }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    Box(Modifier.fillMaxWidth().height(if (deck.isEmpty()) 225.dp else 397.dp)) {
+    Box(Modifier.fillMaxWidth().height(if (deck.isEmpty()) 305.dp else 447.dp)) {
         Image(painterResource(R.drawable.cozy_home), null,
-            Modifier.fillMaxWidth().height(270.dp).graphicsLayer {
+            Modifier.fillMaxWidth().height(322.dp).graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
             }.drawWithContent {
                 drawContent()
                 drawRect(Brush.verticalGradient(
-                    0f to Color.Transparent, .07f to Color.White, .54f to Color.White,
+                    0f to Color.White, .54f to Color.White,
                     .83f to Color.White.copy(alpha = .36f), 1f to Color.Transparent,
                 ), blendMode = BlendMode.DstIn)
             }, contentScale = ContentScale.Crop)
         if (deck.isNotEmpty()) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            val state = rememberPagerState(initialPage = if (deck.size > 1) PopularLoop.midpoint else 0) {
+            val state = key(deck.size > 1) { rememberPagerState(initialPage = if (deck.size > 1) PopularLoop.midpoint else 0) {
                 if (deck.size > 1) PopularLoop.count else 1
-            }
+            } }
             val dragged by state.interactionSource.collectIsDraggedAsState()
             val context = LocalContext.current
             val layoutDensity = LocalDensity.current

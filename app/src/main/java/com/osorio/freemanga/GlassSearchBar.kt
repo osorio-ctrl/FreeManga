@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -48,7 +49,7 @@ internal fun readSearchHistory(prefs: SharedPreferences, key: String): List<Stri
 @Composable
 internal fun SearchLauncher(backdrop: PageBackdrop, placeholder: String, open: () -> Unit, modifier: Modifier = Modifier) {
     val theme = LocalReaderTheme.current
-    Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp)
+    Box(modifier.fillMaxWidth().padding(vertical = 7.dp)
         .height(54.dp).clip(RoundedCornerShape(28.dp)).clickable(onClick = open)) {
         BlurredPage(backdrop, Modifier.matchParentSize(), tint = .55f)
         Row(Modifier.fillMaxSize().padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -66,6 +67,7 @@ internal fun SearchOverlay(
     placeholder: String,
     text: String,
     batchSize: Int,
+    active: Boolean,
     knownWorks: List<Work>,
     history: List<String>,
     onText: (String) -> Unit,
@@ -95,9 +97,15 @@ internal fun SearchOverlay(
     val partialError = tr("Imágenes sin títulos detectados: %s")
     val latestScopeWorks by rememberUpdatedState(knownWorks)
 
-    LaunchedEffect(Unit) {
-        focus.requestFocus()
-        keyboard?.show()
+    LaunchedEffect(active) {
+        if (active) {
+            delay(255)
+            focus.requestFocus()
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+            focusManager.clearFocus()
+        }
     }
 
     fun hideKeyboard() {
@@ -191,10 +199,10 @@ internal fun SearchOverlay(
                     else Icon(Icons.Outlined.PhotoCamera, tr("Buscar con imágenes"), tint = theme.ink)
                 }
             }
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = theme.ink.copy(alpha = .19f))
+            HorizontalDivider(color = theme.ink.copy(alpha = .19f))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (text.isNotBlank() || batchSize > 0) content()
-                else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp)) {
+                else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 5.dp)) {
                     items(history, key = { it }) { term ->
                         val dismiss = rememberSwipeToDismissBoxState()
                         LaunchedEffect(dismiss.currentValue) {
