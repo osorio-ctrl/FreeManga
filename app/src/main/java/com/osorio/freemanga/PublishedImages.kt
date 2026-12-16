@@ -55,6 +55,22 @@ internal object PublishedImages {
     private val vaultPage = Regex("""(?i)(?:página|page) [1-9][0-9]*""")
     private val vaultMedia = Regex("""/manga/[a-fA-F0-9]+/ch-[^/]+/[^/]+""")
 
+    internal fun mangaVaultRenderedPages(raw: String, expected: Int?): List<String>? = runCatching {
+        val entries = org.json.JSONArray(raw)
+        val count = entries.length()
+        if (count !in 1..1000 || (expected != null && count != expected)) return null
+        val pages = (0 until count).map { index ->
+            val row = entries.getJSONArray(index)
+            val alt = row.getString(0)
+            if (!vaultPage.matches(alt) || alt.substringAfterLast(' ').toIntOrNull() != index + 1) return null
+            val value = row.getString(1)
+            val url = value.toHttpUrlOrNull() ?: return null
+            if (!validUrl(value) || url.host != "media.mangavault.lat" || !vaultMedia.matches(url.encodedPath)) return null
+            value
+        }
+        pages.takeIf { it.distinct().size == count }
+    }.getOrNull()
+
     private fun uchuPages(scripts: List<Element>, expected: Int?): Manifest? {
         val payload = scripts.firstNotNullOfOrNull { script ->
             val data = script.data()

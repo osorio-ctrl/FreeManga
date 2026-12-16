@@ -90,6 +90,16 @@ class RetainedContentTest{
         assertNull(result.chapter)
     }
 
+    @Test fun mangaVaultRenderedPagesRequireOrderedFirstPartyMedia() {
+        val base = "https://media.mangavault.lat/manga/aabbcc/ch-120"
+        val good = """[["Página 1","$base/0000.jpg"],["Página 2","$base/0001.jpg"]]"""
+        assertEquals(listOf("$base/0000.jpg", "$base/0001.jpg"), PublishedImages.mangaVaultRenderedPages(good, 2))
+        assertNull(PublishedImages.mangaVaultRenderedPages(good, 3))
+        assertNull(PublishedImages.mangaVaultRenderedPages(good.replace("Página 2", "Página 3"), null))
+        assertNull(PublishedImages.mangaVaultRenderedPages(good.replace("media.mangavault.lat", "other.org"), null))
+        assertNull(PublishedImages.mangaVaultRenderedPages(good.replace("0001.jpg", "0000.jpg"), null))
+    }
+
     @Test fun accessDenialNeverReturnsImages()=runBlocking{
         val s=Sources.preferred.first()
         val result=ChapterReader(client{403 to "Denied"}).load(ChapterLink("1","Chapter 1","1",null,"es",s.root+"view_uploads/1",s.name))

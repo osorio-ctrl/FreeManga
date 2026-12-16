@@ -362,6 +362,7 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(readingChapter, readerAttempt) {
         val chapter = readingChapter ?: return@LaunchedEffect
         val work = selectedWork ?: return@LaunchedEffect
+        if (isMangaVaultChapter(chapter)) return@LaunchedEffect
         var result=chapterReader.loadCached(chapter,force=readerAttempt>0)
         var resolved=chapter
         var replacementIndex:ChapterResult?=null
@@ -547,6 +548,19 @@ class MainActivity : ComponentActivity() {
             }?.let { published -> { open(published.url) } },
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
+            loadingContent = if (chapter != null && isMangaVaultChapter(chapter)) {
+                {
+                    key(chapter, readerAttempt) {
+                        MangaVaultPageResolver(chapter) { result ->
+                            actualChapter = chapter
+                            readerResult = result
+                            if (result.chapter != null) {
+                                lastChapter.edit().putString(CatalogStore.workKey(work), CatalogPolicy.chapterKey(chapter)).apply()
+                            }
+                        }
+                    }
+                }
+            } else null,
             onReadStarted = {
                 scope.launch {
                     withContext(Dispatchers.IO) { readingLog.started(work) }

@@ -60,6 +60,7 @@ internal fun LocalComicReader(
     title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
     editions: List<ReaderEdition> = emptyList(), loading: Boolean = false, error: String? = null,
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {}, onOpenPublishedReader: (() -> Unit)? = null,
+    loadingContent: (@Composable () -> Unit)? = null,
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -130,7 +131,12 @@ internal fun LocalComicReader(
                 customActions = listOf(CustomAccessibilityAction("Abrir menú de lectura") { openMenu(); true })
             }, contentAlignment = Alignment.Center) {
                 when {
-                    loading -> CircularProgressIndicator()
+                    loading -> {
+                        loadingContent?.invoke()
+                        Box(Modifier.fillMaxSize().background(Color(0xFF171511)), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
                     error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
                         if(title.isNotBlank())Text(title,color=Color.White,style=MaterialTheme.typography.titleLarge)
                         Text(error, color = Color.White,modifier=Modifier.padding(vertical=12.dp))
