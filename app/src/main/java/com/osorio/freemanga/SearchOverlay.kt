@@ -65,19 +65,19 @@ internal class SearchHistory(context:Context){
     fun clear(){entries=emptyList();prefs.edit().remove("entries").apply()}
 }
 
-@Composable internal fun BottomSearchBar(backdrop:GraphicsLayer,modifier:Modifier=Modifier,placeholder:String="Buscar por título",onOpen:()->Unit){
+@Composable internal fun BottomSearchBar(backdrop:GraphicsLayer?,modifier:Modifier=Modifier,placeholder:String="Buscar por título",onOpen:()->Unit){
     val theme=LocalReaderTheme.current
     val shape=RoundedCornerShape(28.dp)
     Box(modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=7.dp).height(54.dp)
         .clip(shape).clickable(onClick=onOpen)){
         // Draw the actual feed underneath, not a solid colored bar or a border.
         // RenderEffect blur is supported on Android 12+; older devices retain translucency.
-        if(android.os.Build.VERSION.SDK_INT>=31)Canvas(Modifier.matchParentSize().blur(18.dp)){
+        if(backdrop != null)Canvas(Modifier.matchParentSize().blur(18.dp)){
             translate(left=-16.dp.toPx(),top=size.height-backdrop.size.height+7.dp.toPx()){
                 drawLayer(backdrop)
             }
         }
-        Box(Modifier.matchParentSize().background(theme.background.copy(alpha=if(android.os.Build.VERSION.SDK_INT>=31).48f else .83f)))
+        Box(Modifier.matchParentSize().background(theme.background.copy(alpha=if(backdrop != null).48f else .83f)))
         Row(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
             Icon(Icons.Outlined.Search,null,tint=theme.ink)
             Text(tr(placeholder),Modifier.weight(1f).padding(start=12.dp),color=theme.ink.copy(alpha=.85f))

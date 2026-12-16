@@ -1,11 +1,18 @@
 package com.osorio.freemanga
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.util.Log
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -91,11 +98,46 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra("open_news", false)) newsIntent++
+        val recovery = application as FreeMangaApplication
+        val report = recovery.startupError()
+        if (report != null) showStartupRecovery(report)
+        else openFreeManga(compatibilityMode = recovery.recentlyCrashed())
+    }
+
+    private fun showStartupRecovery(report: String) {
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding * 2, padding, padding)
+            addView(TextView(context).apply {
+                text = "FreeManga se cerró al iniciar"
+                textSize = 22f
+            })
+            addView(Button(context).apply {
+                text = "Abrir en modo compatible"
+                setOnClickListener { openFreeManga(compatibilityMode = true) }
+            })
+            addView(Button(context).apply {
+                text = "Copiar informe del error"
+                setOnClickListener {
+                    getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("FreeManga", report))
+                    Toast.makeText(context, "Informe copiado", Toast.LENGTH_SHORT).show()
+                }
+            })
+            addView(TextView(context).apply { text = report; setTextIsSelectable(true) })
+        }
+        setContentView(ScrollView(this).apply { addView(options) })
+    }
+
+    private fun openFreeManga(compatibilityMode: Boolean) {
+        val recovery = application as FreeMangaApplication
+        recovery.opening()
         CoverCache.install(applicationContext)
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
             LaunchedEffect(Unit) {
-                withFrameNanos { }
+                delay(8_000)
+                recovery.opened()
                 withContext(Dispatchers.IO) {
                     try {
                         CatalogSyncWorker.schedule(applicationContext)
@@ -118,7 +160,7 @@ class MainActivity : ComponentActivity() {
             }
             CompositionLocalProvider(LocalReaderTheme provides animatedTheme, LocalThemeGradient provides gradient, LocalAppLanguage provides language) {
                 MaterialTheme(colorScheme = animatedTheme.colorScheme()) {
-                    FreeManga(newsIntent, theme, gradient, onGradient={
+                    FreeManga(newsIntent, theme, gradient, compatibilityMode, onGradient={
                         gradient=it;preferences.edit().putBoolean("gradient",it).apply()
                     },onTheme={
                         theme=it;preferences.edit().putString("theme",it.id).apply()
@@ -160,7 +202,7 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
         }
     }
 
-@Composable private fun FreeManga(newsIntent:Int,theme:ReaderTheme,gradient:Boolean,onGradient:(Boolean)->Unit,onTheme:(ReaderTheme)->Unit,onLanguage:()->Unit){
+@Composable private fun FreeManga(newsIntent:Int,theme:ReaderTheme,gradient:Boolean,compatibilityMode:Boolean,onGradient:(Boolean)->Unit,onTheme:(ReaderTheme)->Unit,onLanguage:()->Unit){
     val pager=rememberPagerState(initialPage=if(newsIntent>0)2 else 0,pageCount={NavigationPages.count})
     val tab=NavigationPages.menu(pager.currentPage)
     val navigationScope=rememberCoroutineScope()
@@ -182,7 +224,7 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
         }
     }
     val searchResume=LocalContext.current.getSharedPreferences("search-resume-v1",0)
-    var search by rememberSaveable { mutableStateOf(newsIntent==0&&searchResume.getBoolean("active",false)) }
+    var search by rememberSaveable { mutableStateOf(!compatibilityMode && newsIntent==0&&searchResume.getBoolean("active",false)) }
     var query by rememberSaveable { mutableStateOf(searchResume.getString("query","").orEmpty()) }
     var navigationHistory by rememberSaveable { mutableStateOf(arrayListOf<Int>()) }
     var lastVisitedPage by rememberSaveable { mutableIntStateOf(pager.settledPage) }
@@ -818,11 +860,11 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
             delay(15 * 60 * 1000L)
         }
     }
-    val pageBackdrop=rememberGraphicsLayer()
+    val pageBackdrop = if (!compatibilityMode && android.os.Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
     val showSearchBar=(tab==0&&pager.settledPage in 0..1)||groupSearch
     val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
     Box(Modifier.fillMaxSize()){
-    Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.blur((24*searchProgress).dp).clearAndSetSemantics{} else Modifier),containerColor=Cream,contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom),bottomBar={
+    Scaffold(modifier=Modifier.fillMaxSize().then(if(searchProgress>0f)Modifier.then(if (compatibilityMode) Modifier else Modifier.blur((24*searchProgress).dp)).clearAndSetSemantics{} else Modifier),containerColor=Cream,contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom),bottomBar={
         Column(Modifier.fillMaxWidth().background(Paper).navigationBarsPadding()){
             Box(Modifier.fillMaxWidth().height(3.dp).background(LocalReaderTheme.current.band(LocalThemeGradient.current)))
             Row(Modifier.fillMaxWidth().pointerInput(pager){
@@ -845,7 +887,7 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
     }){insets->
         Box(Modifier.padding(insets).fillMaxSize()){
         Box(Modifier.fillMaxSize()){
-            val captureBackdrop = if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.drawWithContent {
+            val captureBackdrop = if (pageBackdrop != null) Modifier.drawWithContent {
                 pageBackdrop.record { this@drawWithContent.drawContent() }
                 drawLayer(pageBackdrop)
             } else Modifier
@@ -859,7 +901,7 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks.filter{ContentVisibility.allows(it,enabledContent)} else emptyList(),rankingLoading=rankingLoading,activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
+                        personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks.filter{ContentVisibility.allows(it,enabledContent)} else emptyList(),rankingLoading=rankingLoading,activePage=pager.settledPage==page,animateArtwork=!compatibilityMode,chapters=if(page==0)recentChapters else emptyList(),
                         onChapter={work,chapter->selectBook(work,chapter)},filterIndex=archiveIndex)
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
@@ -1104,7 +1146,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 
 /** Sample the actual moving page, then fade the blurred pixels into the sharp page.
  * No opaque tab surface or rectangular bottom edge. */
-@Composable private fun ProgressiveTabBackdrop(backdrop:GraphicsLayer,modifier:Modifier=Modifier){
+@Composable private fun ProgressiveTabBackdrop(backdrop:GraphicsLayer?,modifier:Modifier=Modifier){
     val theme=LocalReaderTheme.current
     val statusHeight=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Box(modifier.fillMaxWidth().height(84.dp+statusHeight).graphicsLayer{
@@ -1114,7 +1156,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         drawRect(Brush.verticalGradient(0f to Color.White,.48f to Color.White,
             .76f to Color.White.copy(alpha=.40f),1f to Color.Transparent),blendMode=BlendMode.DstIn)
     }){
-        if(android.os.Build.VERSION.SDK_INT>=31){
+        if(backdrop != null){
             Canvas(Modifier.matchParentSize().blur(20.dp)){drawLayer(backdrop)}
             Box(Modifier.matchParentSize().background(theme.background.copy(alpha=.20f)))
         }else{
@@ -1132,7 +1174,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
     personalized:PersonalizedCatalog=PersonalizedCatalog(emptyMap()),
     garden:GardenProgress=GardenProgress.from(0.0),
-    mixed:Boolean=false,popularWorks:List<Work> = emptyList(),rankingLoading:Boolean=false,activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
+    mixed:Boolean=false,popularWorks:List<Work> = emptyList(),rankingLoading:Boolean=false,activePage:Boolean=true,animateArtwork:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
     onChapter:(Work,ChapterLink)->Unit = {_,_->},filterIndex:CatalogLocalIndex=index
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1280,7 +1322,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
                     style=MaterialTheme.typography.labelSmall)}
             }else{
-                if(mixed)item("featured"){FeedFeatured(ranked,popularPager,garden,isSaved,onOpen,onSave,gardenExtra,activePage&&gardenVisible,rankingLoading)}
+                if(mixed)item("featured"){FeedFeatured(ranked,popularPager,garden,isSaved,onOpen,onSave,gardenExtra,animateArtwork&&activePage&&gardenVisible,rankingLoading)}
                 if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
                     Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
