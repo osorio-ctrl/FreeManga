@@ -19,12 +19,12 @@ class TmoCatalogTest {
         assertEquals("manga", rows.first().category)
     }
 
-    @Test fun zonaAndLectorUseChapterImagesInOrder() {
+    @Test fun zonaUsesChapterImagesInOrderAndRetiredSourceIsRejected() {
         val zona = ChapterLink("1", "Capítulo 1", "1", null, "es", "https://zonatmo.org/view_uploads/1", "ZonaTMO")
         val lector = zona.copy(url = "https://lectortmo.online/uno-capitulo-1", source = "LectorTMO")
         assertEquals(listOf("https://zonatmo.org/chapters/1.webp", "https://zonatmo.org/chapters/2.webp"),
             PublishedImages.pages("""<img class="reader-image" src="/chapters/1.webp"><img class="reader-image" data-src="/chapters/2.webp">""", zona))
-        assertEquals(listOf("https://lectortmo.online/leercapitulo/001.webp"),
+        assertEquals(emptyList<String>(),
             PublishedImages.pages("""<main><img src="/cover.webp"><img src="/leercapitulo/001.webp"></main>""", lector))
     }
 }

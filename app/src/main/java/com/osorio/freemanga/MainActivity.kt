@@ -139,11 +139,9 @@ class MainActivity : ComponentActivity() {
         navigationDestination=target
         navigationJob=navigationScope.launch{
             try{
-                while(pager.currentPage!=target){
-                    val next=pager.currentPage+if(target>pager.currentPage)1 else -1
-                    pager.animateScrollToPage(next,animationSpec=tween(190,easing=FastOutSlowInEasing))
-                }
-                if(pager.currentPageOffsetFraction!=0f)pager.animateScrollToPage(target,animationSpec=tween(190,easing=FastOutSlowInEasing))
+                // A menu tap selects the destination, not a series of simulated swipes.
+                // Manual dragging still uses HorizontalPager's normal interactive animation.
+                pager.scrollToPage(target)
             }finally{if(navigationDestination==target)navigationDestination=null}
         }
     }
@@ -387,6 +385,7 @@ class MainActivity : ComponentActivity() {
     }
 
     val updater = remember { AppUpdate(context.applicationContext) }
+    val installedVersion=remember(updater){updater.installedVersion()}
     val updatePrefs = remember { context.getSharedPreferences("app-updates", 0) }
     var automatic by rememberSaveable { mutableStateOf(updatePrefs.getBoolean("automatic", true)) }
     var updateSettings by rememberSaveable { mutableStateOf(false) }
@@ -398,6 +397,12 @@ class MainActivity : ComponentActivity() {
         if (notify && result is UpdateStatus.Ready && result.version != notifiedVersion) {
             notifiedVersion = result.version
             showUpdate = true
+        }
+    }
+    LaunchedEffect(updateSettings) {
+        if(updateSettings && updateStatus==null){
+            updateStatus=UpdateStatus.Checking
+            publishUpdate(updater.prepare(),notify=false)
         }
     }
     LaunchedEffect(Unit) {
@@ -561,7 +566,7 @@ class MainActivity : ComponentActivity() {
         onLanguage = { settings = false; onLanguage() }
     )
     if (updateSettings) UpdatesDialog(
-        automatic = automatic, status = updateStatus,
+        automatic = automatic, status = updateStatus, installed = installedVersion,
         onAutomatic = {
             automatic = it
             updatePrefs.edit().putBoolean("automatic", it).apply()

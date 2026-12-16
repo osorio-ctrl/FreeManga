@@ -27,6 +27,8 @@ internal sealed interface UpdateStatus {
     data class Ready(val apk: File, val version: Long) : UpdateStatus
 }
 
+internal data class InstalledVersion(val name:String,val code:Long)
+
 internal class AppUpdate(private val context: Context) {
     private val client = OkHttpClient.Builder().callTimeout(90, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
@@ -40,6 +42,11 @@ internal class AppUpdate(private val context: Context) {
 
     @Suppress("DEPRECATION")
     private fun version(info: PackageInfo) = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+
+    fun installedVersion():InstalledVersion{
+        val info=installed()
+        return InstalledVersion(info.versionName.orEmpty(),version(info))
+    }
 
     @Suppress("DEPRECATION")
     private fun signers(info: PackageInfo) =
