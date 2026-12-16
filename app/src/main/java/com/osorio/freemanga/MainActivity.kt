@@ -195,6 +195,7 @@ class MainActivity : ComponentActivity() {
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
+    var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
     var popularWorks by remember{mutableStateOf<List<Work>>(emptyList())}
     var correctedMetadata by remember{mutableStateOf<Map<String,Work>>(emptyMap())}
     fun applyCorrections(works:List<Work>)=works.map{w->correctedMetadata[CatalogPolicy.canonical(w.url)]?:w}
@@ -211,10 +212,14 @@ class MainActivity : ComponentActivity() {
     val searchSession=remember(requested){LiveCatalogSession(Sources.preferred,requested,wrapper::discoveryPage)}
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
-    val searchIndex by produceState(homeIndex,homeIndex,searchBatch.works,language,requested){
+    val archiveIndex by produceState(homeIndex,feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
+        val input=applyCorrections(feedSeed+feedBatch.works+searchArchive)
+        value=withContext(Dispatchers.Default){CatalogLocalIndex(input,language)}
+    }
+    val searchIndex by produceState(archiveIndex,archiveIndex,searchBatch.works,language,requested){
         value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
-            // Use every original edition from the feed, not just the displayed representative.
-            CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchBatch.works).filter{CatalogPolicy.titleMatches(it,requested)},language)
+            val local=archiveIndex.findTitles(requested).flatMap{archiveIndex.identity.editions(it)}
+            CatalogLocalIndex(local+searchBatch.works,language)
         }
     }
     fun isSaved(w:Work)=remote.any{homeIndex.identity.same(it,w)||searchIndex.identity.same(it,w)}
@@ -227,6 +232,7 @@ class MainActivity : ComponentActivity() {
             CatalogCloud(context.applicationContext,store).seedBundled()
             StarterCatalog.combine(store.feedWorks())
         }
+        searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
     }
     LaunchedEffect(catalogRevision){
         val ranked=wrapper.publicRankings()
@@ -236,15 +242,22 @@ class MainActivity : ComponentActivity() {
         if(feedLoading||!feedBatch.hasMore)return
         feedLoading=true
         liveScope.launch{
-            try{feedBatch=feedSession.next{feedBatch=it}}finally{feedLoading=false}
+            try{
+                feedBatch=feedSession.next{feedBatch=it}
+                val batch=feedBatch.works
+                withContext(Dispatchers.IO){batch.groupBy{it.source}.forEach{(name,rows)->
+                    Sources.all.firstOrNull{it.name==name}?.let{store.save(CatalogResult(it,rows,Status.OK))}
+                }}
+                searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
+            }finally{feedLoading=false}
         }
     }
     // Requests are tied to the query/session. Changing the text cancels the old effect.
     var searchRequest by remember(searchSession){mutableIntStateOf(0)}
     fun moreSearch(){if(!searchingSources&&searchBatch.hasMore)searchRequest++}
     LaunchedEffect(searchSession,searchRequest){
-        if(requested.isBlank())return@LaunchedEffect
-        if(searchRequest==0)delay(850)
+        if(CatalogPolicy.titleKey(requested).length<3)return@LaunchedEffect
+        if(searchRequest==0)delay(280)
         searchingSources=true
         try{
             searchBatch=searchSession.next{searchBatch=it}
@@ -255,6 +268,13 @@ class MainActivity : ComponentActivity() {
                     delay(650)
                     searchBatch=searchSession.next{searchBatch=it}
                 }
+            }
+            val found=searchBatch.works
+            if(found.isNotEmpty()){
+                withContext(Dispatchers.IO){found.groupBy{it.source}.forEach{(name,rows)->
+                    Sources.all.firstOrNull{it.name==name}?.let{store.save(CatalogResult(it,rows,Status.OK))}
+                }}
+                searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
             }
         }finally{searchingSources=false}
     }

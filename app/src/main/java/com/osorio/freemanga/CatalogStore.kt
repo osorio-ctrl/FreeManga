@@ -36,7 +36,12 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             })
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+        save(CatalogResult(source,rows,Status.OK))
         return true
+    }
+    // Local history of discovered metadata, independent of the latest feed window.
+    fun searchWorks():List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC LIMIT 54000",null).use{c->
+        buildList { while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}?.let{add(it)} }
     }
     fun feedWorks():List<Work>{
         val db=readableDatabase

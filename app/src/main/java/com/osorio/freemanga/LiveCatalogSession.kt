@@ -21,31 +21,44 @@ internal class LiveCatalogSession(
     suspend fun next(onPartial:suspend (Batch)->Unit = {}):Batch=lock.withLock {
         if(records.size>=maxRecords)return@withLock snapshot()
         val pending=positions.filterValues{!it.ended&&!it.failed}.keys.toList()
-        val groups=pending.chunked(3)
-        for((groupIndex,group) in groups.withIndex()){
-            val results=supervisorScope{group.map{s->async(Dispatchers.IO){
-                val cursor=positions.getValue(s)
-                s to fetch(s,query,cursor.next)
-            }}.awaitAll()}
-            for((source,page) in results){
-                val cursor=positions.getValue(source)
-                if(page.status!=Status.OK&&page.status!=Status.EMPTY){cursor.failed=true;continue}
-                cursor.visited.add(cursor.next)
-                for(work in page.works){
-                    if(work.source!=source.name||Sources.match(work.url)!=source||work.title.isBlank())continue
-                    if(query!=null&&!CatalogPolicy.titleMatches(work,query))continue
-                    val key=CatalogPolicy.canonical(work.url)
-                    val old=records[key]
-                    if(old!=null)records[key]=CatalogPolicy.mergeMetadata(old,work)
-                    else if(records.size<maxRecords)records[key]=work
-                }
-                cursor.next=page.next
-                if(page.next==null||page.next in cursor.visited)cursor.ended=true
+        fun accept(source:Source,page:CatalogResult){
+            val cursor=positions.getValue(source)
+            if(page.status!=Status.OK&&page.status!=Status.EMPTY){cursor.failed=true;return}
+            cursor.visited.add(cursor.next)
+            for(work in page.works){
+                if(work.source!=source.name||!Sources.isCatalogWork(work)||work.title.isBlank())continue
+                if(query!=null&&!CatalogPolicy.titleMatches(work,query))continue
+                val key=CatalogPolicy.canonical(work.url)
+                val old=records[key]
+                if(old!=null)records[key]=CatalogPolicy.mergeMetadata(old,work)
+                else if(records.size<maxRecords)records[key]=work
             }
-            // Publish each bounded group without waiting for slow or unavailable sources.
-            onPartial(snapshot())
-            if(records.size>=maxRecords)break
-            if(groupIndex<groups.lastIndex)delay(pauseMs)
+            cursor.next=page.next
+            if(page.next==null||page.next in cursor.visited)cursor.ended=true
+        }
+        if(query!=null){
+            // Each host has independent latency; no slow source can delay displaying a fast one.
+            coroutineScope{
+                val results=kotlinx.coroutines.channels.Channel<Pair<Source,CatalogResult>>(pending.size.coerceAtLeast(1))
+                val ordered=pending.sortedBy{when(it.name){"WEBTOON"->0;"MangaDex"->1;else->2}}
+                ordered.forEach{s->launch(Dispatchers.IO){
+                    val page=fetch(s,query,positions.getValue(s).next)
+                    results.send(s to page)
+                }}
+                repeat(pending.size){val (source,page)=results.receive();accept(source,page);onPartial(snapshot())}
+                results.close()
+            }
+        }else{
+            val groups=pending.chunked(3)
+            for((groupIndex,group) in groups.withIndex()){
+                val results=supervisorScope{group.map{s->async(Dispatchers.IO){
+                    s to fetch(s,null,positions.getValue(s).next)
+                }}.awaitAll()}
+                for((source,page) in results)accept(source,page)
+                onPartial(snapshot())
+                if(records.size>=maxRecords)break
+                if(groupIndex<groups.lastIndex)delay(pauseMs)
+            }
         }
         snapshot()
     }

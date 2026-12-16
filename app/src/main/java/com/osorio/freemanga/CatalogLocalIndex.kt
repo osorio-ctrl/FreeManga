@@ -21,8 +21,13 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     private val fields=works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     }
-    fun findTitles(query:String):List<Work> = works.map{it to CatalogPolicy.titleScore(it,query)}
-        .filter{it.second>0}.sortedByDescending{it.second}.map{it.first}
+    private val titleKeys=works.map{w->(listOf(w.title)+w.aliases).map{CatalogPolicy.titleKey(it).take(240)}}
+    fun findTitles(query:String):List<Work>{
+        if(query.isBlank())return works
+        val q=CatalogPolicy.titleKey(query)
+        return works.mapIndexed{i,w->w to CatalogPolicy.titleScoreKeys(titleKeys[i],q)}
+            .filter{it.second>0}.sortedByDescending{it.second}.map{it.first}
+    }
     fun find(query:String):List<Work>{
         val needle=CatalogPolicy.searchKey(query)
         if(needle.isBlank())return works

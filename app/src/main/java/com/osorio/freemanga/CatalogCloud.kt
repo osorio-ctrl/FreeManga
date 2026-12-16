@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 internal class CatalogCloud(private val context:Context,private val store:CatalogStore){
     private val client=OkHttpClient.Builder().callTimeout(15,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
-    private val prefs=context.getSharedPreferences("catalog-cloud-rotating-v2",0)
+    private val prefs=context.getSharedPreferences("catalog-cloud-archive-v3",0)
     private fun import(source:Source,body:String):Boolean {
         val data=JSONObject(body)
         if(data.optInt("schema")!=1||data.optString("source")!=source.name)return false
@@ -25,7 +25,10 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
             }?.copy(verified=false)
         }
         if(works.isEmpty())return false
-        return store.replaceFeed(source,works)
+        // First 125 records remain the feed; later records are the search archive.
+        val feed=store.replaceFeed(source,works.take(125))
+        if(works.size>125)store.save(CatalogResult(source,works.drop(125),Status.OK))
+        return feed
     }
     fun seedBundled() {
         @Suppress("DEPRECATION")

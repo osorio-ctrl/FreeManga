@@ -86,7 +86,7 @@ fun main()=runBlocking{
                     val candidate=LinkedHashMap(all)
                     for(w in page.works){
                         if(w.source!=adapter.source.name||Sources.match(w.url)!=adapter.source||
-                            w.title.isBlank()||w.url.length>2000)continue
+                            w.title.isBlank()||w.url.length>2000||!Sources.isCatalogWork(w))continue
                         val key=CatalogPolicy.canonical(w.url)
                         candidate[key]=candidate[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w
                     }
@@ -124,9 +124,24 @@ fun main()=runBlocking{
                 }
                 println("${adapter.source.name}: pages=$pageCount total=${all.size} withGenres=${all.values.count{it.genres.isNotEmpty()}} enriched=$enriched status=$outcome")
                 if(fetched&&all.isNotEmpty()){
-                    val bytes=snapshot(adapter.source,cursor,all.values)
+                    // Preserve past discovery windows, with the latest feed first.
+                    val archive=linkedMapOf<String,Work>()
+                    all.values.filter(Sources::isCatalogWork).forEach{archive[CatalogPolicy.canonical(it.url)]=it}
+                    val previous=prior?.optJSONArray("works")
+                    if(previous!=null)for(i in 0 until previous.length()){
+                        val w=runCatching{decode(previous.getJSONObject(i))}.getOrNull()?:continue
+                        if(w.source!=adapter.source.name||!Sources.isCatalogWork(w)||w.title.isBlank())continue
+                        val key=CatalogPolicy.canonical(w.url)
+                        archive[key]?.let{archive[key]=CatalogPolicy.mergeMetadata(w,it)}?:run{if(archive.size<6000)archive[key]=w}
+                    }
+                    val rows=archive.values.toMutableList()
+                    var bytes=snapshot(adapter.source,cursor,rows)
+                    while(bytes.size>LIMIT&&rows.size>125){
+                        repeat(minOf(250,rows.size-125)){rows.removeAt(rows.lastIndex)}
+                        bytes=snapshot(adapter.source,cursor,rows)
+                    }
                     write(http,url,token,bytes)
-                    println("${adapter.source.name}: ${all.size} metadata records")
+                    println("${adapter.source.name}: ${all.size} feed records; ${rows.size} searchable records")
                     all.size
                 }else{
                     println("${adapter.source.name}: no new accessible catalog batch")

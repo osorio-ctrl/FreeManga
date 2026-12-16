@@ -95,13 +95,14 @@ object CatalogPolicy {
         }
         return prev[b.length]
     }
-    internal fun titleScore(work:Work,query:String):Int {
-        val q=titleKey(query).take(180)
-        if(q.isBlank())return if(query.isBlank())1 else 0
+    internal fun titleScore(work:Work,query:String):Int =
+        titleScoreKeys((listOf(work.title)+work.aliases).map{titleKey(it).take(240)},titleKey(query),query.isBlank())
+    internal fun titleScoreKeys(keys:List<String>,normalizedQuery:String,blankQuery:Boolean=false):Int {
+        val q=normalizedQuery.take(180)
+        if(q.isBlank())return if(blankQuery)1 else 0
         val qWords=q.split(' ').filter{it.isNotBlank()}
         val significant=qWords.filter{it !in smallWords}.ifEmpty{qWords}
-        return (listOf(work.title)+work.aliases).maxOfOrNull{raw->
-            val s=titleKey(raw).take(240)
+        return keys.maxOfOrNull{s->
             when {
                 s==q -> 1000
                 s.replace(" ","")==q.replace(" ","") -> 980
