@@ -1,81 +1,56 @@
-name: Check FreeManga discovery and community on Android 17
+name: Check published ZonaTMO and MangaDex reading links
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
 permissions:
   contents: read
 jobs:
-  upgrade:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Prepare signed upgrade test
-        run: |
-          sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-155/FreeManga.apk -o /tmp/previous.apk
-          cat >/tmp/freemanga-grand-two.py <<'PY'
-          import re, subprocess, time, xml.etree.ElementTree as ET
-          def adb(*args):
-              return subprocess.check_output(["adb", *args], timeout=30)
-          def xml():
-              adb("shell", "uiautomator", "dump", "/sdcard/freemanga.xml")
-              return ET.fromstring(adb("exec-out", "cat", "/sdcard/freemanga.xml"))
-          def nodes(*labels):
-              data = xml()
-              return [n for n in data.iter("node") if n.get("content-desc") in labels or n.get("text") in labels]
-          def pick(*labels):
-              for _ in range(7):
-                  try:
-                      values = nodes(*labels)
-                      if values:
-                          return values[0]
-                  except (ET.ParseError, subprocess.SubprocessError):
-                      pass
-                  time.sleep(1)
-              raise AssertionError("Missing " + repr(labels))
-          def tap(*labels):
-              a,b,c,d=map(int,re.findall(r"\d+",pick(*labels).get("bounds")))
-              adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
-              time.sleep(1)
-          pick("Feed")
-          try:
-              tap("View all","Ver todas")
-              pick("Series type","Tipo de obra")
-              print("A feed genre shortcut opens the shared manga grid.")
-          except AssertionError:
-              tap("Manga","Mangas","Mangás")
-              pick("Series type","Tipo de obra")
-          tap("Account","Cuenta","Conta")
-          pick("+18")
-          pick("Horror","Terror")
-          pick("Boys' Love")
-          tap("Settings","Ajustes","Configurações")
-          pick("App language","Idioma de la aplicación","Idioma do aplicativo")
-          tap("Groups","Grupos")
-          pick("Following","Seguidos")
-          tap("Forum","Foro","Fórum")
-          pick("Forum","Foro","Fórum")
-          print("Verified profile content controls, Settings tab and the integrated group forum.")
+      - run: |
+          python - <<'PY'
+          import concurrent.futures, html.parser, io, json, urllib.request, urllib.parse, urllib.error
+          titles=['Sutegoro Koukou Fuuki Iin','Mayori no Gakkou']
+          def read(url, referer=None):
+              headers={'User-Agent':'FreeManga/0.2 (public catalog client)'}
+              if referer: headers['Referer']=referer
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=12) as r:
+                      return r.status,r.headers.get('Content-Type',''),r.read(3000000)
+              except urllib.error.HTTPError as e: return e.code,e.headers.get('Content-Type',''),b''
+              except Exception as e: return str(e),'',b''
+          class Reader(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.assets=[]; self.links=[]; self.signals=[]
+              def handle_starttag(self,t,a):
+                  a=dict(a)
+                  if t=='img' and any('chapters/' in (x or '') for x in a.values()): self.assets.append(a)
+                  if t=='li' and 'data-chapter-number' in a: self.signals.append(a)
+                  if t=='a' and a.get('href') and ('/view_uploads/' in a['href'] or '/library/' in a['href']): self.links.append(a['href'])
+          def chapter(id):
+              url='https://zonatmo.org/view_uploads/'+id
+              status,kind,raw=read(url); page=Reader();page.feed(raw.decode(errors='replace'))
+              print('Zona chapter',id,status,kind,'images',len(page.assets),'sample attributes',list(page.assets[0]) if page.assets else [])
+              for asset in page.assets[:3]:
+                  attrs=[(k,v) for k,v in asset.items() if k in ('src','data-src','data-url','data-original','data-lazy-src') and '/chapters/' in v]
+                  for k,v in attrs:
+                      endpoint=urllib.parse.urljoin(url,v)
+                      print('asset',id,k,urllib.parse.urlparse(endpoint).hostname,read(endpoint,url)[:2])
+          def title(t):
+              zona='https://zonatmo.org/biblioteca?'+urllib.parse.urlencode({'page':'1','filter_by':'title','title':t})
+              status,_,raw=read(zona); page=Reader();page.feed(raw.decode(errors='replace'))
+              print('Zona title',t,status,'matching links',[x for x in page.links if t.lower().replace(' ','-') in x.lower()][:4])
+              api='https://api.mangadex.org/manga?'+urllib.parse.urlencode({'title':t,'limit':4})
+              status,_,raw=read(api)
+              for item in json.loads(raw or b'{}').get('data',[]):
+                  attrs=item['attributes']
+                  print('MangaDex',t,attrs['title'],attrs.get('links',{}).get('engtl'))
+                  st,_,rows=read('https://api.mangadex.org/manga/'+item['id']+'/feed?limit=10')
+                  print('MangaDex feed',st,[(x['attributes']['translatedLanguage'],x['attributes']['pages'],x['attributes'].get('externalUrl')) for x in json.loads(rows or b'{}').get('data',[])])
+          with concurrent.futures.ThreadPoolExecutor() as pool:
+              jobs=[pool.submit(chapter,id) for id in ['1093828','1093799','1121732']]
+              jobs += [pool.submit(title,t) for t in titles]
+              for job in jobs: job.result()
           PY
-      - name: Verify the profile, Settings tab and Groups forum
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: "37.0"
-          arch: x86_64
-          target: default
-          cores: 4
-          ram-size: 3072M
-          emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
-          emulator-boot-timeout: 210
-          script: |
-            adb install /tmp/previous.apk
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 440 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-158/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
-            adb install -r /tmp/updated.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=158'
-            adb shell am force-stop com.osorio.freemanga
-            adb logcat -c
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            python /tmp/freemanga-grand-two.py || { adb logcat -d -b crash; exit 1; }
-            adb shell pidof com.osorio.freemanga
-            adb logcat -d -b crash
