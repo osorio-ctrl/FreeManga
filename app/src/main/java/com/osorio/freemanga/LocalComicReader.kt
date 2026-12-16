@@ -8,7 +8,21 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlin.math.abs
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -58,7 +72,8 @@ internal data class ReaderEdition(val work: Work, val label: String)
 internal fun LocalComicReader(
     pages: List<Uri>, credit: String = "", progressKey: String? = null, referer: String? = null,
     title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
-    editions: List<ReaderEdition> = emptyList(), loading: Boolean = false, error: String? = null,
+    editions: List<ReaderEdition> = emptyList(), work: Work? = null, onSource: (String) -> Unit = {},
+    loading: Boolean = false, error: String? = null,
     onChapter: (ChapterLink) -> Unit = {}, onEdition: (Work) -> Unit = {}, onRetry: () -> Unit = {}, onOpenPublishedReader: (() -> Unit)? = null,
     loadingContent: (@Composable () -> Unit)? = null,
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> }, onClose: () -> Unit
@@ -66,10 +81,11 @@ internal fun LocalComicReader(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
-    val drawer = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
-    val edgeHeight = with(LocalDensity.current) { 90.dp.toPx() }
-    val openMenu = { scope.launch { drawer.open() }; Unit }
+    var menuOpen by remember { mutableStateOf(false) }
+    val progress by animateFloatAsState(if(menuOpen)1f else 0f,
+        animationSpec=tween(280,easing=FastOutSlowInEasing),label="reader-menu")
+    val openMenu = { menuOpen=true }
+    val closeMenu = { menuOpen=false }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         DisposableEffect(view) {
@@ -107,29 +123,17 @@ internal fun LocalComicReader(
                 controller?.show(WindowInsetsCompat.Type.systemBars())
             }
         }
-        BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
-        ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = drawer.isOpen, scrimColor = Color.Black.copy(alpha = .46f),
-            drawerContent = {
-                ModalDrawerSheet(
-                    modifier = Modifier.fillMaxHeight().widthIn(max = 340.dp).fillMaxWidth(.87f),
-                    drawerContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = .95f)
-                ) {
-                    ReaderMenu(title, credit, mode, chapter, chapters, editions, {
-                        mode = it
-                        prefs.edit().putString("view-mode", it).apply()
-                        scope.launch { drawer.close() }
-                    }, {
-                        onChapter(it)
-                        scope.launch { drawer.close() }
-                    }, {
-                        onEdition(it)
-                        scope.launch { drawer.close() }
-                    }, onClose)
-                }
+        BackHandler(menuOpen) { closeMenu() }
+        val menuVisible=menuOpen||progress>0f
+        Box(Modifier.fillMaxSize().background(Color(0xFF171511))
+            .readerMenuGesture(menuOpen,mode,openMenu,closeMenu)
+            .semantics {
+                customActions=listOf(CustomAccessibilityAction(tr("Abrir menú de lectura")){openMenu();true})
             }) {
-            Box(Modifier.fillMaxSize().background(Color(0xFF171511)).semantics {
-                customActions = listOf(CustomAccessibilityAction("Abrir menú de lectura") { openMenu(); true })
-            }, contentAlignment = Alignment.Center) {
+            // Blur only the manga layer. Controls remain sharp, with no drawer surface.
+            Box(Modifier.fillMaxSize()
+                .then(if(menuVisible)Modifier.clearAndSetSemantics{} else Modifier)
+                .blur((24f*progress).dp),contentAlignment=Alignment.Center) {
                 when {
                     loading -> {
                         loadingContent?.invoke()
@@ -149,31 +153,67 @@ internal fun LocalComicReader(
                     }
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"),color=Color.White)
                     pages.isNotEmpty() -> key(progressKey, pages) {
-                        Box(Modifier.fillMaxSize().blur(if (drawer.isOpen) 12.dp else 0.dp)) {
-                            ReaderPages(pages, referer, progressKey, mode, drawer.isClosed, onReadStarted, onPageRead)
+                        ReaderPages(pages, referer, progressKey, mode, !menuVisible, onReadStarted, onPageRead)
+                    }
+                }
+            }
+            if(menuVisible){
+                // Full-screen scrim is uniform, not a rectangular or rounded menu container.
+                Box(Modifier.matchParentSize()
+                    .background(Color.Black.copy(alpha=.78f*progress))
+                    .clickable(interactionSource=remember{MutableInteractionSource()},indication=null,onClick=closeMenu))
+                val ink=Color(0xFFF8F5EF)
+                val accent=Color(0xFFF0D9BC)
+                MaterialTheme(colorScheme=MaterialTheme.colorScheme.copy(
+                    primary=accent,onSurface=ink,onBackground=ink,onSurfaceVariant=ink.copy(alpha=.82f),
+                    secondaryContainer=Color(0xFF45413D),onSecondaryContainer=ink,
+                    surface=Color(0xFF292725),outline=ink.copy(alpha=.45f))){
+                    CompositionLocalProvider(LocalContentColor provides ink){
+                        Box(Modifier.fillMaxSize().graphicsLayer {
+                            alpha=progress
+                            translationX=-18.dp.toPx()*(1f-progress)
+                        }){
+                            ReaderMenu(title,credit,mode,chapter,chapters,editions,work,onSource,{
+                                mode=it
+                                prefs.edit().putString("view-mode",it).apply()
+                                closeMenu()
+                            },{onChapter(it);closeMenu()},{onEdition(it);closeMenu()},closeMenu,onClose)
                         }
                     }
                 }
-                Box(Modifier.align(Alignment.CenterStart).width(25.dp).fillMaxHeight()
-                    .systemGestureExclusion { coordinates ->
-                        val center = coordinates.size.height / 2f
-                        val half = edgeHeight
-                        Rect(0f, (center - half).coerceAtLeast(0f), coordinates.size.width.toFloat(),
-                            (center + half).coerceAtMost(coordinates.size.height.toFloat()))
-                    }
-                    .pointerInput(drawer) {
-                        var distance = 0f
-                        detectHorizontalDragGestures(onDragStart = { distance = 0f },
-                            onHorizontalDrag = { change, amount ->
-                                change.consume()
-                                distance += amount
-                                if (distance >= 44.dp.toPx() && drawer.isClosed) openMenu()
-                            })
-                    })
             }
         }
     }
 }
+
+/** Open from anywhere with a right swipe in vertical reading. In paged modes a
+ * two-finger horizontal swipe preserves the one-finger page-turn gesture. */
+private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,onClose:()->Unit)=
+    pointerInput(open,mode){
+        awaitEachGesture {
+            val first=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+            var dx=0f;var dy=0f;var multi=false;var handled=false;var vertical=false
+            val edge=first.position.x<=28.dp.toPx()
+            do{
+                val event=awaitPointerEvent(PointerEventPass.Initial)
+                val active=event.changes.filter{it.pressed}
+                if(active.size>=2)multi=true
+                val change=event.changes.firstOrNull{it.id==first.id}
+                if(change!=null&&!handled&&!vertical){
+                    val delta=change.positionChange()
+                    dx+=delta.x;dy+=delta.y
+                    if(abs(dy)>20.dp.toPx()&&abs(dy)>abs(dx)*1.3f)vertical=true
+                    val allowed=open||mode=="vertical"||edge||multi
+                    if(allowed&&abs(dx)>32.dp.toPx()&&abs(dx)>abs(dy)*1.65f&&
+                        ((open&&dx<0)||(!open&&dx>0))){
+                        event.changes.forEach{it.consume()}
+                        handled=true
+                        if(open)onClose() else onOpen()
+                    }
+                }else if(handled)event.changes.forEach{it.consume()}
+            }while(event.changes.any{it.pressed})
+        }
+    }
 
 @Composable private fun ReaderPages(
     pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean, onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit
@@ -280,24 +320,45 @@ internal fun LocalComicReader(
 
 @Composable private fun ReaderMenu(
     title: String, credit: String, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
-    editions: List<ReaderEdition>, onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
-    onEdition: (Work) -> Unit, onClose: () -> Unit
+    editions: List<ReaderEdition>, work: Work?, onSource: (String) -> Unit,
+    onMode: (String) -> Unit, onChapter: (ChapterLink) -> Unit,
+    onEdition: (Work) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit
 ) {
     var language by remember(chapter?.language) { mutableStateOf(chapter?.language.orEmpty()) }
     val languages = chapters.mapNotNull(ChapterLink::language).filter(String::isNotBlank).distinct()
     val choices = chapters.filter { language.isBlank() || it.language == language }
+    var details by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
-    LaunchedEffect(chapter, language, choices.size) {
+    LaunchedEffect(chapter, language, choices.size,details) {
         val index = choices.indexOf(chapter)
-        if (index > 0) list.scrollToItem(index)
+        if (!details && index > 0) list.scrollToItem(index)
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(title.ifBlank { tr("Lectura local") }, style = MaterialTheme.typography.titleLarge)
-        if (credit.isNotBlank()) Text(credit, style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            listOf("vertical" to "Vertical", "ltr" to "Por página", "rtl" to "Manga").forEach { (id, label) ->
-                FilterChip(mode == id, onClick = { onMode(id) }, label = { Text(tr(label)) })
+    val ink=LocalContentColor.current
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=24.dp,vertical=16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text(title.ifBlank { tr("Lectura local") }, Modifier.weight(1f),color=ink,style=MaterialTheme.typography.titleLarge)
+            IconButton(onClick=onDismiss){Icon(Icons.Outlined.Close,tr("Cerrar"),tint=ink)}
+        }
+        val sourceWork=editions.firstOrNull{it.work.source==chapter?.source}?.work?:work
+        val sourceName=sourceWork?.source?:chapter?.source
+        if(sourceWork!=null&&Sources.match(sourceWork.url)?.name==sourceWork.source){
+            Text(sourceName.orEmpty()+" ↗",Modifier.clickable{onSource(sourceWork.url)}.padding(vertical=5.dp),
+                color=ink,textDecoration=TextDecoration.Underline,style=MaterialTheme.typography.bodyMedium)
+        }else if(credit.isNotBlank())Text(credit,color=ink,style=MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            listOf(Triple("vertical","Vertical",Icons.Outlined.SwapVert),
+                Triple("ltr","Por página",Icons.Outlined.ArrowForward),
+                Triple("rtl","Manga",Icons.Outlined.ArrowBack)).forEach{(id,label,icon)->
+                IconButton(onClick={onMode(id)},colors=IconButtonDefaults.iconButtonColors(
+                    containerColor=if(mode==id)ink.copy(alpha=.17f)else Color.Transparent,
+                    contentColor=if(mode==id)MaterialTheme.colorScheme.primary else ink)){
+                    Icon(icon,tr(label))
+                }
             }
+        }
+        if(work!=null)Row(horizontalArrangement=Arrangement.spacedBy(18.dp)){
+            TextButton(onClick={details=false}){Text(tr("Capítulos"),color=if(!details)MaterialTheme.colorScheme.primary else ink)}
+            TextButton(onClick={details=true}){Text(tr("Detalles"),color=if(details)MaterialTheme.colorScheme.primary else ink)}
         }
         if (editions.size > 1) {
             var expanded by remember { mutableStateOf(false) }
@@ -310,7 +371,7 @@ internal fun LocalComicReader(
                 }
             }
         }
-        if (languages.size > 1) {
+        if (!details && languages.size > 1) {
             var expanded by remember { mutableStateOf(false) }
             Box {
                 OutlinedButton(onClick = { expanded = true }) { Text(tr("Idioma")+" · "+language.ifBlank { tr("Todos") }) }
@@ -321,13 +382,35 @@ internal fun LocalComicReader(
                 }
             }
         }
-        if (choices.isNotEmpty()) {
-            Text(tr("Capítulos"), style = MaterialTheme.typography.titleMedium)
+        if(details&&sourceWork!=null){
+            LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                item{
+                    Row(horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                        sourceWork.cover?.takeIf(PublishedImages::validUrl)?.let{cover->
+                            AsyncImage(cover,tr("Portada"),Modifier.width(112.dp).aspectRatio(2f/3f),contentScale=ContentScale.Fit)
+                        }
+                        Column(Modifier.weight(1f)){
+                            if(sourceWork.artists.isNotEmpty()){
+                                Text(tr("Autor / artista"),color=ink,style=MaterialTheme.typography.labelMedium)
+                                Text(sourceWork.artists.joinToString(", "),color=ink)
+                            }
+                            if(sourceWork.category.isNotBlank())Text(sourceWork.category,color=ink)
+                            sourceWork.language?.let{Text(tr("Idioma")+" · "+it,color=ink)}
+                        }
+                    }
+                }
+                item{Text(tr("Sinopsis"),color=ink,style=MaterialTheme.typography.titleMedium)
+                    Text(sourceWork.synopsis?.takeIf{it.isNotBlank()}?:tr("Sin información publicada"),color=ink)}
+                item{Text(tr("Géneros y etiquetas"),color=ink,style=MaterialTheme.typography.titleMedium)
+                    Text(sourceWork.genres.joinToString(" · ").ifBlank{tr("Sin información publicada")},color=ink)}
+            }
+        }else if (choices.isNotEmpty()) {
+            Text(tr("Capítulos"),color=ink,style=MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.weight(1f), state = list) {
                 items(choices, key = CatalogPolicy::chapterKey) { item ->
                     TextButton(onClick = { onChapter(item) }, modifier = Modifier.fillMaxWidth()) {
                         Text(item.title.ifBlank { tr("Capítulo")+" "+item.number.orEmpty() } +
-                            if (item == chapter) " · actual" else "", modifier = Modifier.weight(1f))
+                            if (item == chapter) " · actual" else "", modifier = Modifier.weight(1f),color=if(item==chapter)MaterialTheme.colorScheme.primary else ink)
                     }
                 }
             }

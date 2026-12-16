@@ -88,7 +88,8 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             ChapterLink(path.trimEnd('/').substringAfterLast('/'), "Capítulo $number", number, null, "es", url, source.name)
         }
-        val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists})
+        val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists},
+            synopsis=publishedSynopsis(doc)?:meta.synopsis)
         return inspection(result,chapters,declared,uniqueNumbers=true)
     }
 

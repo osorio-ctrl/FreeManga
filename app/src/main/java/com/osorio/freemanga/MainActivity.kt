@@ -566,6 +566,7 @@ class MainActivity : ComponentActivity() {
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
+            work=inspectedWork?:work,onSource=::open,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
             error = when {
                 readerResult?.reason != null -> readerResult?.reason

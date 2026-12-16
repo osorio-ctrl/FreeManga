@@ -59,7 +59,7 @@ data class Work(val title: String, val url: String, val source: String, val cove
     val language: String? = null, val aliases: List<String> = emptyList(),
     val category: String = "", val genres: List<String> = emptyList(),
     val artists: List<String> = emptyList(), val ranks: Map<String, Int> = emptyMap(),
-    val verified: Boolean = false)
+    val verified: Boolean = false, val synopsis:String? = null)
 enum class Status { OK, EMPTY, BLOCKED, ERROR }
 data class CatalogResult(val source: Source, val works: List<Work>, val status: Status,
     val reason: String? = null, val cached: Boolean = false, val next: String? = null)
@@ -142,7 +142,8 @@ object CatalogPolicy {
             genres = (preferred.genres + other.genres).distinct(),
             artists = (preferred.artists + other.artists).distinct(),
             ranks = previous.ranks + incoming.ranks,
-            verified = previous.verified || incoming.verified)
+            verified = previous.verified || incoming.verified,
+            synopsis=preferred.synopsis?:other.synopsis)
     }
     fun status(code: Int, body: String = "", challenge: Boolean = false): Status {
         if (challenge || code in listOf(401, 402, 403, 407, 429, 451)) return Status.BLOCKED
@@ -289,6 +290,11 @@ internal object CatalogNavigation{
         }?.absUrl("href")
     }
 }
+internal fun publishedSynopsis(doc:org.jsoup.nodes.Document):String? =
+    sequenceOf(doc.selectFirst(".summary_text, .description-summary, .manga-summary, .series-description, [itemprop=description]")?.text(),
+        doc.selectFirst("meta[property=og:description], meta[name=description]")?.attr("content"))
+        .filterNotNull().map{it.trim()}.firstOrNull{it.length>=20}?.take(2500)
+
 internal suspend fun publicWorkMetadata(client:OkHttpClient,source:Source,work:Work):CatalogResult{
     if(Sources.match(work.url)!=source)return CatalogResult(source,emptyList(),Status.ERROR,"Invalid source")
     val response=fetchPublic(client,work.url,"text/html",8_000_000L,sameHostRedirects=true)
@@ -421,7 +427,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         val type = doc.selectFirst("[itemprop=bookFormat], .book-type, .series-type")?.text().orEmpty()
         val result = work.copy(title = title, cover = cover, genres = tags.ifEmpty { work.genres },
             artists = artists.ifEmpty { work.artists }, category = type.ifBlank { work.category },
-            aliases = (work.aliases + work.title).filter { it != title }.distinct())
+            aliases = (work.aliases + work.title).filter { it != title }.distinct(), synopsis=publishedSynopsis(doc)?:work.synopsis)
         return WorkInspection(result, ChapterResult(ChapterOrder.sorted(rows),
             if (rows.isEmpty()) Status.EMPTY else Status.OK, lastPageRead,partialReason?:if(rows.isEmpty()) "No published chapter links matched this source layout" else null))
     }

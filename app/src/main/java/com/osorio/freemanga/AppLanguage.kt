@@ -11,6 +11,13 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Abrir menú de lectura" to ("Abrir menu de leitura" to "Open reading menu"),
+    "Detalles" to ("Detalhes" to "Details"),
+    "Portada" to ("Capa" to "Cover"),
+    "Autor / artista" to ("Autor / artista" to "Author / artist"),
+    "Sinopsis" to ("Sinopse" to "Synopsis"),
+    "Sin información publicada" to ("Sem informações publicadas" to "No published information"),
+    "Géneros y etiquetas" to ("Gêneros e etiquetas" to "Genres and tags"),
     "Versión instalada" to ("Versão instalada" to "Installed version"),
     "Compilación instalada: %s" to ("Compilação instalada: %s" to "Installed build: %s"),
     "Todavía no se ha comprobado la versión publicada." to ("A versão publicada ainda não foi verificada." to "The published version has not been checked yet."),
