@@ -283,6 +283,12 @@ class MainActivity : ComponentActivity() {
     var readingStats by remember { mutableStateOf(ReadingStats()) }
     var readingRevision by remember { mutableIntStateOf(0) }
     LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() } }
+    // Rebuild once when the catalog or actual reading history changes, off the UI thread.
+    val personalization by produceState(PersonalizedCatalog(homeIndex.shelves),homeIndex,archiveIndex,readingStats.activity,selectedWork==null){
+        if(selectedWork==null)value=withContext(Dispatchers.Default){
+            PersonalizedCatalog.build(homeIndex,archiveIndex,readingStats.activity)
+        }
+    }
     val tracked = remember(remote.toList(), readingStats.works) { CatalogPolicy.unique(remote.toList() + readingStats.works) }
     var recentChapters by remember { mutableStateOf<List<Pair<Work, ChapterLink>>>(emptyList()) }
     LaunchedEffect(tracked, tab) {
@@ -496,7 +502,7 @@ class MainActivity : ComponentActivity() {
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
-                        mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
+                        personalized=personalization,mixed=page==0,popularWorks=if(page==0)popularWorks else emptyList(),activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
                         onChapter={work,chapter->selectBook(work,chapter)})
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
@@ -601,14 +607,16 @@ class MainActivity : ComponentActivity() {
             } else null,
             onReadStarted = {
                 scope.launch {
-                    withContext(Dispatchers.IO) { readingLog.started(work) }
+                    val metadata=inspectedWork?.takeIf{it.source==work.source&&CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(work.url)}?.let{CatalogPolicy.mergeMetadata(work,it)}?:work
+                    withContext(Dispatchers.IO) { readingLog.started(metadata) }
                     readingRevision++
                 }
             },
             onPageRead = { page, total ->
                 val pageChapter=actualChapter?:chapter
                 if (pageChapter != null) scope.launch {
-                    val changed = withContext(Dispatchers.IO) { readingLog.record(work, CatalogPolicy.chapterKey(pageChapter), page, total) }
+                    val metadata=inspectedWork?.takeIf{it.source==work.source&&CatalogPolicy.canonical(it.url)==CatalogPolicy.canonical(work.url)}?.let{CatalogPolicy.mergeMetadata(work,it)}?:work
+                    val changed = withContext(Dispatchers.IO) { readingLog.record(metadata, CatalogPolicy.chapterKey(pageChapter), page, total) }
                     if (changed) readingRevision++
                 }
             }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
@@ -716,6 +724,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
+    personalized:PersonalizedCatalog=PersonalizedCatalog(emptyMap()),
     mixed:Boolean=false,popularWorks:List<Work> = emptyList(),activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
     onChapter:(Work,ChapterLink)->Unit = {_,_->}
 ) {
@@ -726,11 +735,15 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val matches by produceState(emptyList<Work>(),index,requested){
         value=if(requested.isBlank())emptyList() else withContext(Dispatchers.Default){index.findTitles(requested)}
     }
-    val shelves=index.shelves
+    val shelves=if(!search&&personalized.shelves.isNotEmpty())personalized.shelves else index.shelves
+    val priority=if(!search)personalized.priorityCount else 0
+    val personalLabel=tr("Para ti")
+    val artistLabel=tr("Artista")
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
     val resultsLabel=tr("Resultados")
-    fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
+    fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;"@personal"->personalLabel
+        else->personalized.artistLabels[key]?.let{"$artistLabel · $it"}?:GenreTags.label(key,language)}
     val shelfScroll=rememberLazyListState()
     val gridScroll=rememberLazyGridState()
     val latestMore by rememberUpdatedState(onMore)
@@ -787,21 +800,6 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                         placeholder={Text(tr("Buscar por título"))})
                 }
             }
-            if(mixed&&requested.isBlank())item("featured"){
-                val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
-                    value=withContext(Dispatchers.Default){
-                        val available=popularWorks+works.filter{it.ranks.isNotEmpty()}
-                        WorkIdentity(available,language).works.filter{it.ranks.isNotEmpty()&&it.cover!=null}
-                            .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
-                    }
-                }
-                Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
-                    Text(tr("Populares por fuente"),style=MaterialTheme.typography.titleMedium,color=Green)
-                    if(ranked.isNotEmpty())PopularCoverFlow(ranked,isSaved,onOpen,onSave)
-                    else Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
-                }
-            }
             if(requested.isNotBlank()){
                 item("results"){Text("$resultsLabel · ${matches.size}"+if(hasMore)"+" else "",style=MaterialTheme.typography.titleSmall)}
                 if(matches.isEmpty())item("empty"){Text(tr(if(refreshing)"Buscando obras disponibles…" else "Sin obras disponibles en esta sección"))}
@@ -816,7 +814,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
                     style=MaterialTheme.typography.labelSmall)}
             }else{
-                if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
+                if(mixed&&priority==0)item("featured"){FeedFeatured(index,popularWorks,language,isSaved,onOpen,onSave)}
+                if(mixed&&chapters.isNotEmpty()&&priority==0)item("recent-chapters"){
                     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
                         chapters.take(3).forEach{(work,chapter)->ChapterNewsCard(work,chapter){onChapter(work,chapter)}}
@@ -825,8 +824,15 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 // Alternate complete genre shelves with illustrated news cards.
                 val rows=shelves.entries.toList()
                 val headlines=if(mixed)articles.take(12) else emptyList()
-                val count=maxOf(rows.size,headlines.size)
+                val count=maxOf(rows.size,priority+headlines.size,if(mixed&&priority>0)priority+1 else 0)
                 for(i in 0 until count){
+                    if(mixed&&priority>0&&i==priority)item("featured"){FeedFeatured(index,popularWorks,language,isSaved,onOpen,onSave)}
+                    if(mixed&&priority>0&&i==priority&&chapters.isNotEmpty())item("recent-chapters"){
+                        Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
+                            chapters.take(3).forEach{(work,chapter)->ChapterNewsCard(work,chapter){onChapter(work,chapter)}}
+                        }
+                    }
                     if(i<rows.size)item("shelf:"+rows[i].key){
                         val row=rows[i]
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -855,12 +861,33 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                         }
                     }
                     }
-                    if(i<headlines.size)item("news:"+headlines[i].url){NewsArticleCard(headlines[i]){onArticle(headlines[i])}}
+                    if(i>=priority && i-priority<headlines.size)item("news:"+headlines[i-priority].url){
+                        val article=headlines[i-priority];NewsArticleCard(article){onArticle(article)}
+                    }
                 }
             }
             if(!refreshing)item("refresh"){TextButton(onClick=onRefresh){Text(tr("Actualizar catálogo"))}}
         }
     }
+}
+
+@Composable private fun FeedFeatured(index:CatalogLocalIndex,popularWorks:List<Work>,language:String,
+    isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit){
+    val works=index.works
+                val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
+                    value=withContext(Dispatchers.Default){
+                        val available=popularWorks+works.filter{it.ranks.isNotEmpty()}
+                        WorkIdentity(available,language).works.filter{it.ranks.isNotEmpty()&&it.cover!=null}
+                            .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
+                    }
+                }
+                Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    CozyArt(8,Modifier.fillMaxWidth().height(205.dp))
+                    Text(tr("Populares por fuente"),style=MaterialTheme.typography.titleMedium,color=Green)
+                    if(ranked.isNotEmpty())PopularCoverFlow(ranked,isSaved,onOpen,onSave)
+                    else Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
+                }
+
 }
 
 @Composable private fun MoreCatalogButton(loading:Boolean,onMore:()->Unit){

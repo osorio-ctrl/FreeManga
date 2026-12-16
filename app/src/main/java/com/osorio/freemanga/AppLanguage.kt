@@ -11,6 +11,8 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Para ti" to ("Para você" to "For you"),
+    "Artista" to ("Artista" to "Artist"),
     "Actualizar capítulos" to ("Atualizar capítulos" to "Refresh chapters"),
     "Lista original de capítulos" to ("Lista original de capítulos" to "Original chapter list"),
     "Importar enlaces visibles" to ("Importar links visíveis" to "Import visible links"),

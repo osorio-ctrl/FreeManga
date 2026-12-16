@@ -13,7 +13,8 @@ internal data class ReadingStats(
     val days: List<ReadingDay> = emptyList(),
     val genres: List<Pair<String, Int>> = emptyList(),
     val pages: Int = 0,
-    val completed: Int = 0
+    val completed: Int = 0,
+    val activity: List<ReadingAffinity> = emptyList()
 )
 
 internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicationContext, "reading.db", null, 1) {
@@ -72,14 +73,17 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
         val completed = db.rawQuery("SELECT COUNT(*) FROM (SELECT chapter FROM pages GROUP BY chapter HAVING COUNT(DISTINCT page) >= MAX(total))", null)
             .use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val genres = mutableMapOf<String, Pair<String, Int>>()
-        db.rawQuery("SELECT works.payload,COUNT(*) FROM pages JOIN works ON works.id=pages.work GROUP BY works.id", null).use { rows ->
+        val activity=mutableListOf<ReadingAffinity>()
+        val recentSince=LocalDate.now().minusDays(30).toString()
+        db.rawQuery("SELECT works.payload,COUNT(*),COUNT(DISTINCT pages.chapter),COUNT(DISTINCT CASE WHEN pages.day>=? THEN pages.chapter END) FROM pages JOIN works ON works.id=pages.work GROUP BY works.id", arrayOf(recentSince)).use { rows ->
             while (rows.moveToNext()) {
                 val work = runCatching { CatalogStore.decodeWork(JSONObject(rows.getString(0))) }.getOrNull() ?: continue
+                activity.add(ReadingAffinity(work,rows.getInt(1),rows.getInt(2),rows.getInt(3)))
                 for (key in GenreTags.keys(work.genres)) {
                     genres[key] = key to ((genres[key]?.second ?: 0) + rows.getInt(1))
                 }
             }
         }
-        return ReadingStats(works(), days, genres.values.sortedByDescending { it.second }, days.sumOf { it.pages }, completed)
+        return ReadingStats(works(), days, genres.values.sortedByDescending { it.second }, days.sumOf { it.pages }, completed,activity)
     }
 }
