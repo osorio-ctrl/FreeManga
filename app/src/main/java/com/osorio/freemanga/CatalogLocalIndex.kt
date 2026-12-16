@@ -33,8 +33,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
         if(query.isBlank())return works
         val q=CatalogPolicy.titleKey(query)
         if(q.isBlank())return emptyList()
-        return works.mapIndexed{i,w->w to maxOf(CatalogPolicy.titleScoreKeys(titleKeys[i],q),
-            CatalogPolicy.discoverySearchScore(w,query))}
+        return works.mapIndexed{i,w->w to CatalogPolicy.discoverySearchScore(w,query,CatalogPolicy.titleScoreKeys(titleKeys[i],q))}
             .filter{it.second>0}.sortedWith(compareByDescending<Pair<Work,Int>>{it.second}
                 .thenByDescending{DiscoveryRanking.score(it.first)}).map{it.first}
     }

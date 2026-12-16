@@ -133,7 +133,13 @@ fun main()=runBlocking{
                     val archive=linkedMapOf<String,Work>()
                     val cycle=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
                     val fresh=DiscoveryRanking.combine(featured+all.values.filter(Sources::isCatalogWork))
-                    val window=DiscoveryRanking.window(featured,all.values.toList(),cycle)
+                    val priorRows=prior?.optJSONArray("works")
+                    val previousWorks=if(priorRows==null)emptyList() else (0 until priorRows.length()).mapNotNull{i->
+                        runCatching{decode(priorRows.getJSONObject(i))}.getOrNull()
+                            ?.takeIf{it.source==adapter.source.name&&Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}
+                    }
+                    val rankedPool=DiscoveryRanking.combine(previousWorks.filter{DiscoveryRanking.score(it)>0}+fresh)
+                    val window=DiscoveryRanking.window(rankedPool,all.values.toList(),cycle,previous=previousWorks.take(125))
                     window.forEach{archive[CatalogPolicy.canonical(it.url)]=it}
                     fresh.forEach{w->val key=CatalogPolicy.canonical(w.url);archive[key]=archive[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w}
                     val previous=prior?.optJSONArray("works")

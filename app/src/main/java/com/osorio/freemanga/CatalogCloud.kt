@@ -25,9 +25,12 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
             }?.copy(verified=false)
         }
         if(works.isEmpty())return false
-        // First 125 records remain the feed; later records are the search archive.
-        val feed=store.replaceFeed(source,works.take(125))
-        if(works.size>125)store.save(CatalogResult(source,works.drop(125),Status.OK))
+        // Keep the whole searchable archive, but rotate only the visible window.
+        val previous=store.feedWorks().filter{it.source==source.name}
+        val cycle=System.currentTimeMillis()/TimeUnit.HOURS.toMillis(2)
+        val window=DiscoveryRanking.window(works,emptyList(),cycle,previous=previous)
+        val feed=store.replaceFeed(source,window)
+        store.save(CatalogResult(source,works,Status.OK))
         return feed
     }
     fun seedBundled() {

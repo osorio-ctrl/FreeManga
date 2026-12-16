@@ -216,10 +216,9 @@ object CatalogPolicy {
     fun titleMatches(work:Work,query:String):Boolean = titleScore(work,query)>0
     // Exact/alias, prefix and fuzzy title matches remain above metadata-only matches.
     // Metadata matches are deliberately separate from titleMatches (used by title-only parsers).
-    internal fun discoverySearchScore(work:Work,query:String):Int {
-        val title=titleScore(work,query)
+    internal fun discoverySearchScore(work:Work,query:String,title:Int=titleScore(work,query)):Int {
         val q=titleKey(query)
-        if(q.isBlank())return title
+        if(q.isBlank()||title>=400)return title
         val artist=work.artists.map(::titleKey)
         val genres=(work.genres.flatMap(GenreTags::searchAliases)+work.genres+work.category).map(::titleKey)
         val tag=GenreTags.key(query)
@@ -582,7 +581,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct())
-                    .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.discoveryMatches(it, query) }
+                    .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.titleMatches(it, query) }
             })
         }
     }
@@ -590,8 +589,23 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
 internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
     override val source = Sources.all.first { it.name == "MangaDex" }
     override suspend fun search(query: String) = page(query, 0)
-    override suspend fun searchPage(query:String,cursor:String?)=page(query,cursor?.toIntOrNull()?:0).let{
-        it.copy(works=it.works.filter{w->CatalogPolicy.discoveryMatches(w,query)})
+    override suspend fun searchPage(query:String,cursor:String?):CatalogResult{
+        // Native title search first; also scan the real ranked directory for metadata matches.
+        // The independent cursor keeps exact-title pagination available.
+        val parts=cursor?.split(":")
+        val titleOffset=parts?.getOrNull(0)?.toIntOrNull()?:if(cursor==null)0 else -1
+        val browseOffset=parts?.getOrNull(1)?.toIntOrNull()?:if(cursor==null)0 else -1
+        val title=if(titleOffset>=0)page(query,titleOffset) else null
+        if(title?.status==Status.BLOCKED)return title
+        if(title!=null&&browseOffset>=0)delay(650)
+        val browse=if(browseOffset>=0)page("",browseOffset) else null
+        val rows=DiscoveryRanking.combine(title?.works.orEmpty()+browse?.works.orEmpty())
+            .filter{CatalogPolicy.discoveryMatches(it,query)}
+        val nextTitle=title?.next?.toIntOrNull()?:-1
+        val nextBrowse=browse?.next?.toIntOrNull()?:-1
+        val next=if(nextTitle>=0||nextBrowse>=0)"$nextTitle:$nextBrowse" else null
+        val accessible=listOfNotNull(title,browse).any{it.status==Status.OK||it.status==Status.EMPTY}
+        return CatalogResult(source,rows,if(accessible)Status.OK else title?.status?:browse?.status?:Status.EMPTY,next=next)
     }
     override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
     override suspend fun popular()=page("",0,"followedCount")
