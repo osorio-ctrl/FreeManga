@@ -39,6 +39,8 @@ jobs:
           gradle-version: '8.9'
       - name: Bundle available catalog metadata seed
         run: python scripts/bundle-catalog-seed.py
+      - name: Verify all retained content profiles (offline fixtures)
+        run: gradle -p catalog-indexer test --no-daemon --stacktrace
       - name: Test
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
       - name: Build and verify persistent signed APK
