@@ -1,5 +1,6 @@
 package com.osorio.freemanga
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
 class LiveCatalogSessionTest{
@@ -19,6 +20,25 @@ class LiveCatalogSessionTest{
         assertEquals(listOf(w),second.works)
         assertFalse(second.hasMore)
         assertEquals(listOf(null,"2"),calls)
+    }
+    @Test fun fastFeedResponseIsPublishedBeforeSlowSourceFinishes()=runBlocking{
+        val fast=Sources.all[0]
+        val slow=Sources.all[1]
+        val w=Work("Example",fast.root+"manga/test",fast.name)
+        val gate=kotlinx.coroutines.CompletableDeferred<Unit>()
+        val session=LiveCatalogSession(listOf(fast,slow),null,{source,_,_->
+            if(source==slow)gate.await()
+            CatalogResult(source,if(source==fast)listOf(w)else emptyList(),Status.OK)
+        },pauseMs=0)
+        val first=kotlinx.coroutines.CompletableDeferred<LiveCatalogSession.Batch>()
+        val job=launch{
+            session.next{batch->if(batch.works.isNotEmpty())first.complete(batch)}
+        }
+        try{
+            val partial=kotlinx.coroutines.withTimeout(3000){first.await()}
+            assertEquals(listOf(w),partial.works)
+            assertFalse(job.isCompleted)
+        }finally{gate.complete(Unit);job.join()}
     }
     @Test fun blockedSourceIsNotRetried()=runBlocking{
         val s=Sources.all.first()
