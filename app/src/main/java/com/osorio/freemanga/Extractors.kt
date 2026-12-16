@@ -70,6 +70,75 @@ data class ChapterResult(val chapters: List<ChapterLink>, val status: Status, va
 
 internal data class WorkInspection(val work: Work, val chapters: ChapterResult)
 
+/** Dated positions in real, ordered publisher listings. Stored in the existing
+ * ranks map for backward-compatible metadata snapshots, not inferred from import time. */
+internal object DiscoveryRanking{
+    private const val RECENT="recent:"
+    private const val POPULAR="popular:"
+    fun today()=java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+    private fun date(key:String)=runCatching{java.time.LocalDate.parse(key.substringAfter(':'))}.getOrNull()
+    private fun fresh(key:String,day:java.time.LocalDate):Boolean{
+        val d=date(key)?:return false
+        return !d.isAfter(day)&&!d.isBefore(day.minusDays(14))
+    }
+    fun stamp(rows:List<Work>,kind:String,offset:Int=0,day:java.time.LocalDate=today()):List<Work>{
+        require(kind=="recent"||kind=="popular")
+        return rows.mapIndexed{i,w->w.copy(ranks=merge(w.ranks,mapOf("$kind:$day" to offset+i+1),day))}
+    }
+    fun merge(a:Map<String,Int>,b:Map<String,Int>,day:java.time.LocalDate=today()):Map<String,Int>{
+        val combined=a+b
+        val output=combined.filterKeys{!it.startsWith(RECENT)&&!it.startsWith(POPULAR)}.toMutableMap()
+        for(prefix in listOf(RECENT,POPULAR)){
+            val latest=combined.keys.filter{it.startsWith(prefix)&&fresh(it,day)}.maxOrNull()?:continue
+            val n=listOfNotNull(a[latest],b[latest]).filter{it>0}.minOrNull()?:continue
+            output[latest]=n
+        }
+        return output
+    }
+    fun popularity(w:Work,day:java.time.LocalDate=today()):Int?=
+        w.ranks.filterKeys{it.startsWith(POPULAR)&&fresh(it,day)}.values.filter{it>0}.minOrNull()
+    fun score(w:Work,day:java.time.LocalDate=today()):Double =
+        w.ranks.filterKeys{(it.startsWith(RECENT)||it.startsWith(POPULAR))&&fresh(it,day)}.entries
+            .filter{it.value>0}.maxOfOrNull{(key,rank)->
+                val age=java.time.temporal.ChronoUnit.DAYS.between(date(key)!!,day).toDouble()
+                1.0/(1.0+rank/25.0)/(1.0+age/3.0)
+            }?:0.0
+    fun ordered(rows:List<Work>):List<Work>{
+        val day=today()
+        return rows.map{it to score(it,day)}.sortedByDescending{it.second}.map{it.first}
+    }
+    // Keep some ranked candidates and some different directory entries on each refresh.
+    // The selection varies by cycle; this does not change the actual published rank.
+    fun window(featured:List<Work>,directory:List<Work>,cycle:Long,limit:Int=125):List<Work>{
+        val ranked=ordered(CatalogPolicy.unique(featured)).filter{score(it)>0}
+        val quota=minOf(48,limit/2)
+        val selected=if(ranked.size<=quota)ranked else {
+            val anchor=ranked.take(quota/3)
+            val remaining=ranked.drop(anchor.size)
+            val start=Math.floorMod(cycle*(quota-anchor.size),remaining.size.toLong()).toInt()
+            anchor+List(quota-anchor.size){remaining[(start+it)%remaining.size]}
+        }
+        return ordered(CatalogPolicy.unique(selected+directory)).take(limit)
+    }
+    private val latestLabels=setOf("ultimas actualizaciones","ultimos capitulos","ultimos mangas","nuevos mangas","novedades","recientes","latest updates","latest releases","latest manga","recently updated","new releases","new originals")
+    private val popularLabels=setOf("populares","mas populares","en tendencia","tendencias","popular","popular manga","most popular","trending","top manga","ranking")
+    /** A heading explicitly labels a public list. Do not rank arbitrary homepage tiles. */
+    fun fromHtml(doc:org.jsoup.nodes.Document,source:Source,parse:(String)->List<Work>):List<Work>{
+        val output=mutableListOf<Work>()
+        for(heading in doc.select("h1,h2,h3,h4,[role=heading]")){
+            val title=CatalogPolicy.titleKey(heading.text())
+            val kind=when(title){in latestLabels->"recent";in popularLabels->"popular";else->continue}
+            val sections=heading.parents().take(3).filter{it.tagName() !in setOf("html","body","main","nav","aside","footer")}
+            val list=sections.firstNotNullOfOrNull{section->
+                if(section.select("h1,h2,h3,h4,[role=heading]").any{it!=heading&&CatalogPolicy.titleKey(it.text()) in (latestLabels+popularLabels)})null
+                else parse(section.outerHtml()).takeIf{it.size in 2..150}
+            }.orEmpty()
+            output+=stamp(list,kind)
+        }
+        return CatalogPolicy.unique(output)
+    }
+}
+
 object CatalogPolicy {
     fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
@@ -141,7 +210,7 @@ object CatalogPolicy {
             category = preferred.category.ifBlank { other.category },
             genres = (preferred.genres + other.genres).distinct(),
             artists = (preferred.artists + other.artists).distinct(),
-            ranks = previous.ranks + incoming.ranks,
+            ranks = DiscoveryRanking.merge(previous.ranks,incoming.ranks),
             verified = previous.verified || incoming.verified,
             synopsis=preferred.synopsis?:other.synopsis)
     }
@@ -235,6 +304,7 @@ internal interface CatalogExtractor {
         catalog(cursor).let{it.copy(works=it.works.filter{w->CatalogPolicy.titleMatches(w,query)})}
     suspend fun metadata(work:Work):CatalogResult=CatalogResult(source,emptyList(),Status.EMPTY,"No metadata adapter")
     suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
+    suspend fun featured():CatalogResult=popular()
     suspend fun inspect(work: Work): WorkInspection = WorkInspection(work, chapters(work))
     suspend fun chapters(work: Work): ChapterResult =
         ChapterResult(emptyList(), Status.EMPTY, false, "Chapter index not supported")
@@ -353,6 +423,15 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         return CatalogResult(source,CatalogPolicy.unique(matches),if(accessible>0)Status.OK else failure,reason,next=next?.toString())
     }
     override suspend fun metadata(work:Work)=publicWorkMetadata(client,source,work)
+    override suspend fun popular():CatalogResult{
+        val url=source.root
+        val r=fetchPublic(client,url,"text/html",12_000_000L,sameHostRedirects=true)
+        if(r.status!=Status.OK)return CatalogResult(source,emptyList(),r.status,r.reason)
+        val base=r.finalUrl?:url
+        val doc=Jsoup.parse(r.body,base)
+        val rows=DiscoveryRanking.fromHtml(doc,source){parse(it,source,"",base)}
+        return CatalogResult(source,rows,if(rows.isEmpty())Status.EMPTY else Status.OK)
+    }
     override suspend fun catalog(cursor:String?):CatalogResult{
         val profile=CatalogProfiles.get(source)
         val entries=profile.entries.ifEmpty{listOf(source.root)}
@@ -476,11 +555,20 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
         it.copy(works=it.works.filter{w->CatalogPolicy.titleMatches(w,query)})
     }
     override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
-    private suspend fun page(query: String, offset: Int): CatalogResult {
+    override suspend fun popular()=page("",0,"followedCount")
+    override suspend fun featured():CatalogResult{
+        val recent=page("",0)
+        if(recent.status==Status.BLOCKED)return recent
+        delay(650)
+        val popular=popular()
+        val rows=CatalogPolicy.unique(recent.works+popular.works)
+        return if(rows.isNotEmpty())CatalogResult(source,rows,Status.OK) else recent
+    }
+    private suspend fun page(query: String, offset: Int,order:String="latestUploadedChapter"): CatalogResult {
         val url = "https://api.mangadex.org/manga".toHttpUrl().newBuilder()
             .addQueryParameter("limit", "100").addQueryParameter("offset", offset.toString()).addQueryParameter("contentRating[]", "safe")
             .addQueryParameter("contentRating[]", "suggestive").addQueryParameter("includes[]", "cover_art").addQueryParameter("includes[]", "artist").addQueryParameter("includes[]", "author")
-            .apply { if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[createdAt]", "asc") }.build()
+            .apply { if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[$order]", "desc") }.build()
         val fetched = fetchPublic(client, url.toString(), "application/json",8_000_000L)
         if (fetched.status != Status.OK) return CatalogResult(source, emptyList(), fetched.status, fetched.reason)
         return try {
@@ -511,7 +599,8 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
                     cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists)
             }
             val next = (offset + data.length()).takeIf { data.length() > 0 && it < payload.optInt("total") }
-            CatalogResult(source, CatalogPolicy.unique(rows), Status.OK, next = next?.toString())
+            val ranked=if(query.isBlank())DiscoveryRanking.stamp(rows,if(order=="followedCount")"popular" else "recent",offset)else rows
+            CatalogResult(source, CatalogPolicy.unique(ranked), Status.OK, next = next?.toString())
         } catch (e: CancellationException) { throw e }
           catch (_: Exception) { CatalogResult(source, emptyList(), Status.ERROR, "Invalid catalog response") }
     }
@@ -590,9 +679,9 @@ class WrapperExtractor(cacheDirectory: File? = null) {
         }
     }
     internal suspend fun publicRankings():List<Work> = supervisorScope{
-        adapters.filter{it.source.name in setOf("ZonaTMO")}.map{adapter->async{
+        adapters.map{adapter->async{
             limit.withPermit{
-                try{adapter.popular().works.filter{it.ranks.isNotEmpty()&&PublishedTitle.valid(it.title)}}
+                try{adapter.popular().works.filter{DiscoveryRanking.popularity(it)!=null&&PublishedTitle.valid(it.title)}}
                 catch(ex:CancellationException){throw ex}catch(_:Exception){emptyList<Work>()}
             }
         }}.awaitAll().flatten()
