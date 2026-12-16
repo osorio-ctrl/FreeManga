@@ -290,6 +290,11 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
     val searchWrapper = remember(enabledContent) { WrapperExtractor(enabledContent = enabledContent) }
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
     var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
+    val bundledFeed by produceState(emptyList<Work>(), language) {
+        value = withContext(Dispatchers.IO) {
+            CatalogCloud(context.applicationContext, store).bundledFeed(language)
+        }
+    }
     var popularWorks by remember(language){mutableStateOf<List<Work>>(emptyList())}
     var liveRankings by remember(language){mutableStateOf<List<Work>>(emptyList())}
     var rankingLoading by remember(language){mutableStateOf(true)}
@@ -305,17 +310,18 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
     val feedSession=remember(language,enabledContent){LiveCatalogSession(discoverySources,null,searchWrapper::discoveryPage,onPage=persistPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
-    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true,enabledContent),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata,enabledContent){
-        value=withContext(Dispatchers.Default){
-            val blockedKeys=searchArchive.filter(PublishedExternalReader::excluded).map{CatalogPolicy.canonical(it.url)}.toHashSet()
-            val archiveFallback = if (feedSeed.size + feedBatch.works.size < 80) searchArchive.take(300) else emptyList()
-            val visible = applyCorrections(feedSeed + feedBatch.works + archiveFallback)
-                .filter { it.source != "MangaVault" && CatalogPolicy.canonical(it.url) !in blockedKeys }
-            val localized = visible.mapNotNull { DiscoveryLanguage.discoveryProject(it, language) }
-            val fallback = if (localized.size < 24) DiscoveryRanking.ordered(visible.filterNot(PublishedExternalReader::excluded)).take(120) else emptyList()
-            CatalogLocalIndex(localized + fallback, language, false, enabledContent).also { it.shelves }
+    var expandedFeed by remember(language, enabledContent) { mutableIntStateOf(0) }
+    val feedCatalog by produceState(
+        FeedCatalog.Page(CatalogLocalIndex(StarterCatalog.works, language, true, enabledContent), false),
+        feedSeed, feedBatch.works, searchArchive, bundledFeed, language, correctedMetadata, enabledContent, expandedFeed,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            FeedCatalog.build(applyCorrections(feedSeed + feedBatch.works), searchArchive + bundledFeed,
+                language, enabledContent, expandedFeed)
+                .also { it.index.shelves }
         }
     }
+    val homeIndex = feedCatalog.index
     val requested=if(search&&!groupSearch)query.trim() else ""
     val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(Sources.preferred,requested,searchWrapper::discoveryPage,onPage=persistPage)}
     LaunchedEffect(search,groupSearch,query){
@@ -382,6 +388,7 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
         }
     }
     fun moreFeed(){
+        if (feedCatalog.hasMoreCached) expandedFeed += FeedCatalog.pageSize
         if(feedLoading||!feedBatch.hasMore)return
         feedLoading=true
         liveScope.launch{
@@ -393,8 +400,8 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
     }
     // Requests are tied to the query/session. Changing the text cancels the old effect.
     var searchRequest by remember(searchSession){mutableIntStateOf(0)}
-    LaunchedEffect(feedSession,feedLoading,feedBatch.works.size,feedBatch.hasMore,homeIndex.works.size,selectedWork){
-        if(selectedWork==null&&!feedLoading&&feedBatch.hasMore&&homeIndex.works.size<80){
+    LaunchedEffect(feedSession,feedLoading,feedBatch.works.size,feedBatch.hasMore,feedCatalog.hasMoreCached,homeIndex.works.size,selectedWork){
+        if(selectedWork==null&&!feedLoading&&(feedBatch.hasMore || feedCatalog.hasMoreCached)&&homeIndex.works.size<80){
             delay(900)
             moreFeed()
         }
@@ -895,7 +902,8 @@ private suspend fun <T> readLocalData(label: String, fallback: T, read: () -> T)
                 verticalAlignment=Alignment.Top,beyondViewportPageCount=1,userScrollEnabled=!search){page->
                 when(page){
                     0,1->HomeCatalog(homeIndex,false,"",
-                        feedLoading,hasMore=feedBatch.hasMore,unavailable=feedBatch.unavailable,capped=feedBatch.capped,
+                        feedLoading&&!feedCatalog.hasMoreCached,hasMore=feedBatch.hasMore||feedCatalog.hasMoreCached,
+                        unavailable=feedBatch.unavailable,capped=feedBatch.capped,
                         onMore=::moreFeed,
                         onToggleSearch={search=!search},onQuery={query=it},
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
