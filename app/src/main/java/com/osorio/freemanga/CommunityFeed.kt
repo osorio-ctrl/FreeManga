@@ -237,7 +237,7 @@ internal object CommunityFeed {
         else->articles.filter{it.tags.any{tag->tag.equals(filter,true)}}
     }}
     androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(top=8.dp,bottom=16.dp)){
+        verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(top=56.dp,bottom=16.dp)){
         item("filters"){
             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 items(listOf("Todos","Mis obras","Anime","Manga")){name->

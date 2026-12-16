@@ -45,6 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -466,6 +472,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     val searchBackdrop=rememberGraphicsLayer()
+    val tabsBackdrop=rememberGraphicsLayer()
     val showSearchBar=tab==0&&pager.settledPage in 0..1
     val searchProgress by animateFloatAsState(if(search)1f else 0f,tween(280,easing=FastOutSlowInEasing),label="search blur")
     Box(Modifier.fillMaxSize()){
@@ -491,22 +498,14 @@ class MainActivity : ComponentActivity() {
         }
     }){insets->
         Box(Modifier.padding(insets).fillMaxSize()){
-        Column(Modifier.fillMaxSize().then(if(showSearchBar)Modifier.drawWithContent{
+        Box(Modifier.fillMaxSize().then(if(showSearchBar)Modifier.drawWithContent{
             searchBackdrop.record{this@drawWithContent.drawContent()}
             drawLayer(searchBackdrop)
         }else Modifier)){
-            Crossfade(targetState=tab,animationSpec=tween(180),label="menu tabs"){group->
-                val labels=NavigationPages.labels[group]
-                val first=NavigationPages.starts[group]
-                TabRow(selectedTabIndex=(pager.currentPage-first).coerceIn(0,labels.lastIndex),
-                    containerColor=Cream,contentColor=Green,divider={}){
-                    labels.forEachIndexed{i,label->
-                        Tab(selected=pager.currentPage==first+i,onClick={navigate(first+i)},
-                            text={Text(tr(label),maxLines=1)})
-                    }
-                }
-            }
-            HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,beyondViewportPageCount=1,userScrollEnabled=!search){page->
+            HorizontalPager(state=pager,modifier=Modifier.fillMaxSize().drawWithContent{
+                tabsBackdrop.record{this@drawWithContent.drawContent()}
+                drawLayer(tabsBackdrop)
+            },verticalAlignment=Alignment.Top,beyondViewportPageCount=1,userScrollEnabled=!search){page->
                 when(page){
                     0,1->HomeCatalog(homeIndex,false,"",
                         feedLoading,hasMore=feedBatch.hasMore,unavailable=feedBatch.unavailable,capped=feedBatch.capped,
@@ -521,7 +520,7 @@ class MainActivity : ComponentActivity() {
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
                     else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)){
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(48.dp))
                         if(page==5||page==6)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
                             Symbol(Icons.Outlined.Settings,tr("Ajustes")){settings=true}
                         }
@@ -550,6 +549,19 @@ class MainActivity : ComponentActivity() {
                             6->ClubsScreen(::open)
                         }
                         Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
+            ProgressiveTabBackdrop(tabsBackdrop,Modifier.align(Alignment.TopCenter))
+            Crossfade(targetState=tab,animationSpec=tween(180),label="menu tabs",
+                modifier=Modifier.align(Alignment.TopCenter)){group->
+                val labels=NavigationPages.labels[group]
+                val first=NavigationPages.starts[group]
+                TabRow(selectedTabIndex=(pager.currentPage-first).coerceIn(0,labels.lastIndex),
+                    containerColor=Color.Transparent,contentColor=Green,divider={}){
+                    labels.forEachIndexed{i,label->
+                        Tab(selected=pager.currentPage==first+i,onClick={navigate(first+i)},
+                            text={Text(tr(label),maxLines=1)})
                     }
                 }
             }
@@ -728,6 +740,27 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
 }
 
+/** Sample the actual moving page, then fade the blurred pixels into the sharp page.
+ * No opaque tab surface or rectangular bottom edge. */
+@Composable private fun ProgressiveTabBackdrop(backdrop:GraphicsLayer,modifier:Modifier=Modifier){
+    val theme=LocalReaderTheme.current
+    Box(modifier.fillMaxWidth().height(84.dp).graphicsLayer{
+        compositingStrategy=CompositingStrategy.Offscreen
+    }.drawWithContent{
+        drawContent()
+        drawRect(Brush.verticalGradient(0f to Color.White,.48f to Color.White,
+            .76f to Color.White.copy(alpha=.40f),1f to Color.Transparent),blendMode=BlendMode.DstIn)
+    }){
+        if(android.os.Build.VERSION.SDK_INT>=31){
+            Canvas(Modifier.matchParentSize().blur(20.dp)){drawLayer(backdrop)}
+            Box(Modifier.matchParentSize().background(theme.background.copy(alpha=.20f)))
+        }else{
+            // Older Android versions lack the platform backdrop blur; only a soft fade.
+            Box(Modifier.matchParentSize().background(theme.background.copy(alpha=.74f)))
+        }
+    }
+}
+
 @Composable private fun HomeCatalog(
     index: CatalogLocalIndex, search: Boolean, query: String, refreshing: Boolean,
     hasMore:Boolean,unavailable:Int,capped:Boolean,onMore:()->Unit,
@@ -753,6 +786,25 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
     val shelfScroll=rememberLazyListState()
     val gridScroll=rememberLazyGridState()
+    val density=LocalDensity.current
+    val maximumPull=with(density){160.dp.toPx()}
+    var gardenPull by remember{mutableFloatStateOf(0f)}
+    val gardenScroll=remember(shelfScroll,maximumPull,mixed){object:NestedScrollConnection{
+        override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
+            if(!mixed||source!=NestedScrollSource.UserInput||available.y>=0f||gardenPull<=0f)return Offset.Zero
+            val used=available.y.coerceAtLeast(-gardenPull)
+            gardenPull+=used
+            return Offset(0f,used)
+        }
+        override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
+            if(!mixed||source!=NestedScrollSource.UserInput||available.y<=0f||shelfScroll.canScrollBackward)return Offset.Zero
+            val used=available.y.coerceAtMost(maximumPull-gardenPull).coerceAtLeast(0f)
+            gardenPull+=used
+            return Offset(0f,used)
+        }
+    }}
+    val gardenExtra=with(density){gardenPull.toDp()}
+    val gardenVisible by remember(shelfScroll){derivedStateOf{shelfScroll.firstVisibleItemIndex==0}}
     val latestMore by rememberUpdatedState(onMore)
     // A scroll position change, not a recomposition or a size change, triggers the prefetch.
     LaunchedEffect(activePage,requested,expanded){
@@ -775,7 +827,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     LaunchedEffect(requested){if(requested.isNotBlank())expanded=null}
     val selected=expanded
     if(selected!=null){
-        Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
+        Column(Modifier.fillMaxSize().padding(top=48.dp).padding(horizontal=16.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Symbol(Icons.Outlined.ArrowBack,tr("Volver")){expanded=null}
                 Text(label(selected),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
@@ -793,9 +845,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             }
         }
     }else{
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),state=shelfScroll,contentPadding=PaddingValues(top=4.dp,bottom=84.dp),
+        LazyColumn(Modifier.fillMaxSize().then(if(mixed)Modifier.nestedScroll(gardenScroll) else Modifier),
+            state=shelfScroll,contentPadding=PaddingValues(top=if(mixed)0.dp else 52.dp,bottom=84.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
-            item("search"){
+            if(search)item("search"){
                 AnimatedVisibility(search,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
                     OutlinedTextField(query,onQuery,modifier=Modifier.fillMaxWidth(),singleLine=true,shape=Round,
                         placeholder={Text(tr("Buscar por título"))})
@@ -815,9 +868,9 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
                     style=MaterialTheme.typography.labelSmall)}
             }else{
-                if(mixed)item("featured"){FeedFeatured(index,popularWorks,language,garden,isSaved,onOpen,onSave)}
+                if(mixed)item("featured"){FeedFeatured(index,popularWorks,language,garden,isSaved,onOpen,onSave,gardenExtra,activePage&&gardenVisible)}
                 if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
-                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         Text(tr("Capítulos de tu biblioteca"),style=MaterialTheme.typography.titleSmall)
                         chapters.take(3).forEach{(work,chapter)->ChapterNewsCard(work,chapter){onChapter(work,chapter)}}
                     }
@@ -829,7 +882,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 for(i in 0 until count){
                     if(i<rows.size)item("shelf:"+rows[i].key){
                         val row=rows[i]
-                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("${label(row.key)} · ${row.value.size}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                             IconButton(onClick={expanded=row.key}){Icon(Icons.Outlined.MoreVert,tr("Ver todas"),tint=Ink)}
@@ -856,7 +909,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     }
                     }
                     if(i<headlines.size)item("news:"+headlines[i].url){
-                        val article=headlines[i];NewsArticleCard(article){onArticle(article)}
+                        val article=headlines[i];Box(Modifier.padding(horizontal=16.dp)){NewsArticleCard(article){onArticle(article)}}
                     }
                 }
             }
@@ -866,7 +919,8 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 }
 
 @Composable private fun FeedFeatured(index:CatalogLocalIndex,popularWorks:List<Work>,language:String,garden:GardenProgress,
-    isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit){
+    isSaved:(Work)->Boolean,onOpen:(Work)->Unit,onSave:(Work)->Unit,
+    extra:androidx.compose.ui.unit.Dp=0.dp,animateTree:Boolean=true){
     val works=index.works
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
                     value=withContext(Dispatchers.Default){
@@ -877,14 +931,14 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     }
                 }
                 Column{
-                    Box(Modifier.fillMaxWidth().height(if(ranked.isNotEmpty())385.dp else 245.dp)){
-                        GardenHero(garden,Modifier.fillMaxWidth().height(258.dp).align(Alignment.TopCenter))
+                    Box(Modifier.fillMaxWidth().height((if(ranked.isNotEmpty())430.dp else 300.dp)+extra)){
+                        GardenHero(garden,Modifier.fillMaxWidth().height(300.dp+extra).align(Alignment.TopCenter),animateTree)
                         if(ranked.isNotEmpty())Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()){
                             PopularCoverFlow(ranked,isSaved,onOpen,onSave)
                         }
                     }
-                    Text(tr("Populares por fuente"),style=MaterialTheme.typography.titleMedium,color=Green)
-                    if(ranked.isEmpty())Text(tr("No hay rankings disponibles todavía."),style=MaterialTheme.typography.bodySmall)
+                    Text(tr("Populares por fuente"),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.titleMedium,color=Green)
+                    if(ranked.isEmpty())Text(tr("No hay rankings disponibles todavía."),modifier=Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
                 }
 
 }

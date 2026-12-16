@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -52,108 +53,173 @@ internal val gardenSpecies=listOf(
     TreeSpecies("Acacia",Color(0xFF846547),listOf(Color(0xFF91A65E),Color(0xFFD9BE63)),1.18f,.82f,.26f,0f,.72f),
     TreeSpecies("Secuoya",Color(0xFF955D49),listOf(Color(0xFF426B52),Color(0xFF7F9F70)),.56f,1.15f,.04f,0f,.66f,true)
 )
-private data class Branch(val start:Offset,val delta:Offset,val curve:Float,val width:Float,val birth:Float,val duration:Float)
-private data class Leaf(val center:Offset,val birth:Float,val radius:Float,val angle:Float,val tone:Int)
-private data class TreeGeometry(val branches:List<Branch>,val leaves:List<Leaf>)
-
+// The same irregular, overlapping crown lobes as the approved vector sketches.
+ // Coordinates use a 300x300 design grid, independent of screen size.
+private data class Crown(val x:Float,val y:Float,val rx:Float,val ry:Float)
+private fun crowns(vararg v:Int)=v.toList().chunked(4).map{Crown(it[0].toFloat(),it[1].toFloat(),it[2].toFloat(),it[3].toFloat())}
+private val crownModels=listOf(
+    crowns(85,102,42,37,116,65,47,35,168,58,43,35,211,92,43,40,215,134,40,37,166,144,50,45,103,144,46,41,151,102,55,42),
+    crowns(128,52,34,30,170,61,35,33,104,92,37,36,195,96,38,35,92,137,39,41,206,140,37,38,145,151,51,42,153,105,47,46),
+    crowns(150,35,16,26,150,73,30,23,150,109,43,24,150,145,56,25,150,177,71,26),
+    crowns(72,87,42,26,110,58,45,31,165,51,48,33,213,70,45,30,242,104,31,44,190,119,50,48,126,115,52,44,78,132,34,44),
+    crowns(150,53,37,32,111,77,39,36,191,81,42,36,85,120,42,37,215,126,42,35,137,130,49,48,177,135,42,43,150,95,49,44),
+    crowns(87,75,33,25,127,63,39,28,174,66,38,26,213,82,31,30,84,118,35,36,128,106,38,30,177,112,36,29,218,126,28,32,100,145,30,25,196,147,32,22),
+    crowns(72,87,42,26,110,58,45,31,165,51,48,33,213,70,45,30,242,104,31,32,190,119,50,32,126,115,52,33,78,132,34,28),
+    crowns(65,101,37,24,103,74,39,25,155,65,43,28,200,81,40,27,234,112,31,22,81,138,45,25,132,117,46,25,187,125,39,27,231,155,30,21,154,153,38,20),
+    crowns(46,155,36,25,77,124,42,32,118,105,43,33,165,104,48,36,210,121,44,31,250,155,37,26,200,155,45,29,112,150,57,27,153,139,50,30),
+    crowns(150,36,21,30,132,75,24,30,168,76,24,34,116,113,30,34,184,115,30,33,111,153,34,38,186,154,34,36,151,146,39,48,151,102,34,41)
+)
+private data class Limb(val start:Offset,val end:Offset,val width:Float,val bend:Float,val birth:Float,val duration:Float)
+private data class LeafPatch(val path:Path,val center:Offset,val tone:Int,val birth:Float,val phase:Float)
+private data class DriftingLeaf(val origin:Offset,val radius:Float,val phase:Float,val speed:Float,val tone:Int)
+private data class TreeGeometry(val limbs:List<Limb>,val patches:List<LeafPatch>,val drifting:List<DriftingLeaf>)
+private fun leafPath(path:Path,x:Float,y:Float,r:Float,angle:Float,ratio:Float){
+    val ux=cos(angle)*r;val uy=sin(angle)*r
+    val vx=-uy*ratio;val vy=ux*ratio
+    path.moveTo(x-ux,y-uy)
+    path.quadraticBezierTo(x+vx,y+vy,x+ux,y+uy)
+    path.quadraticBezierTo(x-vx,y-vy,x-ux,y-uy);path.close()
+}
 private fun treeGeometry(index:Int,cycle:Int):TreeGeometry{
-    val s=gardenSpecies[index];val random=Random(4317+cycle*127+index*23)
-    val branches=ArrayList<Branch>();val leaves=ArrayList<Leaf>()
-    fun point(b:Branch,t:Float):Offset{
-        val normal=Offset(-b.delta.y,b.delta.x)
-        return b.start+b.delta*t+normal*(b.curve*sin(PI.toFloat()*t))
-    }
-    fun grow(start:Offset,length:Float,angle:Float,width:Float,depth:Int,birth:Float){
-        val delta=Offset(sin(angle)*length,if(depth>=2&&s.droop>0.5f)length*s.droop*.75f else -cos(angle)*length)
-        val duration=if(depth==0).38f else .18f-depth*.015f
-        val b=Branch(start,delta,(random.nextFloat()-.5f)*s.bend,width,birth,duration)
-        branches.add(b)
-        if(depth>=3){
-            repeat(if(s.conifer)5 else 6){
-                val t=.45f+random.nextFloat()*.55f
-                val c=point(b,t)+Offset((random.nextFloat()-.5f)*.10f,(random.nextFloat()-.5f)*.09f)
-                leaves.add(Leaf(c,(birth+duration*t+.02f).coerceAtMost(.89f),
-                    (.035f+random.nextFloat()*.035f)*s.leafSize,random.nextFloat()*180f,random.nextInt(2)))
+    val species=gardenSpecies[index];val rng=Random(4317+cycle*127+index*23)
+    val limbs=ArrayList<Limb>();val patches=ArrayList<LeafPatch>();val drifting=ArrayList<DriftingLeaf>()
+    fun rand(a:Float,b:Float)=a+(b-a)*rng.nextFloat()
+    val crown=crownModels[index]
+    val top=if(species.conifer)42f else if(index==8)148f else 125f
+    val trunkWidth=if(species.conifer)13f else if(index==5)9f else 15f
+    limbs+=Limb(Offset(150f,270f),Offset(150f,top),trunkWidth,rand(-5f,5f),.01f,.40f)
+    for((k,c) in crown.withIndex()){
+        val fromY=if(species.conifer)(c.y+32f).coerceIn(top+10f,226f) else top+rand(18f,46f)
+        val start=Offset(150f,fromY)
+        val end=Offset(c.x+rand(-c.rx*.13f,c.rx*.13f),c.y+rand(-3f,10f))
+        val birth=(.01f+.40f*(270f-fromY)/(270f-top)).coerceIn(.13f,.39f)
+        val limb=Limb(start,end,trunkWidth*rand(.30f,.55f),rand(-10f,10f),birth,.25f)
+        limbs+=limb
+        val mid=limb.start+(limb.end-limb.start)*.58f
+        repeat(4){
+            val a=rand(0f,2f*PI.toFloat())
+            val tip=Offset(c.x+cos(a)*c.rx*.70f,c.y+sin(a)*c.ry*.70f)
+            limbs+=Limb(mid,tip,rand(1.5f,3f),rand(-5f,5f),birth+.145f,.18f)
+        }
+        // Dense micro-clusters, not oversized ovals. Group vector paths by growth phase
+        // and color so a mature canopy needs only a few dozen draw calls.
+        val groups=Array(8){Path()}
+        repeat((c.rx*c.ry/25f).toInt().coerceAtLeast(18)){j->
+            val a=rand(0f,2f*PI.toFloat());val d=sqrt(rng.nextFloat())
+            val wobble=1f+.11f*sin(5f*a+k)+.08f*cos(9f*a+k*.8f)
+            val mx=c.x+cos(a)*c.rx*d*wobble;val my=c.y+sin(a)*c.ry*d*wobble
+            if(rng.nextFloat()>.07f){
+                repeat(9){
+                    val aa=rand(0f,2f*PI.toFloat());val dd=sqrt(rng.nextFloat())*rand(4f,9f)
+                    val r=rand(2.6f,5.7f)*(if(species.conifer).68f else if(index==5).82f else 1f)
+                    leafPath(groups[(j%4)*2+rng.nextInt(2)],mx+cos(aa)*dd,my+sin(aa)*dd,r,
+                        rand(0f,2f*PI.toFloat()),if(species.conifer).38f else rand(.65f,1.1f))
+                }
             }
-            return
         }
-        val count=if(depth==0)5 else if(depth==1)3 else 2
-        repeat(count){j->
-            val attach=if(depth==0).42f+.54f*j/(count-1) else .46f+.52f*j/(count-1)
-            val sign=if(j%2==0)-1f else 1f
-            val opening=(if(depth==0).65f else .39f)*s.spread
-            val childAngle=(angle*.62f+sign*(opening+random.nextFloat()*.32f)+sign*s.droop*.25f)
-                .coerceIn(-1.48f,1.48f)
-            val taper=if(s.conifer&&depth==0)1f-j*.13f else 1f
-            val len=length*(if(depth==0).52f else .62f)*taper*(.83f+random.nextFloat()*.28f)
-            val childBirth=birth+duration*attach
-            grow(point(b,attach),len,childAngle,width*(if(depth==0).42f else .53f),depth+1,childBirth)
-        }
+        groups.forEachIndexed{i,path->patches+=LeafPatch(path,Offset(c.x,c.y),i%2,
+            .34f+(i/2)*.135f+rand(0f,.045f),rand(0f,6.28f))}
+        repeat(2){drifting+=DriftingLeaf(Offset(c.x+rand(-c.rx*.65f,c.rx*.65f),c.y+rand(-c.ry*.4f,c.ry*.6f)),
+            rand(1.8f,3.5f),rand(0f,1f),rand(.07f,.13f),rng.nextInt(2))}
     }
-    grow(Offset(.50f,.91f),.44f*s.reach,0f,.041f,0,.015f)
-    return TreeGeometry(branches,leaves)
+    return TreeGeometry(limbs,patches,drifting)
 }
-private fun DrawScope.drawTree(tree:TreeGeometry,species:TreeSpecies,growth:Float){
+private fun DrawScope.drawTree(tree:TreeGeometry,species:TreeSpecies,growth:Float,time:Float){
     val extent=minOf(size.width,size.height)
-    val offset=Offset((size.width-extent)/2,(size.height-extent)/2)
-    fun xy(p:Offset)=offset+p*extent
-    // Branches are sampled continuous curves, with a moving tip and increasing thickness.
-    for(b in tree.branches){
-        val p=((growth-b.birth)/b.duration).coerceIn(0f,1f)
-        if(p<=0f)continue
-        val path=Path().apply{val first=xy(b.start);moveTo(first.x,first.y)}
-        val normal=Offset(-b.delta.y,b.delta.x)
-        repeat(12){i->
-            val t=p*(i+1)/12f
-            val v=xy(b.start+b.delta*t+normal*(b.curve*sin(PI.toFloat()*t)))
-            path.lineTo(v.x,v.y)
+    if(extent<=0f)return
+    val unit=extent/300f
+    withTransform({
+        translate((size.width-extent)/2f,(size.height-extent)/2f)
+        scale(unit,unit,Offset.Zero)
+    }){
+        fun gust(y:Float)=sin(time*1.35f+y*.017f)*2.0f*(1f-y/300f)
+        for(l in tree.limbs){
+            val p=((growth-l.birth)/l.duration).coerceIn(0f,1f)
+            if(p<=0f)continue
+            val delta=l.end-l.start
+            val normal=Offset(-delta.y,delta.x)/delta.getDistance().coerceAtLeast(1f)
+            fun point(t:Float):Offset {
+                val q=l.start+delta*t+normal*(l.bend*sin(PI.toFloat()*t))
+                return q+Offset(gust(q.y)*t,0f)
+            }
+            val path=Path()
+            val steps=12
+            for(i in 0..steps){
+                val t=p*i/steps;val q=point(t)+normal*(l.width*.5f*(1f-t*.89f)*(.4f+.6f*p))
+                if(i==0)path.moveTo(q.x,q.y)else path.lineTo(q.x,q.y)
+            }
+            for(i in steps downTo 0){
+                val t=p*i/steps;val q=point(t)-normal*(l.width*.5f*(1f-t*.89f)*(.4f+.6f*p))
+                path.lineTo(q.x,q.y)
+            }
+            path.close();drawPath(path,species.bark)
         }
-        drawPath(path,species.bark,style=Stroke(width=max(.7f,b.width*extent*(.35f+.65f*p)),cap=StrokeCap.Round))
-    }
-    for(l in tree.leaves){
-        val p=((growth-l.birth)/.11f).coerceIn(0f,1f)
-        if(p<=0f)continue
-        val c=xy(l.center)
-        val radius=l.radius*extent*p
-        rotate(l.angle,c){
-            drawOval(species.foliage[l.tone],topLeft=Offset(c.x-radius,c.y-radius*.66f),
-                size=Size(radius*2,radius*1.32f))
+        // Ground flare and roots, visible even while the tree is a sapling.
+        val roots=Path().apply{
+            moveTo(150f-25f*growth,270f);quadraticBezierTo(146f,267f,147f,259f)
+            lineTo(153f,259f);quadraticBezierTo(154f,267f,150f+25f*growth,270f);close()
         }
-    }
-    if(growth<.05f){
-        drawOval(species.bark,topLeft=xy(Offset(.485f,.897f)),size=Size(extent*.03f,extent*.025f))
+        drawPath(roots,species.bark)
+        for(patch in tree.patches){
+            val p=((growth-patch.birth)/.20f).coerceIn(0f,1f)
+            if(p<=0f)continue
+            val sway=gust(patch.center.y)+sin(time*1.8f+patch.phase)*.75f
+            withTransform({translate(sway,0f);scale(p,p,patch.center)}){
+                drawPath(patch.path,species.foliage[patch.tone],alpha=(p*2f).coerceAtMost(1f))
+            }
+        }
+        if(growth>.40f&&time>0f){
+            for(leaf in tree.drifting){
+                val phase=(time*leaf.speed+leaf.phase)%1f
+                // Sparse continuous falling leaves: gravity, gusts, flutter and fade.
+                val y=leaf.origin.y+phase*(282f-leaf.origin.y)
+                val x=leaf.origin.x+phase*74f+sin(phase*13f+leaf.phase*6f)*9f+gust(y)*2f
+                val alpha=minOf(1f,phase*12f,(1f-phase)*7f)*((growth-.40f)/.25f).coerceIn(0f,1f)
+                val path=Path();leafPath(path,x,y,leaf.radius,phase*14f+leaf.phase*6f,.65f)
+                drawPath(path,species.foliage[leaf.tone],alpha=alpha)
+            }
+        }
     }
 }
-@Composable private fun TreeVector(index:Int,cycle:Int,growth:Float,modifier:Modifier){
+@Composable private fun TreeVector(index:Int,cycle:Int,growth:Float,modifier:Modifier,animated:Boolean=false){
     val geometry=remember(index,cycle){treeGeometry(index,cycle)}
-    Canvas(modifier){drawTree(geometry,gardenSpecies[index],growth)}
+    var time by remember(index,cycle){mutableFloatStateOf(0f)}
+    LaunchedEffect(animated,index,cycle){
+        if(animated){
+            val start=withFrameNanos{it};var last=start
+            while(true)withFrameNanos{now->
+                if(now-last>=32_000_000L){time=(now-start)/1_000_000_000f;last=now}
+            }
+        }else time=0f
+    }
+    Canvas(modifier){drawTree(geometry,gardenSpecies[index],growth,time)}
 }
-@Composable internal fun GardenHero(garden:GardenProgress,modifier:Modifier=Modifier){
+@Composable internal fun GardenHero(garden:GardenProgress,modifier:Modifier=Modifier,animated:Boolean=true){
     val theme=LocalReaderTheme.current
     Box(modifier){
         Canvas(Modifier.fillMaxSize()){
-            // One organic silhouette; the central cover overlaps its lower boundary.
+            // Full bleed horizon: transparent at the top, organic wave only at the bottom.
             val w=size.width;val h=size.height
             val wave=Path().apply{
                 moveTo(0f,0f);lineTo(w,0f);lineTo(w,h*.73f)
                 cubicTo(w*.85f,h*.90f,w*.70f,h*.63f,w*.53f,h*.80f)
                 cubicTo(w*.32f,h*.98f,w*.17f,h*.76f,0f,h*.87f);close()
             }
-            drawPath(wave,Brush.verticalGradient(listOf(theme.paper,theme.accent.copy(alpha=.18f))))
-            drawCircle(theme.colors[2].copy(alpha=.13f),radius=w*.13f,center=Offset(w*.77f,h*.22f))
+            drawPath(wave,Brush.verticalGradient(0f to Color.Transparent,.40f to theme.paper.copy(alpha=.40f),
+                .76f to theme.accent.copy(alpha=.20f),1f to theme.accent.copy(alpha=.12f)))
             val hill=Path().apply{
                 moveTo(0f,h*.68f);quadraticBezierTo(w*.21f,h*.48f,w*.48f,h*.72f)
                 quadraticBezierTo(w*.80f,h*.88f,w,h*.61f);lineTo(w,h*.73f)
                 cubicTo(w*.85f,h*.90f,w*.70f,h*.63f,w*.53f,h*.80f)
                 cubicTo(w*.32f,h*.98f,w*.17f,h*.76f,0f,h*.87f);close()
             }
-            drawPath(hill,theme.accent.copy(alpha=.12f))
+            drawPath(hill,Brush.verticalGradient(listOf(Color.Transparent,theme.accent.copy(alpha=.14f)),startY=h*.43f,endY=h))
         }
         key(garden.grown){
-            val animated by animateFloatAsState(garden.fraction,tween(900),label="procedural tree growth")
-            TreeVector(garden.species,garden.grown,animated,Modifier.fillMaxWidth().height(205.dp).align(Alignment.TopCenter))
+            val growth by animateFloatAsState(garden.fraction,tween(900),label="procedural tree growth")
+            TreeVector(garden.species,garden.grown,growth,Modifier.fillMaxSize().padding(top=54.dp,bottom=35.dp),animated)
         }
-        Column(Modifier.align(Alignment.TopStart).padding(12.dp)){
+        Column(Modifier.align(Alignment.TopStart).padding(start=16.dp,top=61.dp)){
             Text(tr("Tu jardín de lectura"),color=theme.ink,style=MaterialTheme.typography.labelLarge)
             Text(tr(gardenSpecies[garden.species].name)+" · "+(garden.fraction*100).toInt()+"%",color=theme.ink,
                 style=MaterialTheme.typography.labelSmall)
