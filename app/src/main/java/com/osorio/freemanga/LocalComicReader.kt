@@ -79,6 +79,7 @@ internal fun LocalComicReader(
     pages: List<Uri>, progressKey: String? = null, referer: String? = null,
     title: String = "", chapter: ChapterLink? = null, chapters: List<ChapterLink> = emptyList(),
     sources: List<String> = emptyList(), readerLanguage: String? = null, searchingChapters: Boolean = false,
+    incompleteIndex: Boolean = false, onRefreshIndex: () -> Unit = {},
     loading: Boolean = false, error: String? = null, onChapter: (ChapterLink) -> Unit = {},
     onLanguage: (String) -> Unit = {}, onSource: (String) -> Unit = {}, onRetry: () -> Unit = {},
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
@@ -203,7 +204,7 @@ internal fun LocalComicReader(
                     ))))
                     CompositionLocalProvider(LocalContentColor provides Color.White) {
                         ReaderMenu(title, work, mode, chapter, chapters, sources, readerLanguage, availableLanguages,
-                            searchingChapters, commentsOpen, { commentsOpen = it }, discussionEditions, {
+                            searchingChapters, incompleteIndex, onRefreshIndex, commentsOpen, { commentsOpen = it }, discussionEditions, {
                                 mode = it
                                 prefs.edit().putString("view-mode", it).apply()
                                 menuOpen = false
@@ -443,7 +444,7 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
 @Composable private fun ReaderMenu(
     title: String, work: Work?, mode: String, chapter: ChapterLink?, chapters: List<ChapterLink>,
     sources: List<String>, language: String?, availableLanguages: List<String>, searching: Boolean,
-    comments: Boolean, onComments: (Boolean) -> Unit, editions: List<Work>, onMode: (String) -> Unit,
+    incompleteIndex: Boolean, onRefreshIndex: () -> Unit, comments: Boolean, onComments: (Boolean) -> Unit, editions: List<Work>, onMode: (String) -> Unit,
     onChapter: (ChapterLink) -> Unit, onLanguage: (String) -> Unit,
     onSource: (String) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit,
 ) {
@@ -513,6 +514,9 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
                 }
             }
             if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (incompleteIndex && chapters.isNotEmpty()) TextButton(onClick = onRefreshIndex) {
+                Text(tr("Lista parcial · Actualizar capítulos"), color = Color.White)
+            }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
                 items(chapters, key = CatalogPolicy::chapterKey) { item ->
                     TextButton(onClick = { onChapter(item) }, modifier = Modifier.fillMaxWidth()) {

@@ -47,7 +47,8 @@ internal object PublishedImages {
 
     internal data class Manifest(
         val urls: List<String>, val rejected: Int, val expected: Int?, val reason: String?,
-        val status: Status = Status.EMPTY
+        val status: Status = Status.EMPTY,
+        val fallback: List<String> = emptyList(),
     )
     fun pages(html: String, chapter: ChapterLink): List<String> = manifest(html, chapter).urls
 
@@ -63,21 +64,18 @@ internal object PublishedImages {
             return Manifest(emptyList(), 0, expected, "El capítulo tiene acceso restringido.", Status.BLOCKED)
         val sources = payload.optJSONArray("sources")?.objects().orEmpty()
         val preferred = payload.optString("defaultSource")
-        val reader = sources.firstOrNull { it.optString("source") == preferred } ?: sources.firstOrNull()
-        val images = reader?.optJSONArray("images") ?: return null
-        if (images.length() == 0) return null
-        if (images.length() > 1000) return Manifest(emptyList(), 0, expected, "Reader manifest exceeds supported size")
-        val urls = (0 until images.length()).mapNotNull { i ->
-            (images.opt(i) as? String)?.takeIf(::validUrl)
+        val options = sources.sortedByDescending { it.optString("source") == preferred }
+            .mapNotNull { it.optJSONArray("images")?.takeIf { pages -> pages.length() in 1..1000 } }
+        val count = expected ?: options.firstOrNull()?.length() ?: return null
+        val complete = options.mapNotNull { images ->
+            if (images.length() != count) return@mapNotNull null
+            val urls = (0 until images.length()).mapNotNull { i -> (images.opt(i) as? String)?.takeIf(::validUrl) }
+            urls.takeIf { it.size == count }
         }
-        val count = expected ?: images.length()
-        val rejected = images.length() - urls.size
-        val reason = when {
-            rejected > 0 -> "Reader contains unresolved page images"
-            urls.size != count -> "Expected $count pages; found ${urls.size}"
-            else -> null
-        }
-        return Manifest(urls, rejected, count, reason)
+        val chosen = complete.firstOrNull()
+            ?: return Manifest(emptyList(), count, count, "Reader contains unresolved page images")
+        val fallback = complete.drop(1).firstOrNull { it != chosen }.orEmpty()
+        return Manifest(chosen, 0, count, null, fallback = fallback)
     }
 
     private fun jumpPages(doc: org.jsoup.nodes.Document): Manifest {

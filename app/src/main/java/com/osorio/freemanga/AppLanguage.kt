@@ -68,6 +68,7 @@ private val messages=mapOf(
     "No se encontraron archivos multimedia en el contenido editorial." to ("Nenhuma mídia encontrada no conteúdo editorial." to "No media files found in the editorial content."),
     "Populares por fuente" to ("Populares por fonte" to "Popular by source"),
     "No hay rankings disponibles todavía." to ("Ainda não há rankings disponíveis." to "Rankings are not available yet."),
+    "Lista parcial · Actualizar capítulos" to ("Lista parcial · Atualizar capítulos" to "Partial list · Refresh chapters"),
     "Elegir fuente o capítulo" to ("Escolher fonte ou capítulo" to "Choose source or chapter"),
     "Leer noticia" to ("Ler notícia" to "Read news"),
     "Resumen de la publicación" to ("Resumo da publicação" to "Publisher summary"),

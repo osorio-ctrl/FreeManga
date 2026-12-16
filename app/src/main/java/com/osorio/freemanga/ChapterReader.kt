@@ -50,11 +50,11 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
                 if (response.status == Status.BLOCKED) "La fuente restringe este episodio. "+response.reason.orEmpty()
                 else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
             val manifest=PublishedImages.manifest(response.body,chapter.copy(url=response.finalUrl?:chapter.url))
-            val referer = if (chapter.source == "AnimeBbg") Sources.match(chapter.url)?.root
+            val referer = if (chapter.source in setOf("AnimeBbg", "Uchuujin Mangas", "MGeko", "Fliptru")) Sources.match(chapter.url)?.root
                 else response.finalUrl ?: chapter.url
             return@withContext if (manifest.reason != null)
                 ReaderResult(reason = chapter.source + ": " + manifest.reason, status = manifest.status)
-            else ReaderResult(ReadableChapter(manifest.urls, chapter.source, referer), status = Status.OK)
+            else ReaderResult(ReadableChapter(manifest.urls, chapter.source, referer, manifest.fallback), status = Status.OK)
         }
         val id=chapter.id
         if (!MangaDexSupport.uuid.matches(id))

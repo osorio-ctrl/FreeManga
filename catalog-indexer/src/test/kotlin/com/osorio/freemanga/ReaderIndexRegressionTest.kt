@@ -72,6 +72,15 @@ class ReaderIndexRegressionTest {
         assertTrue(result.chapters.complete)
     }
 
+    @Test fun fliptruSupportsThePaginatedReaderAndSkipsPlaceholders() {
+        val chapter = ChapterLink("1", "Fora de lugar", "1", null, "pt", "https://fliptru.com.br/comic/outcast/001", "Fliptru")
+        val html = """<div id="comicPages"><div class="comic_page_image"></div>
+            <div class="comic-page-image"><img src="https://media.fliptru.com.br/media/comic/outcast/page1.png"></div></div>"""
+        val manifest = PublishedImages.manifest(html, chapter)
+        assertNull(manifest.reason)
+        assertEquals(1, manifest.urls.size)
+    }
+
     @Test fun cancelingAnOldSearchCancelsItsNetworkCall() = runBlocking {
         val sent = CompletableDeferred<okhttp3.Call>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->

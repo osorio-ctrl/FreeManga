@@ -1013,11 +1013,21 @@ class MainActivity : ComponentActivity() {
         val alternateCopy = remember(chapter, allChapters) { chapter?.let { ChapterTimeline.alternatives(it, allChapters).firstOrNull() } }
         val noChapters = allChapters.isEmpty()
         val unavailable = editionIndices.values.any { it.chapters.status in setOf(Status.ERROR, Status.BLOCKED) }
+        val incomplete = remember(editionIndices, readerLanguage, work) {
+            editionIndices.values.any { inspection ->
+                val index = inspection.chapters
+                val related = CatalogStore.workKey(inspection.work) == CatalogStore.workKey(work) ||
+                    ReadingLanguages.same(inspection.work.language, readerLanguage)
+                related && !index.complete && (index.status in setOf(Status.ERROR, Status.BLOCKED) ||
+                    index.reason?.contains(Regex("(?i)incomplete|continuation|feed limit|before the end")) == true)
+            }
+        }
         val discussionEditions = remember(editionIndices) { editionIndices.values.map(WorkInspection::work) }
         val availableLanguages = remember(allChapters) { allChapters.mapNotNull { ReadingLanguages.base(it.language) }.distinct() }
         LocalComicReader(imageUris, chapter?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork ?: work).title, chapter = chapter, chapters = timeline,
             sources = sourceOptions, readerLanguage = readerLanguage, searchingChapters = indexLoading,
+            incompleteIndex = incomplete, onRefreshIndex = { indexAttempt++ },
             loading = (chapter == null && indexLoading) || (chapter != null && readerResult == null),
             error = readerResult?.reason ?: if (chapter == null && !indexLoading) tr(when {
                 !noChapters -> "No hay capítulos de esta obra en este idioma."

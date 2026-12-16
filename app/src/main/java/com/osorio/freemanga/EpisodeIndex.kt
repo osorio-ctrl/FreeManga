@@ -115,7 +115,7 @@ internal object ContentProfiles{
         "NAVER WEBTOON" to ContentProfile("", "h1, .title_bx", "img.toon_image"),
         "Shōnen Jump+" to ContentProfile("", "h1", ""),
         "AnimeBbg" to ContentProfile(".abbgChList", "h1", ".abbgReader-page img.abbgReader-img"),
-        "Fliptru" to ContentProfile(".chapter-list-item", "h1", ".comic_page_image img"),
+        "Fliptru" to ContentProfile(".chapter-list-item", "h1", ".comic_page_image img, #comicPages .comic-page-image img"),
         "MGeko" to ContentProfile("#chapterlist, .chapter-list, #c_list","h1, .novel-title","img.mgr-page"),
     )
     fun get(source:String)=profiles[source]
