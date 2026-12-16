@@ -68,10 +68,53 @@ object CatalogPolicy {
     internal fun searchKey(text: String): String = Normalizer.normalize(
         Normalizer.normalize(normalize(text), Normalizer.Form.NFD)
             .replace(Regex("(?<=\\p{IsLatin})\\p{M}+"), ""), Normalizer.Form.NFC)
-    fun titleMatches(work:Work,query:String):Boolean {
-        val needle=searchKey(query)
-        return (listOf(work.title)+work.aliases).any{searchKey(it).contains(needle)}
+    // Search normalization is separate from stored titles and genre matching.
+    internal fun titleKey(raw:String):String = searchKey(raw)
+        .replace(Regex("['’‘ʼ\`´]"),"")
+        .replace(Regex("[^\\p{L}\\p{N}]+")," ").trim()
+    private val smallWords=setOf("a","an","the","in","of","to","and","is","im","i","de","del","la","el","los","las","en","do","da","o","e")
+    private fun distance(a:String,b:String):Int {
+        if(kotlin.math.abs(a.length-b.length)>2)return 3
+        var older=IntArray(b.length+1){it}
+        var prev=older
+        for(i in 1..a.length){
+            val next=IntArray(b.length+1);next[0]=i
+            for(j in 1..b.length){
+                next[j]=minOf(prev[j]+1,next[j-1]+1,prev[j-1]+if(a[i-1]==b[j-1])0 else 1)
+                if(i>1&&j>1&&a[i-1]==b[j-2]&&a[i-2]==b[j-1])next[j]=minOf(next[j],older[j-2]+1)
+            }
+            older=prev;prev=next
+        }
+        return prev[b.length]
     }
+    internal fun titleScore(work:Work,query:String):Int {
+        val q=titleKey(query).take(180)
+        if(q.isBlank())return if(query.isBlank())1 else 0
+        val qWords=q.split(' ').filter{it.isNotBlank()}
+        val significant=qWords.filter{it !in smallWords}.ifEmpty{qWords}
+        return (listOf(work.title)+work.aliases).maxOfOrNull{raw->
+            val s=titleKey(raw).take(240)
+            when {
+                s==q -> 1000
+                s.replace(" ","")==q.replace(" ","") -> 980
+                s.startsWith(q+" ") -> 900
+                s.contains(q) -> 850
+                else -> {
+                    val words=s.split(' ').filter{it.isNotBlank()}
+                    val scores=significant.map{w->
+                        if(words.any{it==w})100
+                        else if(w.length>=3&&words.any{it.startsWith(w)})85
+                        else if(w.length>=4&&words.any{v->distance(w,v)<=if(w.length>=8)2 else 1})65
+                        else 0
+                    }
+                    if(scores.isEmpty()||scores.any{it==0})0
+                    else if(significant.size==1&&scores.single()<100&&significant.single().length<4)0
+                    else 400+scores.sum()/scores.size
+                }
+            }
+        }?:0
+    }
+    fun titleMatches(work:Work,query:String):Boolean = titleScore(work,query)>0
     fun matches(work: Work, query: String): Boolean {
         val needle = searchKey(query)
         return (listOf(work.title, work.category) + work.aliases + work.artists + work.genres)
@@ -200,7 +243,7 @@ internal suspend fun CatalogExtractor.searchPublishedCatalog(query: String, page
             return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) page.status else Status.OK, page.reason)
         }
         status = page.status
-        matches += page.works.filter { CatalogPolicy.matches(it, query) }
+        matches += page.works.filter { CatalogPolicy.titleMatches(it, query) }
         cursor = page.next
         if (cursor == null) return CatalogResult(source, CatalogPolicy.unique(matches), if (matches.isEmpty()) Status.EMPTY else Status.OK)
         delay(650)
@@ -250,7 +293,39 @@ internal suspend fun publicWorkMetadata(client:OkHttpClient,source:Source,work:W
 }
 
 internal class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
-    override suspend fun search(query: String) = searchPublishedCatalog(query)
+    override suspend fun search(query: String) = if(source.name=="WEBTOON"&&query.isNotBlank())searchPage(query,null) else searchPublishedCatalog(query)
+    private val webtoonDirectories=java.util.concurrent.ConcurrentHashMap<String,Pair<Long,List<Work>>>()
+    override suspend fun searchPage(query:String,cursor:String?):CatalogResult{
+        if(source.name!="WEBTOON")return super.searchPage(query,cursor)
+        // Search official published directories independently of the rotating feed.
+        // Genres are only discovery partitions; final scoring uses title/aliases only.
+        val genres=listOf("fantasy","romance","action","drama","comedy","slice-of-life","superhero","sci-fi","thriller","supernatural","mystery","sports","historical","heartwarming","horror","graphic-novel")
+        val languages=(listOf("en","es","fr","de","id","th","zh-hant")).distinct()
+        val paths=languages.map{"${source.root}$it/originals"}+genres.map{"${source.root}en/genres/$it"}
+        val start=cursor?.toIntOrNull()?.coerceAtLeast(0)?:0
+        if(start>=paths.size)return CatalogResult(source,emptyList(),Status.EMPTY)
+        val selected=if(start==0)listOf(0,languages.size) else listOf(start)
+        val matches=mutableListOf<Work>();var accessible=0;var reason:String?=null;var failure=Status.ERROR
+        for(i in selected.filter{it<paths.size}){
+            val url=paths[i]
+            val now=System.currentTimeMillis()
+            val cached=webtoonDirectories[url]?.takeIf{now-it.first<30*60*1000}
+            val rows=if(cached!=null)cached.second else {
+                val result=fetchPublic(client,url,"text/html",12_000_000L,sameHostRedirects=true)
+                if(result.status!=Status.OK){
+                    reason=result.reason;failure=result.status
+                    if(result.status==Status.BLOCKED)return CatalogResult(source,matches,if(accessible>0)Status.OK else failure,reason)
+                    continue
+                }
+                parse(result.body,source,"",result.finalUrl?:url).also{webtoonDirectories[url]=now to it}
+            }
+            accessible++
+            matches+=rows.filter{CatalogPolicy.titleMatches(it,query)}
+            if(i!=selected.last())delay(650)
+        }
+        val next=(start+1).let{if(it==languages.size)it+1 else it}.takeIf{it<paths.size}
+        return CatalogResult(source,CatalogPolicy.unique(matches),if(accessible>0)Status.OK else failure,reason,next=next?.toString())
+    }
     override suspend fun metadata(work:Work)=publicWorkMetadata(client,source,work)
     override suspend fun catalog(cursor:String?):CatalogResult{
         val profile=CatalogProfiles.get(source)
@@ -356,7 +431,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
                 Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct())
-                    .takeIf { CatalogPolicy.matches(it, query) }
+                    .takeIf { CatalogPolicy.titleMatches(it, query) }
             })
         }
     }

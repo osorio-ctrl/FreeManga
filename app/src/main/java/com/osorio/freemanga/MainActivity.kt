@@ -246,7 +246,17 @@ class MainActivity : ComponentActivity() {
         if(requested.isBlank())return@LaunchedEffect
         if(searchRequest==0)delay(850)
         searchingSources=true
-        try{searchBatch=searchSession.next{searchBatch=it}}finally{searchingSources=false}
+        try{
+            searchBatch=searchSession.next{searchBatch=it}
+            // A filtered catalog page with zero matches is not a completed search.
+            // Automatically inspect up to two more rounds before requiring manual continuation.
+            if(searchRequest==0)repeat(2){
+                if(searchBatch.works.isEmpty()&&searchBatch.hasMore){
+                    delay(650)
+                    searchBatch=searchSession.next{searchBatch=it}
+                }
+            }
+        }finally{searchingSources=false}
     }
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
