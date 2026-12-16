@@ -36,7 +36,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             manifests[key]?.takeIf { !force && now - it.first < 180_000L }?.let { return it.second }
         }
         val result = load(chapter)
-        if (result.chapter != null) synchronized(manifests) { manifests[key] = now to result }
+        if (!result.chapter?.pages.isNullOrEmpty()) synchronized(manifests) { manifests[key] = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) to result }
         return result
     }
 

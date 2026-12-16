@@ -482,6 +482,7 @@ internal interface CatalogExtractor {
     suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
     suspend fun featured():CatalogResult=popular()
     suspend fun inspect(work: Work): WorkInspection = WorkInspection(work, chapters(work))
+    suspend fun inspectProgressive(work:Work,onPartial:suspend (ChapterResult)->Unit):WorkInspection=inspect(work)
     suspend fun chapters(work: Work): ChapterResult =
         ChapterResult(emptyList(), Status.EMPTY, false, "Chapter index not supported")
 }
@@ -652,7 +653,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
     }
     override suspend fun chapters(work: Work) = inspect(work).chapters
 
-    override suspend fun inspect(work: Work): WorkInspection {
+    override suspend fun inspect(work: Work): WorkInspection=inspectProgressive(work){}
+    override suspend fun inspectProgressive(work:Work,onPartial:suspend (ChapterResult)->Unit): WorkInspection {
         if (Sources.match(work.url) != source) return WorkInspection(work, ChapterResult(emptyList(), Status.ERROR, false, "Invalid source"))
         if(!Sources.isCatalogWork(work))return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Link is not a series detail page"))
         val response = fetchPublic(client, work.url, "text/html",12_000_000L,sameHostRedirects=true)
@@ -662,6 +664,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         if(!Sources.isCatalogWork(resolvedWork))return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Redirect did not return a series detail page"))
         val doc = Jsoup.parse(response.body, base)
         val rows = EpisodeIndex.parse(response.body, resolvedWork, source).toMutableList()
+        if(rows.isNotEmpty())onPartial(ChapterResult(ChapterOrder.sorted(rows),Status.OK,false))
         val visited = mutableSetOf(work.url,base)
         val workPath = base.toHttpUrlOrNull()?.encodedPath
         var next = CatalogNavigation.next(doc,source,base)
@@ -674,6 +677,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
             val current=page.finalUrl?:next
             if(current.toHttpUrlOrNull()?.encodedPath!=workPath){partialReason="Chapter list redirect changed series path";break}
             rows += EpisodeIndex.parse(page.body, resolvedWork, source)
+            if(rows.isNotEmpty())onPartial(ChapterResult(ChapterOrder.sorted(rows),Status.OK,false))
             next = CatalogNavigation.next(Jsoup.parse(page.body,current),source,current)
             pagesRead++
             if (next != null) delay(1000)
@@ -828,12 +832,18 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
             .filter{it.matches(Regex("[a-fA-F0-9-]{36}"))}.distinct().take(100)
         return if(ids.isEmpty())CatalogResult(source,emptyList(),Status.EMPTY) else page("",0,ids=ids)
     }
-    override suspend fun inspect(work:Work):WorkInspection{
-        val updated=refreshKnown(listOf(work)).works.firstOrNull()?.let{fresh->
-            val merged=CatalogPolicy.mergeMetadata(work,fresh)
-            DiscoveryLanguage.project(merged,work.language.orEmpty())?:merged
-        }?:work
-        val index=chapters(work)
+    override suspend fun inspect(work:Work):WorkInspection=inspectProgressive(work){}
+    override suspend fun inspectProgressive(work:Work,onPartial:suspend (ChapterResult)->Unit):WorkInspection{
+        val (updated,index)=supervisorScope{
+            val metadata=async{
+                refreshKnown(listOf(work)).works.firstOrNull()?.let{fresh->
+                    val merged=CatalogPolicy.mergeMetadata(work,fresh)
+                    DiscoveryLanguage.project(merged,work.language.orEmpty())?:merged
+                }?:work
+            }
+            val rows=chaptersProgressive(work,onPartial)
+            metadata.await() to rows
+        }
         // Some titles have a publisher series link but no chapter rows at all.
         // Use only the actual official URL supplied by MangaDex, never guess it.
         if(index.status==Status.EMPTY&&index.chapters.isEmpty()&&index.externalChapters.isEmpty()&&
@@ -856,7 +866,8 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
         return WorkInspection(updated,index)
     }
     // Official public feed: metadata and source links only, no page images or bypass.
-    override suspend fun chapters(work: Work): ChapterResult {
+    override suspend fun chapters(work: Work): ChapterResult=chaptersProgressive(work){}
+    private suspend fun chaptersProgressive(work:Work,onPartial:suspend (ChapterResult)->Unit):ChapterResult{
         if (Sources.match(work.url)?.name != source.name) return ChapterResult(emptyList(), Status.ERROR, false, "Invalid source")
         val id = runCatching { URI(work.url).path.split('/').getOrNull(2) }.getOrNull()
             ?.takeIf { it.matches(Regex("[a-fA-F0-9-]{36}")) }
@@ -891,6 +902,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
                     found.add(ChapterLink(cid,field("title").orEmpty(),field("chapter"),field("volume"),field("translatedLanguage"),"https://mangadex.org/chapter/$cid",source.name,a.optInt("pages").takeIf{it>0}))
                 }
                 offset+=data.length()
+                if(found.isNotEmpty())onPartial(ChapterResult(ChapterOrder.sorted(found),Status.OK,false,externalChapters=external.distinctBy{it.url}))
                 if(data.length()==0 || offset>=json.optInt("total",offset))
                     return ChapterResult(ChapterOrder.sorted(found),if(found.isEmpty())Status.EMPTY else Status.OK,true,
                         if(found.isEmpty())when{
@@ -917,6 +929,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         }
     }
     private val limit = Semaphore(3)
+    private val readerLimit = Semaphore(3)
     private val lastGood = object : LinkedHashMap<String, List<Work>>(64, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,List<Work>>?) = size > 64
     }
@@ -993,10 +1006,11 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
         }}.awaitAll().flatten()
     }
     suspend fun chapters(work:Work): ChapterResult = inspect(work).chapters
-    internal suspend fun inspect(work:Work): WorkInspection {
+    internal suspend fun inspect(work:Work,onPartial:suspend (ChapterResult)->Unit={}): WorkInspection {
         val adapter=adapters.firstOrNull{it.source.name==work.source && Sources.match(work.url)?.name==work.source}
             ?: return WorkInspection(work, ChapterResult(emptyList(),Status.ERROR,false,"Invalid source"))
-        return limit.withPermit { adapter.inspect(work) }
+        // Reader inspections have their own permits; bulk discovery cannot occupy them.
+        return readerLimit.withPermit { adapter.inspectProgressive(work,onPartial) }
     }
     internal suspend fun firstChapters(work: Work): List<ChapterLink> {
         val source = Sources.match(work.url)?.takeIf { it.name == "WEBTOON" && it.name == work.source } ?: return emptyList()

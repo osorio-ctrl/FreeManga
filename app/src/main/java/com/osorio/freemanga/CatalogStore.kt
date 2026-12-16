@@ -9,6 +9,7 @@ import org.json.JSONObject
 
 /** Public catalog metadata and published episode links only. No remote chapter media. */
 class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,"catalog-v1.db",null,2){
+    init{setWriteAheadLoggingEnabled(true)}
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE works (id TEXT PRIMARY KEY, source TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE episodes (work_id TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY(work_id,id))")
@@ -21,6 +22,14 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         db.execSQL("CREATE INDEX IF NOT EXISTS rotating_feed_source ON rotating_feed(source)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){if(oldVersion<2)createFeed(db)}
+    override fun onOpen(db:SQLiteDatabase){
+        super.onOpen(db)
+        if(!db.isReadOnly){
+            db.execSQL("CREATE INDEX IF NOT EXISTS works_seen ON works(seen DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS works_source_seen ON works(source,seen DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS feed_source_seen ON rotating_feed(source,seen DESC)")
+        }
+    }
     // Separate temporary feed from persistent work/chapter/history records.
     fun hasFeed(source:Source):Boolean=readableDatabase.rawQuery("SELECT 1 FROM rotating_feed WHERE source=? LIMIT 1",arrayOf(source.name)).use{it.moveToFirst()}
     fun replaceFeed(source:Source,works:List<Work>):Boolean {

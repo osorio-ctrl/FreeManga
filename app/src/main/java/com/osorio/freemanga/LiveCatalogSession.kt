@@ -37,32 +37,20 @@ internal class LiveCatalogSession(
             cursor.next=page.next
             if(page.next==null||page.next in cursor.visited)cursor.ended=true
         }
-        if(query!=null){
-            // Each host has independent latency; no slow source can delay displaying a fast one.
-            coroutineScope{
-                val results=kotlinx.coroutines.channels.Channel<Pair<Source,CatalogResult>>(pending.size.coerceAtLeast(1))
-                val ordered=pending.sortedBy{when(it.name){"WEBTOON"->0;"MangaDex"->1;else->2}}
-                ordered.forEach{s->launch(Dispatchers.IO){
-                    val page=fetch(s,query,positions.getValue(s).next)
-                    onPage(page)
-                    results.send(s to page)
-                }}
-                repeat(pending.size){val (source,page)=results.receive();accept(source,page);onPartial(snapshot())}
-                results.close()
-            }
-        }else{
-            val groups=pending.chunked(3)
-            for((groupIndex,group) in groups.withIndex()){
-                val results=supervisorScope{group.map{s->async(Dispatchers.IO){
-                    val page=fetch(s,null,positions.getValue(s).next)
-                    onPage(page)
-                    s to page
-                }}.awaitAll()}
-                for((source,page) in results)accept(source,page)
-                onPartial(snapshot())
-                if(records.size>=maxRecords)break
-                if(groupIndex<groups.lastIndex)delay(pauseMs)
-            }
+        // Deliver each independent response immediately, instead of waiting for
+        // the slowest source of a three-host group. The extractor limits concurrency.
+        coroutineScope{
+            val results=kotlinx.coroutines.channels.Channel<Pair<Source,CatalogResult>>(pending.size.coerceAtLeast(1))
+            val ordered=pending.sortedBy{when(it.name){"WEBTOON"->0;"MangaDex"->1;else->2}}
+            ordered.forEach{s->launch(Dispatchers.IO){
+                val page=try{fetch(s,query,positions.getValue(s).next)}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){CatalogResult(s,emptyList(),Status.ERROR,"Source failure")}
+                onPage(page)
+                results.send(s to page)
+            }}
+            repeat(pending.size){val (source,page)=results.receive();accept(source,page);onPartial(snapshot())}
+            results.close()
         }
         snapshot()
     }

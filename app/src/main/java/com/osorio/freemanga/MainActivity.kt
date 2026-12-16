@@ -301,7 +301,7 @@ class MainActivity : ComponentActivity() {
     }
     // Fetch actual rankings for the selected language, including MangaDex's
     // followedCount endpoint, independently of the generic feed directory.
-    LaunchedEffect(language,catalogRevision,enabledContent){
+    LaunchedEffect(language,enabledContent){
         rankingLoading=true
         try{
             val rows=discoveryWrapper.discoveryRankings()
@@ -337,8 +337,8 @@ class MainActivity : ComponentActivity() {
     }
     // Requests are tied to the query/session. Changing the text cancels the old effect.
     var searchRequest by remember(searchSession){mutableIntStateOf(0)}
-    LaunchedEffect(feedSession,feedLoading,feedBatch.works.size,feedBatch.hasMore,homeIndex.works.size){
-        if(!feedLoading&&feedBatch.hasMore&&homeIndex.works.size<80){
+    LaunchedEffect(feedSession,feedLoading,feedBatch.works.size,feedBatch.hasMore,homeIndex.works.size,selectedWork){
+        if(selectedWork==null&&!feedLoading&&feedBatch.hasMore&&homeIndex.works.size<80){
             delay(900)
             moreFeed()
         }
@@ -401,10 +401,10 @@ class MainActivity : ComponentActivity() {
     var alternateIndex by remember { mutableStateOf<ChapterResult?>(null) }
     var vaultIndexDialog by remember { mutableStateOf<Work?>(null) }
     val editionIndices=remember{mutableMapOf<String,WorkInspection>()}
-    suspend fun inspectEdition(edition:Work,force:Boolean=false):WorkInspection{
+    suspend fun inspectEdition(edition:Work,force:Boolean=false,onPartial:suspend (ChapterResult)->Unit={}):WorkInspection{
         val key=CatalogPolicy.canonical(edition.url)+"|"+edition.language
         if(!force)editionIndices[key]?.let{return it}
-        val result=try{wrapper.inspect(edition)}catch(e:kotlinx.coroutines.CancellationException){throw e}
+        val result=try{wrapper.inspect(edition,onPartial)}catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:Exception){WorkInspection(edition,ChapterResult(emptyList(),Status.ERROR,false,"Index unavailable"))}
         if(result.chapters.status==Status.OK)editionIndices[key]=result
         withContext(Dispatchers.IO){store.saveInspection(edition,result)}
@@ -510,7 +510,7 @@ class MainActivity : ComponentActivity() {
         val work = selectedWork ?: return@LaunchedEffect
         indexResolving=true
         try{
-        fun start(chapters: List<ChapterLink>) {
+        fun start(chapters: List<ChapterLink>,partial:Boolean=false) {
             if (readingChapter != null || chapters.isEmpty()) return
             val previous = lastChapter.getString(CatalogStore.workKey(work), null)
             val requestedNumber=targetNumber?:lastChapter.getString("number:"+CatalogStore.workKey(work),null)
@@ -518,10 +518,23 @@ class MainActivity : ComponentActivity() {
                 chapters.firstOrNull{ChapterOrder.numeric(it.number)==ChapterOrder.numeric(requestedNumber)&&ChapterOrder.numeric(requestedNumber)!=null}
             else chapters.firstOrNull { CatalogPolicy.chapterKey(it) == previous }
                 ?: chapters.minByOrNull { it.number?.toBigDecimalOrNull() ?: java.math.BigDecimal("999999") }
-            if (first != null) readChapter(first)
+            // A partial newest-first HTML list must never open an arbitrary later chapter.
+            if(first!=null&&(!partial||requestedNumber!=null||CatalogPolicy.chapterKey(first)==previous||
+                ChapterOrder.numeric(first.number)?.let{it<=java.math.BigDecimal.ONE}==true))readChapter(first)
         }
         val cached = withContext(Dispatchers.IO) { store.chapters(work) }.filter{work.source!="MangaDex"||work.language==null||DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(work.language)}
-        val inspection = inspectEdition(work,force=indexAttempt>0)
+        if(cached.isNotEmpty()&&indexAttempt==0){
+            chapterResult=ChapterResult(ChapterOrder.sorted(cached),Status.OK,false)
+            start(cached,partial=true)
+        }
+        val openedAt=android.os.SystemClock.elapsedRealtime()
+        val inspection = inspectEdition(work,force=indexAttempt>0){partial->
+            val rows=ChapterOrder.sorted(cached+partial.chapters)
+            chapterResult=partial.copy(chapters=rows)
+            start(rows,partial=true)
+            android.util.Log.d("FreeMangaPerf","index partial "+work.source+" ms="+(android.os.SystemClock.elapsedRealtime()-openedAt)+" rows="+rows.size)
+        }
+        android.util.Log.d("FreeMangaPerf","index complete "+work.source+" ms="+(android.os.SystemClock.elapsedRealtime()-openedAt))
         inspectedWork=inspection.work
         if(PublishedTitle.valid(inspection.work.title)){
             correctedMetadata=(correctedMetadata+ (CatalogPolicy.canonical(work.url) to inspection.work)).entries.toList().takeLast(200).associate{it.toPair()}
@@ -631,6 +644,7 @@ class MainActivity : ComponentActivity() {
         val work=selectedWork?:return@LaunchedEffect
         // MangaVault's rendered-page resolver is asynchronous; its failure must enter
         // the very same cross-source fallback as every other reader.
+        val startedAt=android.os.SystemClock.elapsedRealtime()
         var result=if(isMangaVaultChapter(chapter))vaultResolution?:return@LaunchedEffect
             else chapterReader.loadCached(chapter,force=readerAttempt>0)
         var resolved=chapter
@@ -666,6 +680,7 @@ class MainActivity : ComponentActivity() {
         actualChapter=resolved
         alternateIndex=replacementIndex
         readerResult=result
+        android.util.Log.d("FreeMangaPerf","pages "+resolved.source+" ms="+(android.os.SystemClock.elapsedRealtime()-startedAt)+" count="+(result.chapter?.pages?.size?:0))
         if(!result.chapter?.pages.isNullOrEmpty()){
             lastChapter.edit().putString(CatalogStore.workKey(work),CatalogPolicy.chapterKey(resolved))
                 .putString("number:"+CatalogStore.workKey(work),resolved.number).apply()
