@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -191,7 +192,7 @@ class MainActivity : ComponentActivity() {
     fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(CatalogStore.encodeWork(it)) }; prefs.edit().putString("remote",a.toString()).apply() }
     fun open(url: String) {
         val host = Sources.host(url)
-        if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null)) return
+        if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null && !PublishedExternalReader.allowed(url))) return
         val uri=Uri.parse(url)
         runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context,uri) }
             .recoverCatching { context.startActivity(Intent(Intent.ACTION_VIEW,uri)) }
@@ -437,19 +438,26 @@ class MainActivity : ComponentActivity() {
         }
         // An empty index can offer known matching editions without guessing chapter URLs.
         if(readingChapter==null&&fresh.status!=Status.BLOCKED&&chapterResult?.chapters.isNullOrEmpty()){
-            for(edition in selectedEditions.filter{it.source!=work.source}.take(5)){
+            val discovered=withTimeoutOrNull(35_000){wrapper.matchingEditions(inspection.work,selectedEditions)}.orEmpty()
+            val candidates=(selectedEditions+discovered.flatMap{edition->
+                if(edition.source=="MangaDex")edition.availableLanguages.mapNotNull{DiscoveryLanguage.project(edition,it)}.ifEmpty{listOf(edition)}
+                else listOf(edition)
+            }).distinctBy{CatalogStore.workKey(it)+"|"+it.language}
+            selectedEditions=candidates
+            for(edition in candidates.filter{CatalogStore.workKey(it)!=CatalogStore.workKey(work)&&DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(work.language)}.take(5)){
                 val alternate=inspectEdition(edition)
                 if(!EditionCompatibility.sameWork(inspection.work,alternate.work))continue
                 if(alternate.chapters.status==Status.BLOCKED||alternate.chapters.chapters.isEmpty())continue
                 val eligible=alternate.chapters.chapters.filter{row->
                     val lang=work.language
-                    lang==null||row.language==lang
+                    lang==null||DiscoveryLanguage.base(row.language)==DiscoveryLanguage.base(lang)
                 }
                 if(eligible.isEmpty())continue
                 val candidate=if(targetNumber!=null)eligible.firstOrNull{ChapterOrder.numeric(it.number)==ChapterOrder.numeric(targetNumber)}
                     else ChapterOrder.sorted(eligible).firstOrNull()
                 if(candidate!=null){
                     chapterResult=alternate.chapters.copy(chapters=ChapterOrder.sorted(eligible))
+                    inspectedWork=alternate.work
                     readChapter(candidate)
                     break
                 }
@@ -643,6 +651,7 @@ class MainActivity : ComponentActivity() {
         LocalComicReader(imageUris, book?.credit.orEmpty(), (actualChapter?:chapter)?.let(CatalogPolicy::chapterKey), book?.referer,
             title = (inspectedWork?:work).title, chapter = actualChapter?:chapter, chapters = (alternateIndex?:chapterResult)?.chapters.orEmpty(), editions = candidates,
             work=inspectedWork?:work,onSource=::open,
+            externalChapters=(alternateIndex?:chapterResult)?.externalChapters.orEmpty(),
             indexNotice=(alternateIndex?:chapterResult)?.reason?.takeIf{it.startsWith("Incomplete published index:")},
             onRefreshIndex=if(work.source=="MangaVault"){{vaultIndexDialog=inspectedWork?:work}}else null,
             loading = (chapter == null && chapterResult == null) || (chapter != null && readerResult == null),
@@ -654,7 +663,7 @@ class MainActivity : ComponentActivity() {
             },
             onOpenPublishedReader = chapter?.takeIf {
                 it.source in setOf("MangaVault","Manga Oni") && Sources.match(it.url)?.name == it.source
-            }?.let { published -> { open(published.url) } },
+            }?.let { published -> { open(published.url) } } ?: chapterResult?.externalChapters?.firstOrNull()?.let{published->{open(published.url)}},
             onChapter = ::readChapter, onEdition = { next -> selectBook(next, number = chapter?.number) },
             onRetry = { if (chapter == null) { chapterResult = null; indexAttempt++ } else { readerResult = null; readerAttempt++ } },
             loadingContent = if (chapter != null && isMangaVaultChapter(chapter)) {

@@ -101,7 +101,12 @@ data class CatalogResult(val source: Source, val works: List<Work>, val status: 
 data class ChapterLink(val id: String, val title: String, val number: String?, val volume: String?,
     val language: String?, val url: String, val source: String, val expectedPages: Int? = null)
 data class ChapterResult(val chapters: List<ChapterLink>, val status: Status, val complete: Boolean,
-    val reason: String? = null)
+    val reason: String? = null, val externalChapters:List<PublishedExternalChapter> = emptyList())
+
+data class PublishedExternalChapter(val title:String,val number:String?,val language:String?,val url:String)
+internal object PublishedExternalReader{
+    fun allowed(url:String)=Sources.host(url) in setOf("mangaplus.shueisha.co.jp","viz.com","shonenjump.com","kodansha.us","kmanga.kodansha.com","azuki.co","webtoons.com","mangadex.org")
+}
 
 internal data class WorkInspection(val work: Work, val chapters: ChapterResult)
 
@@ -720,8 +725,10 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
                 val genres = attrs.optJSONArray("tags")?.objects().orEmpty().filter {
                     it.optJSONObject("attributes")?.optString("group") in listOf("genre","theme")
                 }.mapNotNull { it.optJSONObject("attributes")?.optJSONObject("name")?.optString("en") }
+                val descriptions=attrs.optJSONObject("description")
+                val synopsis=descriptions?.let{d->listOfNotNull(discoveryLanguage,language,"en","es","pt-br").firstNotNullOfOrNull{k->d.optString(k).takeIf{it.isNotBlank()&&it!="null"}}}
                 if (name.isBlank()) null else Work(name, "https://mangadex.org/title/$id", source.name,
-                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists,availableLanguages=available,localizedTitles=localized)
+                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists,synopsis=synopsis,availableLanguages=available,localizedTitles=localized)
             }
             val next = (offset + data.length()).takeIf { data.length() > 0 && it < payload.optInt("total") }
             val ranked=if(query.isBlank()&&ids.isEmpty())DiscoveryRanking.stamp(rows,if(order=="followedCount")"popular" else "recent",offset)else rows
@@ -735,6 +742,13 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
             .filter{it.matches(Regex("[a-fA-F0-9-]{36}"))}.distinct().take(100)
         return if(ids.isEmpty())CatalogResult(source,emptyList(),Status.EMPTY) else page("",0,ids=ids)
     }
+    override suspend fun inspect(work:Work):WorkInspection{
+        val updated=refreshKnown(listOf(work)).works.firstOrNull()?.let{fresh->
+            val merged=CatalogPolicy.mergeMetadata(work,fresh)
+            DiscoveryLanguage.project(merged,work.language.orEmpty())?:merged
+        }?:work
+        return WorkInspection(updated,chapters(work))
+    }
     // Official public feed: metadata and source links only, no page images or bypass.
     override suspend fun chapters(work: Work): ChapterResult {
         if (Sources.match(work.url)?.name != source.name) return ChapterResult(emptyList(), Status.ERROR, false, "Invalid source")
@@ -742,6 +756,8 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
             ?.takeIf { it.matches(Regex("[a-fA-F0-9-]{36}")) }
             ?: return ChapterResult(emptyList(), Status.ERROR, false, "Invalid work ID")
         val found = mutableListOf<ChapterLink>()
+        val external=mutableListOf<PublishedExternalChapter>()
+        var withoutPages=0
         var offset = 0
         repeat(20) {
             val url = "https://api.mangadex.org/manga/$id/feed".toHttpUrl().newBuilder()
@@ -757,17 +773,28 @@ internal class MangaDexExtractor(private val client: OkHttpClient, private val d
                 for(i in 0 until data.length()){
                     val row=data.getJSONObject(i);val cid=row.getString("id");val a=row.getJSONObject("attributes")
                     fun field(k:String)=if(a.isNull(k))null else a.optString(k).takeIf{it.isNotBlank()}
-                    if (!field("externalUrl").isNullOrBlank() || a.optInt("pages", 0) <= 0) continue
+                    val externalUrl=field("externalUrl")
+                    if(!externalUrl.isNullOrBlank()){
+                        if(PublishedExternalReader.allowed(externalUrl))external+=PublishedExternalChapter(
+                            field("title").orEmpty(),field("chapter"),field("translatedLanguage"),externalUrl)
+                        continue
+                    }
+                    if(a.optInt("pages",0)<=0){withoutPages++;continue}
                     found.add(ChapterLink(cid,field("title").orEmpty(),field("chapter"),field("volume"),field("translatedLanguage"),"https://mangadex.org/chapter/$cid",source.name,a.optInt("pages").takeIf{it>0}))
                 }
                 offset+=data.length()
                 if(data.length()==0 || offset>=json.optInt("total",offset))
-                    return ChapterResult(ChapterOrder.sorted(found),if(found.isEmpty())Status.EMPTY else Status.OK,true)
+                    return ChapterResult(ChapterOrder.sorted(found),if(found.isEmpty())Status.EMPTY else Status.OK,true,
+                        if(found.isEmpty())when{
+                            external.isNotEmpty()->"Published chapters are available through an official external reader."
+                            withoutPages>0->"Chapter records exist, but no readable pages are published."
+                            else->"No chapters published in the selected language."
+                        }else null,external.distinctBy{it.url})
             } catch(e:CancellationException){throw e}
               catch(_:Exception){return ChapterResult(found,Status.ERROR,false,"Invalid feed")}
             delay(500)
         }
-        return ChapterResult(ChapterOrder.sorted(found),Status.OK,false,"Page budget reached")
+        return ChapterResult(ChapterOrder.sorted(found),if(found.isEmpty())Status.EMPTY else Status.OK,false,"Page budget reached",external.distinctBy{it.url})
     }
 }
 class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguage:String?=null) {
@@ -812,6 +839,25 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
             catch(e:CancellationException){throw e}
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
         }
+    }
+    internal suspend fun matchingEditions(work:Work,known:List<Work>):List<Work> = supervisorScope{
+        val queries=(listOf(work.title)+work.aliases).filter{CatalogPolicy.titleKey(it).length>=3}
+            .distinctBy(CatalogPolicy::titleKey).take(3)
+        val existing=(listOf(work)+known).filter{EditionCompatibility.sameWork(work,it)||DiscoveryLanguage.samePublishedTitle(work,it)}
+        val discovered=adapters.map{adapter->async{
+            limit.withPermit{
+                val result=mutableListOf<Work>()
+                for(query in queries){
+                    val response=try{adapter.search(query)}catch(e:CancellationException){throw e}catch(_:Exception){continue}
+                    if(response.status==Status.BLOCKED)break
+                    result+=response.works.filter{EditionCompatibility.sameWork(work,it)||DiscoveryLanguage.samePublishedTitle(work,it)}
+                    if(result.isNotEmpty())break
+                    delay(650)
+                }
+                result
+            }
+        }}.awaitAll().flatten()
+        CatalogPolicy.unique(existing+discovered)
     }
     internal suspend fun discoveryRankings():List<Work> = supervisorScope{
         adapters.filter{discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage)}.map{adapter->async{
