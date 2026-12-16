@@ -44,6 +44,15 @@ class MultiSourceReadingTest {
         assertTrue(rows[1].contains(french))
     }
 
+    @Test fun chapterChoicesFollowVolumeOrderWhenNumberingRestarts() {
+        val first = chapter(zona, "1", volume = "1")
+        val second = chapter(zona, "2", volume = "1")
+        val third = chapter(dex, "1", language = "fr", volume = "2")
+        val choices = ChapterTimeline.choices(listOf(first, third, second), "es", zona)
+        assertEquals(listOf(first, second, third), choices.map(ChapterChoice::displayed))
+        assertEquals(listOf(third), choices.last().translations)
+    }
+
     @Test fun horizontalReaderReservesTheEmptySpaceAroundFittedArtwork() {
         val wide = horizontalReaderArtwork(1_000f, 800f, 25f, 2f)
         assertEquals(0f, wide.left, 0f)

@@ -28,7 +28,7 @@ internal object ChapterTimeline {
         val priority = compareByDescending<ChapterLink> { it == current }
             .thenByDescending { ReadingLanguages.code(it.language) == ReadingLanguages.code(language) }
             .thenByDescending { it.source == preferred }
-        return buckets.flatMap { (key, editions) ->
+        val choices = buckets.flatMap { (key, editions) ->
             val byVolume = editions.groupBy(::volume)
             val groups = if (byVolume.keys.count { it != null } > 1) byVolume else mapOf(null to editions)
             groups.map { (volume, entries) ->
@@ -42,8 +42,16 @@ internal object ChapterTimeline {
                 ChapterChoice("$key:${volume.orEmpty()}", selected, alternatives,
                     entries.mapTo(hashSetOf(), CatalogPolicy::chapterKey))
             }
-        }.sortedWith(compareBy<ChapterChoice> { ChapterOrder.numeric(it.displayed.number) == null }
-            .thenBy { ChapterOrder.numeric(it.displayed.number) }.thenBy { volume(it.displayed) })
+        }
+        val restarts = buckets.values.any { editions ->
+            publishedNumber(editions.first()) != null && editions.mapNotNull(::volume).distinct().size > 1
+        }
+        if (restarts) {
+            val byChapter = choices.associateBy { CatalogPolicy.chapterKey(it.displayed) }
+            return ChapterOrder.sorted(choices.map(ChapterChoice::displayed)).map { byChapter.getValue(CatalogPolicy.chapterKey(it)) }
+        }
+        return choices.sortedWith(compareBy<ChapterChoice> { ChapterOrder.numeric(it.displayed.number) == null }
+            .thenBy { ChapterOrder.numeric(it.displayed.number) })
     }
 
     private fun volume(chapter: ChapterLink): String? =
