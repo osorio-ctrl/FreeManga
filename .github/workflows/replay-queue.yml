@@ -45,7 +45,13 @@ jobs:
               exit 1
             fi
             git diff HEAD^ HEAD --check
-            gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+            if ! gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace 2>&1 | tee /tmp/replay-gradle.log; then
+              if ! grep -Eq '429 from server|Too Many Requests|Read timed out|Connection reset' /tmp/replay-gradle.log; then
+                exit 1
+              fi
+              sleep 25
+              gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+            fi
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell pm clear "$package"
             adb logcat -c
