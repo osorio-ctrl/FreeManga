@@ -14,6 +14,14 @@ class DiscoveryRankingTest{
         assertEquals(0.0,DiscoveryRanking.score(ranked[0],day.plusDays(15)),0.0)
         assertNull(DiscoveryRanking.popularity(ranked[0],day))
     }
+    @Test fun staleRankRemainsAvailableAsAnExplicitHistoricalFallback(){
+        val old=DiscoveryRanking.today().minusDays(20)
+        val ranked=DiscoveryRanking.stamp(listOf(work(1)),"popular",day=old).single()
+        val merged=DiscoveryRanking.combine(listOf(ranked,work(1))).single()
+        assertNull(DiscoveryRanking.popularity(merged))
+        assertEquals(1,DiscoveryRanking.historicalPopularity(merged))
+        assertEquals(listOf(work(1).url),DiscoveryRanking.featuredFallback(listOf(merged,work(2)),"es",emptyList(),20).map{it.url})
+    }
     @Test fun rotatingSelectionKeepsDifferentActualRankedWorks(){
         val ranked=DiscoveryRanking.stamp((1..100).map(::work),"popular")
         val other=(101..220).map(::work)

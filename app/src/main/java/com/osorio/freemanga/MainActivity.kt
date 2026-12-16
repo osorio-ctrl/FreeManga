@@ -660,7 +660,7 @@ class MainActivity : ComponentActivity() {
                         onOpen=::selectBook,onSave=::toggleWork,
                         articles=if(page==0)articles else emptyList(),onArticle={selectedArticle=it},
                         personalized=personalization,garden=garden,mixed=page==0,popularWorks=if(page==0)popularWorks.filter{ContentVisibility.allows(it,enabledContent)} else emptyList(),rankingLoading=rankingLoading,activePage=pager.settledPage==page,chapters=if(page==0)recentChapters else emptyList(),
-                        onChapter={work,chapter->selectBook(work,chapter)})
+                        onChapter={work,chapter->selectBook(work,chapter)},filterIndex=archiveIndex)
                     2->NewsScreen(tracked,recentChapters,articles,newsLoading,{newsRefresh++},
                         onArticle={selectedArticle=it},read={work,chapter->selectBook(work,chapter)})
                     6->ClubsScreen(enabledContent=enabledContent,active=pager.settledPage==6,isSaved=::isSaved,onWork={selectBook(it)},onSave=::toggleWork,onSettings={settings=true})
@@ -923,7 +923,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     personalized:PersonalizedCatalog=PersonalizedCatalog(emptyMap()),
     garden:GardenProgress=GardenProgress.from(0.0),
     mixed:Boolean=false,popularWorks:List<Work> = emptyList(),rankingLoading:Boolean=false,activePage:Boolean=true,chapters:List<Pair<Work,ChapterLink>> = emptyList(),
-    onChapter:(Work,ChapterLink)->Unit = {_,_->}
+    onChapter:(Work,ChapterLink)->Unit = {_,_->},filterIndex:CatalogLocalIndex=index
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val language=LocalAppLanguage.current
@@ -935,13 +935,13 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     var genreFilter by rememberSaveable{mutableStateOf("")}
     var tagFilter by rememberSaveable{mutableStateOf("")}
     val baseShelves=if(!search&&personalized.shelves.isNotEmpty())personalized.shelves else index.shelves
-    val shelves=remember(baseShelves,mixed,genreFilter,tagFilter){
-        if(mixed||(genreFilter.isBlank()&&tagFilter.isBlank()))baseShelves else baseShelves.mapValues{(_,rows)->
+    val shelves=remember(baseShelves,filterIndex,mixed,genreFilter,tagFilter){
+        if(mixed||(genreFilter.isBlank()&&tagFilter.isBlank()))baseShelves else filterIndex.shelves.mapValues{(_,rows)->
             rows.filter{w->val keys=GenreTags.keys(w.genres)
                 (genreFilter.isBlank()||genreFilter in keys)&&(tagFilter.isBlank()||tagFilter in keys)}
         }.filterValues{it.isNotEmpty()}
     }
-    val filterKeys=remember(index){index.shelves.keys.filterNot{it.startsWith("@")}.sorted()}
+    val filterKeys=remember(index,filterIndex){(index.shelves.keys+filterIndex.shelves.keys).filterNot{it.startsWith("@")}.sorted()}
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
     val resultsLabel=tr("Resultados")
