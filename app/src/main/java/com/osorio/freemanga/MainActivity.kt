@@ -282,6 +282,7 @@ class MainActivity : ComponentActivity() {
         val result=try{wrapper.inspect(edition)}catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:Exception){WorkInspection(edition,ChapterResult(emptyList(),Status.ERROR,false,"Index unavailable"))}
         if(result.chapters.status==Status.OK)editionIndices[key]=result
+        withContext(Dispatchers.IO){store.saveInspection(edition,result)}
         return result
     }
     var actualChapter by remember { mutableStateOf<ChapterLink?>(null) }
@@ -330,15 +331,11 @@ class MainActivity : ComponentActivity() {
             correctedMetadata=(correctedMetadata+ (CatalogPolicy.canonical(work.url) to inspection.work)).entries.toList().takeLast(200).associate{it.toPair()}
         }
         val fresh = inspection.chapters
-        withContext(Dispatchers.IO) {
-            Sources.match(work.url)?.let { source ->
-                store.save(CatalogResult(source, listOf(inspection.work), Status.OK))
-            }
-            store.saveChapters(work, fresh)
-        }
+        // inspectEdition has already saved metadata and the matching index together.
         // Prefer the new index; stale cached rows are only a fallback on technical errors.
         chapterResult=when{
-            fresh.chapters.isNotEmpty()->fresh.copy(chapters=ChapterOrder.sorted(fresh.chapters))
+            fresh.chapters.isNotEmpty()->fresh.copy(chapters=ChapterOrder.sorted(
+                if(fresh.complete)fresh.chapters else (fresh.chapters+cached)))
             fresh.status==Status.ERROR&&cached.isNotEmpty()->ChapterResult(ChapterOrder.sorted(cached),Status.OK,false,fresh.reason)
             else->fresh
         }

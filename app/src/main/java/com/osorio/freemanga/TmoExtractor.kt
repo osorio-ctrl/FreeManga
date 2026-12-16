@@ -17,7 +17,12 @@ private val zonaUpload = Regex("/view_uploads/\\d+/?")
 internal class TmoExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
     private val lector = source.name == "LectorTMO"
     override suspend fun search(query: String) = searchPublishedCatalog(query)
-    override suspend fun metadata(work:Work)=publicWorkMetadata(client,source,work)
+    override suspend fun metadata(work:Work):CatalogResult {
+        val result=inspect(work)
+        if(result.chapters.status in setOf(Status.BLOCKED,Status.ERROR))
+            return CatalogResult(source,emptyList(),result.chapters.status,result.chapters.reason)
+        return CatalogResult(source,listOf(result.work),Status.OK,result.chapters.reason)
+    }
 
     override suspend fun catalog(cursor: String?): CatalogResult {
         val page = cursor?.toIntOrNull()?.takeIf { it > 0 } ?: 1
@@ -61,12 +66,32 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
     override suspend fun chapters(work: Work): ChapterResult = inspect(work).chapters
 
     override suspend fun inspect(work: Work): WorkInspection {
+        if(Sources.match(work.url)!=source||work.source!=source.name)
+            return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Work/source identity mismatch"))
         val response = fetchPublic(client, work.url, "text/html", 12_000_000L)
         if (response.status != Status.OK)
             return WorkInspection(work, ChapterResult(emptyList(), response.status, false, response.reason))
-        val doc = Jsoup.parse(response.body, work.url)
+        return inspectPublished(work,response.body)
+    }
+
+    /** One public series document yields both metadata and an index under the same work URL. */
+    internal fun inspectPublished(work:Work,html:String):WorkInspection {
+        if(Sources.match(work.url)!=source||work.source!=source.name)
+            return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false,"Work/source identity mismatch"))
+        val doc=Jsoup.parse(html,work.url)
+        val pageTitle=sequenceOf(
+            doc.selectFirst(if(lector)"main h1, h1" else "h1.zt-hd__title")?.text(),
+            doc.selectFirst("meta[property=og:title]")?.attr("content")
+        ).filterNotNull().map{it.trim()}.firstOrNull(PublishedTitle::valid)?:work.title
+        val tags=doc.select(if(lector)".genre-chip, [itemprop=genre]" else ".zt-hd__genre").eachText().distinct()
+        val meta=work.copy(title=pageTitle,
+            cover=doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.absUrl("content")
+                ?.takeIf(PublishedImages::validUrl)?:work.cover,
+            genres=tags.ifEmpty{work.genres},
+            aliases=(work.aliases+work.title).filter{it!=pageTitle}.distinct())
+        val declared=declaredChapterCount(doc,lector)
         if (lector) {
-            val slug = work.url.toHttpUrl().pathSegments.last()
+            val slug = work.url.toHttpUrl().pathSegments.lastOrNull{it.isNotBlank()}
             val nuxt = NuxtData.read(doc)
             val series = nuxt?.keys()?.asSequence()?.filter { it.startsWith("$") }
                 ?.mapNotNull { nuxt.objectAt(nuxt.entry(it), "data") }
@@ -79,18 +104,16 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                         nuxt.stringAt(row, "volume").ifBlank { null }, nuxt.stringAt(row, "lang").ifBlank { "es" },
                         source.root + path, source.name, pages)
                 }
-                val result = work.copy(
-                    title = nuxt.stringAt(series, "title").ifBlank { work.title },
-                    cover = nuxt.stringAt(series, "cover").takeIf(PublishedImages::validUrl) ?: work.cover,
-                    artists = listOf(nuxt.stringAt(series, "author"), nuxt.stringAt(series, "artist")).filter(String::isNotBlank).distinct(),
-                    genres = doc.select(".genre-chip").eachText().distinct()
+                val result = meta.copy(
+                    title = nuxt.stringAt(series, "title").takeIf(PublishedTitle::valid) ?: meta.title,
+                    cover = nuxt.stringAt(series, "cover").takeIf(PublishedImages::validUrl) ?: meta.cover,
+                    artists = listOf(nuxt.stringAt(series, "author"), nuxt.stringAt(series, "artist")).filter(String::isNotBlank).distinct().ifEmpty{meta.artists}
                 )
-                val expected=nuxt.intAt(series,"total_chapters")
-                val complete=expected>0&&chapters.distinctBy(CatalogPolicy::chapterKey).size>=expected
-                return inspection(result, chapters, complete)
+                val expected=declared?:nuxt.intAt(series,"total_chapters").takeIf{it>0}
+                return inspection(result,chapters,expected,uniqueNumbers=false)
             }
             // Only published chapter links, never guessed episode URLs.
-            return inspection(work, EpisodeIndex.parse(response.body,work,source), false)
+            return inspection(meta, EpisodeIndex.parse(html,meta,source),declared,uniqueNumbers=false)
         }
 
         val chapters = doc.select("li[data-chapter-number] a[href]").mapNotNull { link ->
@@ -101,20 +124,31 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                 ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             ChapterLink(path.trimEnd('/').substringAfterLast('/'), "Capítulo $number", number, null, "es", url, source.name)
         }
-        val expected = doc.select(".zt-hd__stats li").firstOrNull { it.select("span").text().contains("Capítulos") }
-            ?.select("b")?.text()?.toIntOrNull()
-        val result = work.copy(
-            title = doc.selectFirst("h1.zt-hd__title")?.text()?.takeIf(String::isNotBlank) ?: work.title,
-            cover = doc.selectFirst("meta[property=og:image]")?.absUrl("content")?.takeIf(PublishedImages::validUrl) ?: work.cover,
-            artists = doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct(),
-            genres = doc.select(".zt-hd__genre").eachText().distinct()
-        )
-        return inspection(result, chapters, expected != null && chapters.map { it.number }.distinct().size >= expected)
+        val result=meta.copy(artists=doc.select(".zt-hd__main a[href*=filter_by]").eachText().distinct().ifEmpty{meta.artists})
+        return inspection(result,chapters,declared,uniqueNumbers=true)
     }
 
-    private fun inspection(work: Work, chapters: List<ChapterLink>, complete: Boolean): WorkInspection {
-        val ordered = ChapterOrder.sorted(chapters)
-        return WorkInspection(work, ChapterResult(ordered, if (ordered.isEmpty()) Status.EMPTY else Status.OK, complete,if(ordered.isEmpty()) "No chapter index recognized in published series data" else null))
+    private fun declaredChapterCount(doc:Document,lector:Boolean):Int?{
+        if(lector){
+            val heading=doc.select("h2,h3,h4").firstOrNull{it.text().contains("Capítulos Disponibles",true)}
+            return heading?.text()?.let{Regex("\\((\\d+)\\)").find(it)?.groupValues?.get(1)?.toIntOrNull()}
+        }
+        return doc.select(".zt-hd__stats li").firstOrNull{it.select("span").text().contains("Capítulos",true)}
+            ?.select("b")?.text()?.trim()?.toIntOrNull()
+            ?:doc.select("h2,h3").firstNotNullOfOrNull{Regex("(?i)^capítulos\\s+(\\d+)$").find(it.text())?.groupValues?.get(1)?.toIntOrNull()}
+    }
+
+    private fun inspection(work: Work, chapters: List<ChapterLink>, expected:Int?,uniqueNumbers:Boolean): WorkInspection {
+        val ordered=ChapterOrder.sorted(chapters.filter{it.source==source.name&&Sources.match(it.url)==source})
+        val observed=if(uniqueNumbers)ordered.mapNotNull{ChapterOrder.numeric(it.number)}.distinct().size else ordered.size
+        val complete=expected!=null&&expected>0&&observed==expected
+        val reason=when{
+            ordered.isEmpty()->"No chapter index recognized; declared="+(expected?.toString()?:"unknown")
+            expected==null->"Chapter count unverified; extracted=$observed"
+            !complete->"Incomplete or inconsistent index: extracted=$observed, declared=$expected"
+            else->null
+        }
+        return WorkInspection(work,ChapterResult(ordered,if(ordered.isEmpty())Status.EMPTY else Status.OK,complete,reason))
     }
 
     companion object {

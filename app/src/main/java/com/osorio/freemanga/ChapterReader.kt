@@ -45,7 +45,7 @@ class ChapterReader {
             val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L)
             if (response.status != Status.OK) return@withContext ReaderResult(reason =
                 if (response.status == Status.BLOCKED) "La fuente restringe este episodio."
-                else "No se pudo cargar el episodio. Comprueba tu conexión.",status=response.status)
+                else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
             val manifest=PublishedImages.manifest(response.body,chapter)
             return@withContext if(manifest.reason!=null)
                 ReaderResult(reason=chapter.source+": "+manifest.reason,status=Status.EMPTY)

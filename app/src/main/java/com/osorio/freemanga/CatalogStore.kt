@@ -86,6 +86,21 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
+    /** Persist a selected work's inspected metadata and index as one transaction.
+     * Never change work identity or mark a failed inspection as successful. */
+    internal fun saveInspection(requested:Work,inspection:WorkInspection){
+        val work=inspection.work
+        val source=Sources.match(requested.url)?:return
+        if(!valid(requested)||!valid(work)||requested.source!=work.source||workKey(requested)!=workKey(work))return
+        if(inspection.chapters.status in setOf(Status.BLOCKED,Status.ERROR))return
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            save(CatalogResult(source,listOf(work),Status.OK))
+            saveChapters(requested,inspection.chapters)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
     fun saveChapters(work:Work,result:ChapterResult){
         if(!valid(work)||result.status!=Status.OK)return
         val db=writableDatabase;val now=System.currentTimeMillis()
