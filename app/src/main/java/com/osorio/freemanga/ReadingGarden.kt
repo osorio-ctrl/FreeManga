@@ -64,7 +64,7 @@ private fun treeGeometry(index:Int,cycle:Int):TreeGeometry{
         return b.start+b.delta*t+normal*(b.curve*sin(PI.toFloat()*t))
     }
     fun grow(start:Offset,length:Float,angle:Float,width:Float,depth:Int,birth:Float){
-        val delta=Offset(sin(angle)*length,-cos(angle)*length)
+        val delta=Offset(sin(angle)*length,if(depth>=2&&s.droop>0.5f)length*s.droop*.75f else -cos(angle)*length)
         val duration=if(depth==0).38f else .18f-depth*.015f
         val b=Branch(start,delta,(random.nextFloat()-.5f)*s.bend,width,birth,duration)
         branches.add(b)
@@ -130,8 +130,6 @@ private fun DrawScope.drawTree(tree:TreeGeometry,species:TreeSpecies,growth:Floa
 }
 @Composable internal fun GardenHero(garden:GardenProgress,modifier:Modifier=Modifier){
     val theme=LocalReaderTheme.current
-    val target=garden.fraction
-    val animated by animateFloatAsState(target,tween(900),label="procedural tree growth")
     Box(modifier){
         Canvas(Modifier.fillMaxSize()){
             // One organic silhouette; the central cover overlaps its lower boundary.
@@ -151,7 +149,10 @@ private fun DrawScope.drawTree(tree:TreeGeometry,species:TreeSpecies,growth:Floa
             }
             drawPath(hill,theme.accent.copy(alpha=.12f))
         }
-        key(garden.grown){TreeVector(garden.species,garden.grown,animated,Modifier.fillMaxWidth().height(205.dp).align(Alignment.TopCenter))}
+        key(garden.grown){
+            val animated by animateFloatAsState(garden.fraction,tween(900),label="procedural tree growth")
+            TreeVector(garden.species,garden.grown,animated,Modifier.fillMaxWidth().height(205.dp).align(Alignment.TopCenter))
+        }
         Column(Modifier.align(Alignment.TopStart).padding(12.dp)){
             Text(tr("Tu jardín de lectura"),color=theme.ink,style=MaterialTheme.typography.labelLarge)
             Text(tr(gardenSpecies[garden.species].name)+" · "+(garden.fraction*100).toInt()+"%",color=theme.ink,
