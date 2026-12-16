@@ -43,8 +43,8 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
         works=groups.map{ids->
             val editions=ids.map{originals[it]}
             val best=editions.sortedWith(compareByDescending<Work>{it.verified}
+                .thenByDescending{DiscoveryLanguage.base(it.language)==preferredLanguage}
                 .thenByDescending{it.source=="ZonaTMO"}
-                .thenByDescending{it.language?.substringBefore('-')==preferredLanguage}
                 .thenByDescending{it.cover!=null}
                 .thenByDescending{it.ranks.isNotEmpty()}).first()
             val display=best.copy(

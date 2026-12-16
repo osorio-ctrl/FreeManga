@@ -27,12 +27,14 @@ private fun encode(w:Work):JSONObject {
         .put("aliases",clean(w.aliases)).put("category",w.category.take(500))
         .put("genres",clean(w.genres)).put("artists",clean(w.artists))
         .put("ranks",JSONObject(w.ranks.filterValues{it>0}.entries.take(50).associate{it.toPair()})).put("verified",false)
+        .put("availableLanguages",clean(w.availableLanguages)).put("localizedTitles",JSONObject(w.localizedTitles))
 }
 private fun decode(o:JSONObject):Work{
     fun strings(k:String)=o.optJSONArray(k)?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty()
     val ranks=o.optJSONObject("ranks")?.let{r->r.keys().asSequence().associateWith{r.optInt(it)}}.orEmpty()
     return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
-        o.optString("language").ifBlank{null},strings("aliases"),o.optString("category"),strings("genres"),strings("artists"),ranks)
+        o.optString("language").ifBlank{null},strings("aliases"),o.optString("category"),strings("genres"),strings("artists"),ranks,
+        availableLanguages=strings("availableLanguages"),localizedTitles=o.optJSONObject("localizedTitles")?.let{m->m.keys().asSequence().associateWith{m.optString(it)}}.orEmpty())
 }
 private fun read(client:OkHttpClient,url:String):JSONObject?=
     client.newCall(Request.Builder().url(url).header("Accept","application/json").build()).execute().use{r->
@@ -65,6 +67,24 @@ fun main()=runBlocking{
                 val prior=read(http,url)
                 if(prior!=null)check(prior.optInt("schema")==1&&prior.optString("source")==adapter.source.name)
                 val all=linkedMapOf<String,Work>()
+                // Backfill already indexed MangaDex works, oldest missing language metadata first.
+                if(adapter is MangaDexExtractor){
+                    val old=prior?.optJSONArray("works")
+                    val missing=if(old==null)emptyList() else (0 until old.length()).mapNotNull{i->
+                        runCatching{decode(old.getJSONObject(i))}.getOrNull()
+                    }.filter{it.source==adapter.source.name}
+                    val lacking=missing.filter{it.availableLanguages.isEmpty()}
+                    val pool=lacking.ifEmpty{missing}
+                    if(pool.isNotEmpty()){
+                        val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
+                        val start=if(lacking.isNotEmpty())0 else Math.floorMod(rotation*100,pool.size.toLong()).toInt()
+                        val batch=List(minOf(100,pool.size)){pool[(start+it)%pool.size]}
+                        val refreshed=adapter.refreshKnown(batch)
+                        refreshed.works.forEach{w->all[CatalogPolicy.canonical(w.url)]=w}
+                        println("MangaDex existing-title language backfill: "+refreshed.works.size+"/"+batch.size+" "+refreshed.status)
+                        delay(650)
+                    }
+                }
                 // Each run produces a new small window; retain the previous snapshot on failure.
                 var cursor=prior?.takeUnless{it.isNull("next")}?.optString("next")?.ifBlank{null}
                 val visited=mutableSetOf<String?>()

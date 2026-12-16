@@ -58,11 +58,13 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             .put("cover",w.cover.orEmpty()).put("language",w.language.orEmpty()).put("aliases",JSONArray(w.aliases))
             .put("category", w.category).put("genres", JSONArray(w.genres)).put("artists", JSONArray(w.artists))
             .put("ranks", JSONObject(w.ranks)).put("verified", w.verified).put("synopsis",w.synopsis.orEmpty())
+            .put("availableLanguages",JSONArray(w.availableLanguages)).put("localizedTitles",JSONObject(w.localizedTitles))
         fun decodeWork(o:JSONObject):Work{
             fun strings(key: String) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
             val ranks = o.optJSONObject("ranks")?.let { r -> r.keys().asSequence().associateWith(r::getInt) }.orEmpty()
             return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
-                o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"),o.optString("synopsis").ifBlank{null})
+                o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"),o.optString("synopsis").ifBlank{null},strings("availableLanguages"),
+                o.optJSONObject("localizedTitles")?.let{m->m.keys().asSequence().associateWith{m.optString(it)}}.orEmpty())
         }
         fun valid(w:Work)=Sources.match(w.url)?.name==w.source
         private fun encodeChapter(c:ChapterLink)=JSONObject().put("id",c.id).put("title",c.title).put("number",c.number.orEmpty())

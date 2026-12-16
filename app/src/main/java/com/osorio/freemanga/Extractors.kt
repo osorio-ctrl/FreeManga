@@ -59,7 +59,31 @@ data class Work(val title: String, val url: String, val source: String, val cove
     val language: String? = null, val aliases: List<String> = emptyList(),
     val category: String = "", val genres: List<String> = emptyList(),
     val artists: List<String> = emptyList(), val ranks: Map<String, Int> = emptyMap(),
-    val verified: Boolean = false, val synopsis:String? = null)
+    val verified: Boolean = false, val synopsis:String? = null,
+    val availableLanguages:List<String> = emptyList(), val localizedTitles:Map<String,String> = emptyMap())
+/** Publication/translation language, not the language of a title string or UI. */
+internal object DiscoveryLanguage {
+    fun base(raw:String?)=raw.orEmpty().trim().lowercase(Locale.ROOT).replace('_','-').substringBefore('-')
+    private val fixed=mapOf("KuManga" to "es","Manga Oni" to "es","MangaVault" to "es",
+        "Uchuujin Mangas" to "es","ZonaTMO" to "es","MGeko" to "en","NovelCool" to "en")
+    fun sourceAllowed(source:Source,language:String)=fixed[source.name]?.let{it==base(language)}?:true
+    fun published(source:String,url:String,declared:String?):String? {
+        if(source=="WEBTOON")return url.toHttpUrlOrNull()?.pathSegments?.firstOrNull()
+            ?.takeIf{base(it) in setOf("en","es","pt","fr","de","id","th","zh")}
+        return fixed[source]?:declared?.takeIf{it.isNotBlank()}
+    }
+    fun project(w:Work,language:String):Work?{
+        val target=base(language)
+        if(w.source=="MangaDex"){
+            val edition=w.availableLanguages.firstOrNull{base(it)==target}?:return null
+            val title=w.localizedTitles[edition]?:w.localizedTitles[target]
+                ?:w.localizedTitles.entries.firstOrNull{base(it.key)==target}?.value?:w.title
+            return w.copy(title=title,language=edition,aliases=(w.aliases+w.title).filter{it!=title}.distinct())
+        }
+        val actual=published(w.source,w.url,w.language)
+        return if(base(actual)==target)w.copy(language=actual) else null
+    }
+}
 enum class Status { OK, EMPTY, BLOCKED, ERROR }
 data class CatalogResult(val source: Source, val works: List<Work>, val status: Status,
     val reason: String? = null, val cached: Boolean = false, val next: String? = null)
@@ -249,7 +273,9 @@ object CatalogPolicy {
             artists = (preferred.artists + other.artists).distinct(),
             ranks = DiscoveryRanking.merge(previous.ranks,incoming.ranks),
             verified = previous.verified || incoming.verified,
-            synopsis=preferred.synopsis?:other.synopsis)
+            synopsis=preferred.synopsis?:other.synopsis,
+            availableLanguages=incoming.availableLanguages.ifEmpty{previous.availableLanguages},
+            localizedTitles=previous.localizedTitles+incoming.localizedTitles)
     }
     fun status(code: Int, body: String = "", challenge: Boolean = false): Status {
         if (challenge || code in listOf(401, 402, 403, 407, 429, 451)) return Status.BLOCKED
@@ -381,7 +407,7 @@ internal object CatalogProfiles{
         "MGeko" to p(".novel-title, .manga-title, h3, h4",".genres a, .genre","manga list","novels","manga","browse"),
         "NovelCool" to p(".novel-title, .novel-item-title, h3, h4",".genres a, .genre","novels","novel list","browse"),
         "WEBTOON" to CatalogProfile(".subj, .title_name, .title, h3, h4",".genre, .genre_name, [itemprop=genre]",emptySet(),
-            listOf("en","es","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
+            listOf("en","es","pt","fr","de","id","th","zh-hant").map{"https://www.webtoons.com/$it/originals"}),
     )
     fun get(source:Source)=profiles[source.name]?:p("h2, h3, h4, .title, .manga-title, .subj","[rel=tag], .genres a, .genre","biblioteca","catalogo")
 }
@@ -425,7 +451,7 @@ internal suspend fun publicWorkMetadata(client:OkHttpClient,source:Source,work:W
         if(genres.isEmpty())"No explicit genre tags" else null)
 }
 
-internal class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient) : CatalogExtractor {
+internal class PublicHtmlExtractor(override val source: Source, private val client: OkHttpClient, private val discoveryLanguage:String?=null) : CatalogExtractor {
     override suspend fun search(query: String) = if(source.name=="WEBTOON"&&query.isNotBlank())searchPage(query,null) else searchPublishedCatalog(query)
     private val webtoonDirectories=java.util.concurrent.ConcurrentHashMap<String,Pair<Long,List<Work>>>()
     override suspend fun searchPage(query:String,cursor:String?):CatalogResult{
@@ -433,8 +459,8 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
         // Search official published directories independently of the rotating feed.
         // Genres are only discovery partitions; final scoring uses title/aliases only.
         val genres=listOf("fantasy","romance","action","drama","comedy","slice-of-life","superhero","sci-fi","thriller","supernatural","mystery","sports","historical","heartwarming","horror","graphic-novel")
-        val languages=(listOf("en","es","fr","de","id","th","zh-hant")).distinct()
-        val paths=languages.map{"${source.root}$it/originals"}+genres.map{"${source.root}en/genres/$it"}
+        val languages=discoveryLanguage?.let{listOf(it)}?:listOf("en","es","pt","fr","de","id","th","zh-hant")
+        val paths=languages.map{"${source.root}$it/originals"}+languages.flatMap{lang->genres.map{"${source.root}$lang/genres/$it"}}
         val start=cursor?.toIntOrNull()?.coerceAtLeast(0)?:0
         if(start>=paths.size)return CatalogResult(source,emptyList(),Status.EMPTY)
         val selected=if(start==0)listOf(0,languages.size) else listOf(start)
@@ -471,7 +497,7 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
     }
     override suspend fun catalog(cursor:String?):CatalogResult{
         val profile=CatalogProfiles.get(source)
-        val entries=profile.entries.ifEmpty{listOf(source.root)}
+        val entries=if(source.name=="WEBTOON"&&discoveryLanguage!=null)listOf("${source.root}$discoveryLanguage/originals") else profile.entries.ifEmpty{listOf(source.root)}
         val pending=if(cursor==null)entries else cursor.split("|").filter{Sources.match(it)==source}.distinct()
         val url=pending.firstOrNull()?:return CatalogResult(source,emptyList(),Status.EMPTY,"Invalid cursor")
         val fetched=fetchPublic(client,url,"text/html",12_000_000L,sameHostRedirects=true)
@@ -580,14 +606,14 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
                     a.attr("title"),img?.attr("alt"),a.text()).filterNotNull().map{it.trim()}
                     .firstOrNull(PublishedTitle::valid) ?: return@mapNotNull null
                 val cover = img?.let(PublishedImages::imageUrl)
-                Work(name, url.substringBefore('#'), source.name, cover, lang,genres=a.select(profile.tags).eachText().distinct(),
+                Work(name, url.substringBefore('#'), source.name, cover, DiscoveryLanguage.published(source.name,url,lang),genres=a.select(profile.tags).eachText().distinct(),
                     artists=a.select("[itemprop=author], [itemprop=illustrator], .author-name, .artist-name").eachText().distinct())
                     .takeIf { Sources.isCatalogWork(it)&&CatalogPolicy.titleMatches(it, query) }
             })
         }
     }
 }
-internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
+internal class MangaDexExtractor(private val client: OkHttpClient, private val discoveryLanguage:String?=null) : CatalogExtractor {
     override val source = Sources.all.first { it.name == "MangaDex" }
     override suspend fun search(query: String) = page(query, 0)
     override suspend fun searchPage(query:String,cursor:String?):CatalogResult{
@@ -621,11 +647,20 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
         val rows=DiscoveryRanking.combine(recent.works+popular.works)
         return if(rows.isNotEmpty())CatalogResult(source,rows,Status.OK) else recent
     }
-    private suspend fun page(query: String, offset: Int,order:String="latestUploadedChapter"): CatalogResult {
+    private suspend fun page(query: String, offset: Int,order:String="latestUploadedChapter",ids:List<String> = emptyList()): CatalogResult {
         val url = "https://api.mangadex.org/manga".toHttpUrl().newBuilder()
             .addQueryParameter("limit", "100").addQueryParameter("offset", offset.toString()).addQueryParameter("contentRating[]", "safe")
             .addQueryParameter("contentRating[]", "suggestive").addQueryParameter("includes[]", "cover_art").addQueryParameter("includes[]", "artist").addQueryParameter("includes[]", "author")
-            .apply { if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[$order]", "desc") }.build()
+            .apply {
+                if(ids.isNotEmpty())ids.forEach{addQueryParameter("ids[]",it)}
+                else if (query.isNotBlank()) addQueryParameter("title", query.trim()) else addQueryParameter("order[$order]", "desc")
+                discoveryLanguage?.let{lang->
+                    if(lang=="pt"){
+                        addQueryParameter("availableTranslatedLanguage[]","pt-br")
+                        addQueryParameter("availableTranslatedLanguage[]","pt")
+                    }else addQueryParameter("availableTranslatedLanguage[]",lang)
+                }
+            }.build()
         val fetched = fetchPublic(client, url.toString(), "application/json",8_000_000L)
         if (fetched.status != Status.OK) return CatalogResult(source, emptyList(), fetched.status, fetched.reason)
         return try {
@@ -636,13 +671,17 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
                 val attrs = row.getJSONObject("attributes")
                 val titles = attrs.getJSONObject("title")
                 val keys = titles.keys().asSequence().toList()
-                val language = listOf(Locale.getDefault().language, "en", "es").firstOrNull { titles.optString(it).isNotBlank() } ?: keys.firstOrNull()
+                val language = listOf("en", "es").firstOrNull { titles.optString(it).isNotBlank() } ?: keys.firstOrNull()
+                val localized=keys.associateWith{titles.optString(it)}.toMutableMap()
+                val available=attrs.optJSONArray("availableTranslatedLanguages")?.let{a->
+                    (0 until a.length()).mapNotNull{i->a.optString(i).takeIf{it.isNotBlank()&&it!="null"}}
+                }.orEmpty()
                 val name = language?.let { titles.optString(it) }.orEmpty()
                 val aliases = keys.map { titles.optString(it) }.toMutableList()
                 attrs.optJSONArray("altTitles")?.let { a ->
                     for (j in 0 until a.length()) {
                         val obj = a.getJSONObject(j)
-                        obj.keys().forEach { aliases.add(obj.optString(it)) }
+                        obj.keys().forEach { key-> aliases.add(obj.optString(key)); if(obj.optString(key).isNotBlank())localized.putIfAbsent(key,obj.optString(key)) }
                     }
                 }
                 val cover = row.optJSONArray("relationships")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("type") == "cover_art" }?.optJSONObject("attributes")?.optString("fileName") }
@@ -653,13 +692,19 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
                     it.optJSONObject("attributes")?.optString("group") in listOf("genre","theme")
                 }.mapNotNull { it.optJSONObject("attributes")?.optJSONObject("name")?.optString("en") }
                 if (name.isBlank()) null else Work(name, "https://mangadex.org/title/$id", source.name,
-                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists)
+                    cover?.takeIf { it.isNotBlank() }?.let { "https://uploads.mangadex.org/covers/$id/$it" }, language, aliases.filter { it.isNotBlank() }.distinct(), "Manga", genres, artists,availableLanguages=available,localizedTitles=localized)
             }
             val next = (offset + data.length()).takeIf { data.length() > 0 && it < payload.optInt("total") }
-            val ranked=if(query.isBlank())DiscoveryRanking.stamp(rows,if(order=="followedCount")"popular" else "recent",offset)else rows
+            val ranked=if(query.isBlank()&&ids.isEmpty())DiscoveryRanking.stamp(rows,if(order=="followedCount")"popular" else "recent",offset)else rows
             CatalogResult(source, CatalogPolicy.unique(ranked), Status.OK, next = next?.toString())
         } catch (e: CancellationException) { throw e }
           catch (_: Exception) { CatalogResult(source, emptyList(), Status.ERROR, "Invalid catalog response") }
+    }
+    /** Revisit existing IDs, independent of the recent/popular directory cursor. */
+    internal suspend fun refreshKnown(works:List<Work>):CatalogResult{
+        val ids=works.mapNotNull{w->w.url.toHttpUrlOrNull()?.pathSegments?.getOrNull(1)}
+            .filter{it.matches(Regex("[a-fA-F0-9-]{36}"))}.distinct().take(100)
+        return if(ids.isEmpty())CatalogResult(source,emptyList(),Status.EMPTY) else page("",0,ids=ids)
     }
     // Official public feed: metadata and source links only, no page images or bypass.
     override suspend fun chapters(work: Work): ChapterResult {
@@ -674,6 +719,7 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
                 .addQueryParameter("limit","100").addQueryParameter("offset",offset.toString())
                 .addQueryParameter("order[volume]","asc").addQueryParameter("order[chapter]","asc")
                 .addQueryParameter("contentRating[]","safe").addQueryParameter("contentRating[]","suggestive")
+                .apply{work.language?.takeIf{it.isNotBlank()}?.let{addQueryParameter("translatedLanguage[]",it)}}
                 .build()
             val fetched=fetchPublic(client,url.toString(),"application/json")
             if(fetched.status!=Status.OK) return ChapterResult(ChapterOrder.sorted(found),fetched.status,false,fetched.reason)
@@ -695,15 +741,15 @@ internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtr
         return ChapterResult(ChapterOrder.sorted(found),Status.OK,false,"Page budget reached")
     }
 }
-class WrapperExtractor(cacheDirectory: File? = null) {
+class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguage:String?=null) {
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
         .apply { cacheDirectory?.let { cache(Cache(it, 16L * 1024 * 1024)) } }.build()
     internal val adapters = Sources.preferred.map {
         when (it.name) {
-            "MangaDex" -> MangaDexExtractor(client)
+            "MangaDex" -> MangaDexExtractor(client,discoveryLanguage)
             "ZonaTMO" -> TmoExtractor(it, client)
-            else -> PublicHtmlExtractor(it, client)
+            else -> PublicHtmlExtractor(it, client,discoveryLanguage)
         }
     }
     private val limit = Semaphore(3)

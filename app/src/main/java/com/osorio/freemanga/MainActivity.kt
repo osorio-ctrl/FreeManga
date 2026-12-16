@@ -203,6 +203,8 @@ class MainActivity : ComponentActivity() {
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
+    val discoveryWrapper=remember(language){WrapperExtractor(java.io.File(context.cacheDir,"catalog-http-"+language),language)}
+    val discoverySources=remember(language){Sources.preferred.filter{DiscoveryLanguage.sourceAllowed(it,language)}}
     var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
     var searchArchive by remember{mutableStateOf<List<Work>>(emptyList())}
     var popularWorks by remember{mutableStateOf<List<Work>>(emptyList())}
@@ -211,29 +213,32 @@ class MainActivity : ComponentActivity() {
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
     val liveScope=rememberCoroutineScope()
-    val feedSession=remember(catalogRevision){LiveCatalogSession(Sources.preferred,null,wrapper::discoveryPage)}
+    val feedSession=remember(catalogRevision,language){LiveCatalogSession(discoverySources,null,discoveryWrapper::discoveryPage)}
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
-    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language),feedSeed,feedBatch.works,language,correctedMetadata){
-        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works),language)}
+    val homeIndex by produceState(CatalogLocalIndex(StarterCatalog.works,language,true),feedSeed,feedBatch.works,language,correctedMetadata){
+        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works),language,true)}
     }
     val requested=if(search)query.trim() else ""
-    val searchSession=remember(requested){LiveCatalogSession(Sources.preferred,requested,wrapper::discoveryPage)}
+    val searchSession=remember(requested,language){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage)}
     var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var searchingSources by remember(searchSession){mutableStateOf(false)}
-    val archiveIndex by produceState(homeIndex,feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
+    val allLanguageIndex by produceState(CatalogLocalIndex(emptyList()),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
         val input=applyCorrections(feedSeed+feedBatch.works+searchArchive)
         value=withContext(Dispatchers.Default){CatalogLocalIndex(input,language)}
+    }
+    val archiveIndex by produceState(CatalogLocalIndex(emptyList(),language,true),feedSeed,feedBatch.works,searchArchive,language,correctedMetadata){
+        value=withContext(Dispatchers.Default){CatalogLocalIndex(applyCorrections(feedSeed+feedBatch.works+searchArchive),language,true)}
     }
     val searchIndex by produceState(archiveIndex,archiveIndex,searchBatch.works,language,requested){
         value=if(requested.isBlank())homeIndex else withContext(Dispatchers.Default){
             val local=archiveIndex.findDiscovery(requested).flatMap{archiveIndex.identity.editions(it)}
-            CatalogLocalIndex(local+searchBatch.works,language)
+            CatalogLocalIndex(local+searchBatch.works,language,true)
         }
     }
-    fun isSaved(w:Work)=remote.any{homeIndex.identity.same(it,w)||searchIndex.identity.same(it,w)}
+    fun isSaved(w:Work)=remote.any{allLanguageIndex.identity.same(it,w)||searchIndex.identity.same(it,w)}
     fun toggleWork(w:Work){
-        if(isSaved(w))remote.removeAll{homeIndex.identity.same(it,w)||searchIndex.identity.same(it,w)} else remote.add(w)
+        if(isSaved(w))remote.removeAll{allLanguageIndex.identity.same(it,w)||searchIndex.identity.same(it,w)} else remote.add(w)
         persistRemote()
     }
     LaunchedEffect(catalogRevision,language){
@@ -243,11 +248,11 @@ class MainActivity : ComponentActivity() {
         }
         searchArchive=withContext(Dispatchers.IO){store.searchWorks()}
     }
-    LaunchedEffect(feedSeed,searchArchive){
+    LaunchedEffect(feedSeed,searchArchive,language){
         // Use the same rotating window for the carousel, not the all-time archive top 20.
         popularWorks=withContext(Dispatchers.Default){
-            val current=DiscoveryRanking.combine(feedSeed).filter{DiscoveryRanking.popularity(it)!=null}
-            current.ifEmpty{DiscoveryRanking.combine(searchArchive).filter{DiscoveryRanking.popularity(it)!=null}}
+            val current=DiscoveryRanking.combine(feedSeed).mapNotNull{DiscoveryLanguage.project(it,language)}.filter{DiscoveryRanking.popularity(it)!=null}
+            current.ifEmpty{DiscoveryRanking.combine(searchArchive).mapNotNull{DiscoveryLanguage.project(it,language)}.filter{DiscoveryRanking.popularity(it)!=null}}
         }
     }
     fun moreFeed(){
@@ -298,9 +303,9 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(readingRevision) { readingStats = withContext(Dispatchers.IO) { readingLog.stats() };gardenReady=true }
     val garden=remember(readingStats.gardenUnits){GardenProgress.from(readingStats.gardenUnits)}
     // Rebuild once when the catalog or actual reading history changes, off the UI thread.
-    val personalization by produceState(PersonalizedCatalog(homeIndex.shelves),homeIndex,archiveIndex,readingStats.activity,selectedWork==null){
+    val personalization by produceState(PersonalizedCatalog(homeIndex.shelves),homeIndex,allLanguageIndex,readingStats.activity,selectedWork==null){
         if(selectedWork==null)value=withContext(Dispatchers.Default){
-            PersonalizedCatalog.build(homeIndex,archiveIndex,readingStats.activity)
+            PersonalizedCatalog.build(homeIndex,allLanguageIndex,readingStats.activity)
         }
     }
     val tracked = remember(remote.toList(), readingStats.works) { CatalogPolicy.unique(remote.toList() + readingStats.works) }
@@ -326,7 +331,7 @@ class MainActivity : ComponentActivity() {
     var vaultIndexDialog by remember { mutableStateOf<Work?>(null) }
     val editionIndices=remember{mutableMapOf<String,WorkInspection>()}
     suspend fun inspectEdition(edition:Work,force:Boolean=false):WorkInspection{
-        val key=CatalogPolicy.canonical(edition.url)
+        val key=CatalogPolicy.canonical(edition.url)+"|"+edition.language
         if(!force)editionIndices[key]?.let{return it}
         val result=try{wrapper.inspect(edition)}catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:Exception){WorkInspection(edition,ChapterResult(emptyList(),Status.ERROR,false,"Index unavailable"))}
@@ -351,7 +356,7 @@ class MainActivity : ComponentActivity() {
         inspectedWork=null
         alternateIndex=null
         actualChapter=null
-        selectedEditions=CatalogPolicy.unique(listOf(work)+homeIndex.identity.editions(work)+searchIndex.identity.editions(work))
+        selectedEditions=CatalogPolicy.unique(listOf(work)+allLanguageIndex.identity.editions(work)+searchIndex.identity.editions(work))
         chapterResult = null
         readerResult = null
         readingChapter = chapter
@@ -374,7 +379,7 @@ class MainActivity : ComponentActivity() {
                 ?: chapters.minByOrNull { it.number?.toBigDecimalOrNull() ?: java.math.BigDecimal("999999") }
             if (first != null) readChapter(first)
         }
-        val cached = withContext(Dispatchers.IO) { store.chapters(work) }
+        val cached = withContext(Dispatchers.IO) { store.chapters(work) }.filter{work.source!="MangaDex"||work.language==null||DiscoveryLanguage.base(it.language)==DiscoveryLanguage.base(work.language)}
         val inspection = inspectEdition(work,force=indexAttempt>0)
         inspectedWork=inspection.work
         if(PublishedTitle.valid(inspection.work.title)){
@@ -526,7 +531,7 @@ class MainActivity : ComponentActivity() {
                         }
                         when(page){
                             3,4->{
-                        val books = homeIndex.identity.distinct(if (page == 3) remote.toList() else readingStats.works)
+                        val books = (if (page == 3) remote.toList() else readingStats.works).distinctBy{CatalogStore.workKey(it)+"|"+it.language}
                         if (books.isEmpty()) Text(tr(if (page == 3) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo."))
                         books.chunked(3).forEach { group ->
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
