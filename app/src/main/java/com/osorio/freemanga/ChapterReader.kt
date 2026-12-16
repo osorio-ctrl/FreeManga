@@ -9,7 +9,8 @@ import java.util.concurrent.TimeUnit
 
 data class ReadableChapter(val pages:List<String>,val credit:String,val referer:String?=null,
     val fallbackPages: List<String> = emptyList())
-data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR)
+data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR,
+    val redirected: ChapterLink? = null)
 
 /** Use the provider's documented public reading API only. Never infer page URLs or access paid chapters. */
 class ChapterReader internal constructor(private val client:OkHttpClient) {
@@ -42,7 +43,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
         if(Sources.match(chapter.url)?.name!=chapter.source)
             return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")
         if (chapter.source != "MangaDex") {
-            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=chapter.source=="ZonaTMO")
+            val response = fetchPublic(client, chapter.url, "text/html", 8_000_000L,sameHostRedirects=true)
             if (response.status != Status.OK) return@withContext ReaderResult(reason =
                 if (response.status == Status.BLOCKED) "La fuente restringe este episodio. "+response.reason.orEmpty()
                 else chapter.source+": "+(response.reason?:"No se pudo cargar el episodio."),status=response.status)
@@ -57,8 +58,12 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
         try{
             val metadata=json("https://api.mangadex.org/chapter/$id?includes%5B%5D=scanlation_group").getJSONObject("data")
             val attrs=metadata.getJSONObject("attributes")
-            if(!attrs.isNull("externalUrl")&&attrs.optString("externalUrl").isNotBlank())
-                return@withContext ReaderResult(reason="El capítulo pertenece a un lector externo.",status=Status.BLOCKED)
+            val external = attrs.optString("externalUrl").takeUnless { attrs.isNull("externalUrl") || it.isBlank() }
+            if (external != null) {
+                val target = MangaDexSupport.externalChapter(external, chapter.title, chapter.number, chapter.volume, chapter.language)
+                if (target != null) return@withContext load(target).copy(redirected = target)
+                return@withContext ReaderResult(reason=MangaDexSupport.externalReaderReason,status=Status.BLOCKED)
+            }
             if(attrs.optInt("pages",0)<=0)return@withContext ReaderResult(reason="No hay páginas disponibles.")
             val relationships=metadata.optJSONArray("relationships")
             val groups=mutableListOf<String>()

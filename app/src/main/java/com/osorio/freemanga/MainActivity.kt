@@ -237,7 +237,8 @@ class MainActivity : ComponentActivity() {
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
     fun localized(works: List<Work>) = applyCorrections(works).mapNotNull { ReadingLanguages.forDiscovery(it, language) }
     val discoverySources = remember(language) { ReadingLanguages.sources(language) }
-    val feedSession = remember(catalogRevision, language) {
+    var retryCatalog by remember { mutableIntStateOf(0) }
+    val feedSession = remember(catalogRevision, language, retryCatalog) {
         LiveCatalogSession(discoverySources, null, { source, query, cursor -> wrapper.discoveryPage(source, query, cursor, language) })
     }
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
@@ -250,7 +251,7 @@ class MainActivity : ComponentActivity() {
     val groupQueries = if (search && groupSearch) groupImages.ifEmpty { arrayListOf(groupQuery.trim()) }
         .filter(String::isNotBlank) else emptyList()
     val searchingCatalog = queries.isNotEmpty()
-    val searchSession = remember(queries, language) {
+    val searchSession = remember(queries, language, retryCatalog) {
         CatalogSearchBatch(queries) { title ->
             LiveCatalogSession(discoverySources, title, { source, requested, cursor ->
                 wrapper.discoveryPage(source, requested, cursor, language)
@@ -555,7 +556,7 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(readingChapter, readerAttempt) {
         val chapter = readingChapter ?: return@LaunchedEffect
         val result = chapterReader.loadCached(chapter, force = readerAttempt > 0)
-        actualChapter = chapter
+        actualChapter = result.redirected ?: chapter
         readerResult = result
     }
 
@@ -567,7 +568,7 @@ class MainActivity : ComponentActivity() {
         for (alternative in copies) {
             val replacement = chapterReader.loadCached(alternative)
             if (replacement.chapter != null) {
-                actualChapter = alternative
+                actualChapter = replacement.redirected ?: alternative
                 readerResult = replacement
                 break
             }
@@ -646,6 +647,8 @@ class MainActivity : ComponentActivity() {
                         0,1->HomeCatalog(if (searchingCatalog) searchIndex else homeIndex, queries,
                             if (searchingCatalog) searchingSources else feedLoading,
                             hasMore = if (searchingCatalog) searchBatch.hasMore else feedBatch.hasMore,
+                            sourcesFailed = (if (searchingCatalog) searchBatch.unavailable else feedBatch.unavailable) > 0,
+                            onRetry = { retryCatalog++ },
                             onMore = { if (searchingCatalog) moreSearch() else moreFeed() },
                             topSpace = topSpace, bottomSpace = bottomSpace, isSaved=::isSaved,
                             onOpen=::selectBook,onSave=::toggleWork,
@@ -882,7 +885,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 
 @Composable private fun HomeCatalog(
     index: CatalogLocalIndex, queries: List<String>, refreshing: Boolean,
-    hasMore: Boolean, onMore: () -> Unit, topSpace: Dp, bottomSpace: Dp,
+    hasMore: Boolean, sourcesFailed: Boolean, onRetry: () -> Unit, onMore: () -> Unit, topSpace: Dp, bottomSpace: Dp,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles: List<Article>, onArticle: (Article) -> Unit,
     mixed: Boolean, popularWorks: List<Work>, activePage: Boolean,
@@ -905,9 +908,11 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 (mixed || searching || selectedKind == null || selectedKind == workKind(work))
         }
     }
+    val allLabel = tr("Todas las obras")
+    val unknownLabel = tr("Sin género registrado")
     fun label(key: String) = when (key) {
-        "@all" -> tr("Todas las obras")
-        "@unknown" -> tr("Sin género registrado")
+        "@all" -> allLabel
+        "@unknown" -> unknownLabel
         else -> GenreTags.label(key, language)
     }
     LaunchedEffect(queries, genre, kind) {
@@ -936,8 +941,9 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                         val options = remember(shelves) { shelves.keys.filterNot { it.startsWith("@") } }
                         CatalogFilter(tr("Géneros"), genre, options, { label(it) }, { genre = it })
-                        CatalogFilter(tr("Tipo de obra"), kind, listOf("Manga", "Manhwa", "Manhua", "Webtoon", "Cómic"),
-                            { tr(it) }, { kind = it })
+                        val types = listOf("Manga", "Manhwa", "Manhua", "Webtoon", "Cómic")
+                        val translated = types.associateWith { tr(it) }
+                        CatalogFilter(tr("Tipo de obra"), kind, types, { translated[it] ?: it }, { kind = it })
                     }
                 }
             }
@@ -945,7 +951,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 WorkCover(work, Modifier.fillMaxWidth().aspectRatio(.70f), isSaved(work), { onOpen(work) }, { onSave(work) })
             }
             if (entries.isEmpty() && !refreshing && !hasMore) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                EndOfResults()
+                if (sourcesFailed) RetryCatalog(onRetry) else EndOfResults()
             }
         }
     } else {
@@ -992,8 +998,17 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 }
                 if (i < headlines.size) item("news:" + headlines[i].url) { NewsArticleCard(headlines[i]) { onArticle(headlines[i]) } }
             }
-            if (rows.isEmpty() && headlines.isEmpty() && !refreshing && !hasMore) item { EndOfResults() }
+            if (rows.isEmpty() && headlines.isEmpty() && !refreshing && !hasMore) item {
+                if (sourcesFailed) RetryCatalog(onRetry) else EndOfResults()
+            }
         }
+    }
+}
+
+@Composable
+private fun RetryCatalog(onRetry: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+        IconButton(onClick = onRetry) { Icon(Icons.Outlined.Refresh, tr("Reintentar")) }
     }
 }
 
