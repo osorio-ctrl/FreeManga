@@ -49,6 +49,22 @@ internal class ReadingLog(context: Context) : SQLiteOpenHelper(context.applicati
         }
     }
 
+    /** Remove only this work's personal activity, never shared catalog metadata. */
+    fun deleteWork(work:Work):Set<String>{
+        val id=CatalogStore.workKey(work)
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            val keys=db.rawQuery("SELECT DISTINCT chapter FROM pages WHERE work=?",arrayOf(id)).use{rows->
+                buildSet{while(rows.moveToNext())add(rows.getString(0))}
+            }
+            db.delete("pages","work=?",arrayOf(id))
+            db.delete("works","id=?",arrayOf(id))
+            db.setTransactionSuccessful()
+            return keys
+        }finally{db.endTransaction()}
+    }
+
     fun started(work: Work) = saveWork(writableDatabase, work)
 
     private fun saveWork(db: SQLiteDatabase, work: Work) {

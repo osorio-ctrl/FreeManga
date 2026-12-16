@@ -11,6 +11,8 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Borrar del historial" to ("Apagar do histórico" to "Delete from history"),
+    "Se borrarán el progreso y los datos de lectura de esta obra. Los favoritos se conservarán." to ("O progresso e os dados de leitura desta obra serão apagados. Os favoritos serão mantidos." to "Reading progress and activity for this work will be deleted. Favorites will be kept."),
     "Títulos" to ("Títulos" to "Titles"),
     "Géneros" to ("Gêneros" to "Genres"),
     "Etiquetas" to ("Tags" to "Tags"),

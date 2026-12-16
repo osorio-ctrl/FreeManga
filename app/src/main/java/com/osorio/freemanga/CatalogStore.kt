@@ -24,7 +24,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
     // Separate temporary feed from persistent work/chapter/history records.
     fun hasFeed(source:Source):Boolean=readableDatabase.rawQuery("SELECT 1 FROM rotating_feed WHERE source=? LIMIT 1",arrayOf(source.name)).use{it.moveToFirst()}
     fun replaceFeed(source:Source,works:List<Work>):Boolean {
-        val rows=CatalogPolicy.unique(works.filter{valid(it)&&it.source==source.name&&it.title.isNotBlank()}).take(125)
+        val rows=CatalogPolicy.unique(works.filter{valid(it)&&it.source==source.name&&it.title.isNotBlank()}).take(900)
         if(rows.isEmpty())return false
         val db=writableDatabase
         db.beginTransaction()
@@ -40,14 +40,14 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         return true
     }
     // Local history of discovered metadata, independent of the latest feed window.
-    fun searchWorks():List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC LIMIT 54000",null).use{c->
+    fun searchWorks():List<Work> = readableDatabase.rawQuery("SELECT payload FROM works ORDER BY seen DESC LIMIT 72000",null).use{c->
         buildList { while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}?.let{add(it)} }
     }
     fun feedWorks():List<Work>{
         val db=readableDatabase
         return Sources.all.flatMap{source->
             val table=if(hasFeed(source))"rotating_feed" else "works"
-            db.rawQuery("SELECT payload FROM "+table+" WHERE source=? ORDER BY seen DESC LIMIT 125",arrayOf(source.name)).use{c->
+            db.rawQuery("SELECT payload FROM "+table+" WHERE source=? ORDER BY seen DESC LIMIT 900",arrayOf(source.name)).use{c->
                 buildList<Work>{while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf{valid(it)}?.let{add(it)}}
             }
         }

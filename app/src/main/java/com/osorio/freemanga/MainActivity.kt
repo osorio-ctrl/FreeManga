@@ -244,7 +244,7 @@ class MainActivity : ComponentActivity() {
             val visible=applyCorrections(feedSeed+feedBatch.works).filter{CatalogPolicy.canonical(it.url) !in blockedKeys}
             val matching=visible.mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
             val archive=applyCorrections(searchArchive).mapNotNull{DiscoveryLanguage.discoveryProject(it,language)}.filter{ContentVisibility.allows(it,enabledContent)}
-            val extra=if(matching.size<80)DiscoveryRanking.ordered(archive.filter{CatalogPolicy.canonical(it.url) !in blockedKeys}).take(250) else emptyList()
+            val extra=if(matching.size<300)DiscoveryRanking.ordered(archive.filter{CatalogPolicy.canonical(it.url) !in blockedKeys}).take(600) else emptyList()
             CatalogLocalIndex(visible+extra,language,true,enabledContent)
         }
     }
@@ -358,6 +358,8 @@ class MainActivity : ComponentActivity() {
     }
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
+    var deleteHistoryWork by remember{mutableStateOf<Work?>(null)}
+    var deletingHistory by remember{mutableStateOf(false)}
     var readingStats by remember { mutableStateOf(ReadingStats()) }
     var gardenReady by remember{mutableStateOf(false)}
     var readingRevision by remember { mutableIntStateOf(0) }
@@ -414,6 +416,30 @@ class MainActivity : ComponentActivity() {
     var readerAttempt by remember { mutableIntStateOf(0) }
     val chapterReader = remember { ChapterReader() }
     val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
+    deleteHistoryWork?.let{target->
+        AlertDialog(onDismissRequest={if(!deletingHistory)deleteHistoryWork=null},
+            title={Text(tr("Borrar del historial"))},
+            text={Text(target.title+"\n\n"+tr("Se borrarán el progreso y los datos de lectura de esta obra. Los favoritos se conservarán."))},
+            confirmButton={TextButton(enabled=!deletingHistory,onClick={
+                deletingHistory=true
+                scope.launch{
+                    try{
+                        withContext(Dispatchers.IO){
+                            val id=CatalogStore.workKey(target)
+                            val keys=readingLog.deleteWork(target).toMutableSet()
+                            keys.addAll(store.chapters(target).map(CatalogPolicy::chapterKey))
+                            lastChapter.getString(id,null)?.let{keys.add(it)}
+                            lastChapter.edit().remove(id).apply()
+                            val progress=context.getSharedPreferences("reading-progress",0)
+                            progress.edit().apply{keys.forEach{remove(it)}}.apply()
+                        }
+                        readingRevision++
+                        deleteHistoryWork=null
+                    }finally{deletingHistory=false}
+                }
+            }){Text(tr("Borrar"))}},
+            dismissButton={TextButton(enabled=!deletingHistory,onClick={deleteHistoryWork=null}){Text(tr("Cancelar"))}})
+    }
     fun selectBook(work: Work, chapter: ChapterLink? = null, number: String? = null) {
         if (selectedWork == work && chapter == null) return
         targetNumber = number
@@ -688,7 +714,7 @@ class MainActivity : ComponentActivity() {
                         if (books.isEmpty()) Text(tr(if (page == 3) "Toca el corazón de una obra para guardarla." else "Aquí aparecen las obras que vas leyendo."))
                         books.chunked(3).forEach { group ->
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                                group.forEach{book->WorkCover(book,Modifier.weight(1f).aspectRatio(.70f),isSaved(book),{selectBook(book)},{toggleWork(book)})}
+                                group.forEach{book->WorkCover(book,Modifier.weight(1f).aspectRatio(.70f),isSaved(book),{selectBook(book)},{toggleWork(book)},onLongPress=if(page==4){{deleteHistoryWork=book}}else null)}
                                 repeat(3-group.size){Spacer(Modifier.weight(1f))}
                             }
                         }
@@ -880,11 +906,12 @@ class MainActivity : ComponentActivity() {
     val color by animateColorAsState(if(selected)Sage else Color.Transparent,tween(200),label="selection")
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp).scale(scale).background(color,CircleShape)){Icon(icon,label,tint=if(selected)Green else Ink,modifier=Modifier.size(23.dp))}
 }
-@Composable internal fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
+@OptIn(ExperimentalFoundationApi::class)
+@Composable internal fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true,onLongPress:(()->Unit)?=null){
     // No per-work detail request on browsing. Only published cover URLs are displayed.
     val cover=coverModel(w,w.cover)
     var failed by remember(cover){mutableStateOf(false)}
-    Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
+    Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).then(if(onLongPress!=null)Modifier.combinedClickable(onClick=onOpen,onLongClick=onLongPress)else Modifier.clickable(onClick=onOpen)).semantics{contentDescription=w.title}){
         if(cover!=null&&!failed){
             AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
         }else{

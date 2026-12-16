@@ -14,7 +14,7 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
     private val client=OkHttpClient.Builder().callTimeout(15,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
     private val prefs=context.getSharedPreferences("catalog-cloud-archive-v3",0)
-    private fun import(source:Source,body:String):Boolean {
+    private fun import(source:Source,body:String,seed:Boolean=false):Boolean {
         val data=JSONObject(body)
         if(data.optInt("schema")!=1||data.optString("source")!=source.name)return false
         val rows=data.getJSONArray("works")
@@ -28,10 +28,14 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         // Keep the whole searchable archive, but rotate only the visible window.
         val previous=store.feedWorks().filter{it.source==source.name}
         val cycle=System.currentTimeMillis()/TimeUnit.HOURS.toMillis(2)
-        val window=DiscoveryRanking.window(works,emptyList(),cycle,previous=previous)
-        val feed=store.replaceFeed(source,window)
+        // Build a reserve for every language, not just the first global window.
+        val window=DiscoveryRanking.combine(listOf("es","en","pt").flatMap{lang->
+            val pool=works.filter{DiscoveryLanguage.discoveryProject(it,lang)!=null}
+            DiscoveryRanking.window(pool,emptyList(),cycle,limit=300,previous=previous)
+        })
         store.save(CatalogResult(source,works,Status.OK))
-        return feed
+        if(seed&&store.hasFeed(source))return true
+        return store.replaceFeed(source,window.ifEmpty{DiscoveryRanking.window(works,emptyList(),cycle,limit=300,previous=previous)})
     }
     fun seedBundled() {
         @Suppress("DEPRECATION")
@@ -41,9 +45,8 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         if(prefs.getLong("seeded-build",0)==build)return
         Sources.preferred.forEach{source->
             val i=Sources.snapshotId(source)
-            if(store.hasFeed(source))return@forEach
             runCatching{
-                context.assets.open("catalog-seed/$i.json").bufferedReader().use{import(source,it.readText())}
+                context.assets.open("catalog-seed/$i.json").bufferedReader().use{import(source,it.readText(),seed=true)}
             }
         }
         prefs.edit().putLong("seeded-build",build).apply()

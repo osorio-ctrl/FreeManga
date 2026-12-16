@@ -11,7 +11,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 def fetch(i):
     try:
-        with urllib.request.urlopen(f"{ENDPOINT}?source={i}", timeout=8) as response:
+        with urllib.request.urlopen(f"{ENDPOINT}?source={i}", timeout=20) as response:
             raw = response.read(8 * 1024 * 1024 + 1)
         if len(raw) > 8 * 1024 * 1024:
             return 0
@@ -22,10 +22,28 @@ def fetch(i):
         if not isinstance(rows, list):
             return 0
         # Prefer records with source-provided cover URLs; keep the APK seed small.
-        data["works"] = sorted(rows[:125], key=lambda w: not bool(w.get("cover")))
+        # Keep a language-balanced seed, especially for MangaDex and WEBTOON.
+        def languages(w):
+            fixed = {"KuManga":"es","Manga Oni":"es","MangaVault":"es","Uchuujin Mangas":"es","ZonaTMO":"es","MGeko":"en","NovelCool":"en"}
+            if w.get("source") in fixed:
+                return {fixed[w["source"]]}
+            if w.get("source") == "MangaDex":
+                return {str(x).lower().split("-")[0] for x in w.get("availableLanguages", [])}
+            return {str(w.get("language", "")).lower().split("-")[0]}
+        valid = [w for w in rows if isinstance(w, dict) and w.get("url") and not any(w.get("ranks", {}).get(k)==1 for k in ("publisher:viz","publisher:kmanga"))]
+        chosen = {}
+        for lang in ("es", "en", "pt"):
+            eligible = [w for w in valid if lang in languages(w)]
+            for w in sorted(eligible, key=lambda w: not bool(w.get("cover")))[:250]:
+                chosen[w["url"]] = w
+        for w in valid:
+            if len(chosen) >= 750:
+                break
+            chosen.setdefault(w["url"], w)
+        data["works"] = list(chosen.values())
         while data["works"]:
             payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-            if len(payload) <= 256 * 1024:
+            if len(payload) <= 1024 * 1024:
                 (OUT / f"{i}.json").write_bytes(payload)
                 return len(data["works"])
             data["works"] = data["works"][:len(data["works"]) // 2]

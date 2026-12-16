@@ -41,7 +41,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                     if(page.status==Status.OK||page.status==Status.EMPTY){
                         val featured=adapter.featured()
                         val cycle=System.currentTimeMillis()/TimeUnit.HOURS.toMillis(2)
-                        val window=DiscoveryRanking.window(featured.works,page.works,cycle,previous=previousFeed[name].orEmpty())
+                        val window=DiscoveryRanking.window(featured.works,page.works,cycle,limit=300,previous=previousFeed[name].orEmpty())
                         store.save(CatalogResult(adapter.source,DiscoveryRanking.combine(featured.works+page.works),Status.OK))
                         if(store.replaceFeed(adapter.source,window))ok=true
                         cursors.edit().putString(name,page.next?.takeIf{it!=cursor}).apply()
@@ -118,7 +118,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                 for(source in Sources.preferred){
                     val ranked=archive[source.name].orEmpty().filter{DiscoveryRanking.score(it)>0}
                     if(ranked.isEmpty())continue
-                    val next=DiscoveryRanking.window(ranked,current[source.name].orEmpty(),rotation,previous=previousFeed[source.name].orEmpty())
+                    val next=DiscoveryRanking.window(ranked,current[source.name].orEmpty(),rotation,limit=300,previous=previousFeed[source.name].orEmpty())
                     if(store.replaceFeed(source,next))ok=true
                 }
                 syncPrefs.edit().putLong("priority-window",rotation).apply()
@@ -154,11 +154,11 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
         private val network=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         fun schedule(context:Context){
             val manager=WorkManager.getInstance(context)
-            val periodic=PeriodicWorkRequestBuilder<CatalogSyncWorker>(2,TimeUnit.HOURS)
+            val periodic=PeriodicWorkRequestBuilder<CatalogSyncWorker>(1,TimeUnit.HOURS)
                 .setConstraints(network).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.MINUTES).build()
             manager.enqueueUniquePeriodicWork("catalog-periodic",ExistingPeriodicWorkPolicy.UPDATE,periodic)
             val last=context.getSharedPreferences("catalog-sync-local-first",0).getLong("lastAttempt",0)
-            if(System.currentTimeMillis()-last>=TimeUnit.HOURS.toMillis(2))refresh(context,false)
+            if(System.currentTimeMillis()-last>=TimeUnit.HOURS.toMillis(1))refresh(context,false)
         }
         fun refresh(context:Context,force:Boolean=true){
             val work=OneTimeWorkRequestBuilder<CatalogSyncWorker>().setConstraints(network)

@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit
 
 private const val ENDPOINT="https://vclpxaaxlmaienligjsb.supabase.co/functions/v1/freemanga-catalog"
 private const val LIMIT=8*1024*1024
+private const val FEED_LIMIT=300
+private const val ARCHIVE_LIMIT=12000
 private val jsonType="application/json".toMediaType()
 
 // The same catalog adapters as Android; no reader, image download or user-specific information.
@@ -140,7 +142,7 @@ fun main()=runBlocking{
                 val featuredResult=adapter.featured()
                 val featured=featuredResult.works.filter{it.source==adapter.source.name&&Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}
                 delay(650)
-                for(pageNumber in 0 until 4){
+                for(pageNumber in 0 until 8){
                     if(!visited.add(cursor)){outcome="repeated cursor";break}
                     if(featuredResult.status==Status.BLOCKED){blocked=true;outcome="Featured endpoint restricted";break}
                     val page=adapter.catalog(cursor)
@@ -159,23 +161,23 @@ fun main()=runBlocking{
                         candidate[key]=candidate[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w
                     }
                     val next=page.next
-                    if(snapshot(adapter.source,next,candidate.values.take(125)).size>LIMIT){
+                    if(snapshot(adapter.source,next,candidate.values).size>LIMIT){
                         outcome="snapshot size limit reached; cursor retained"
                         println("${adapter.source.name}: $outcome")
                         break
                     }
                     all.clear()
-                    candidate.entries.take(400).forEach{all[it.key]=it.value}
+                    candidate.entries.forEach{all[it.key]=it.value}
                     cursor=next;fetched=true
-                    if(all.size>=125){outcome="rotating feed window full";break}
+                    if(all.size>=FEED_LIMIT){outcome="rotating feed window full";break}
                     if(cursor==null){outcome="end of discovered directory (not proof of complete site)";break}
                     delay(1500)
                 }
                 if(!blocked&&pageCount>0&&adapter.source.name!="MangaDex"){
                     val missing=DiscoveryRanking.ordered(DiscoveryRanking.combine(featured+all.values)).filter{it.genres.isEmpty()||it.artists.isEmpty()}.sortedBy{it.url}
                     val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
-                    val start=if(missing.isEmpty())0 else ((rotation*6)%missing.size).toInt()
-                    for(i in 0 until minOf(6,missing.size)){
+                    val start=if(missing.isEmpty())0 else ((rotation*12)%missing.size).toInt()
+                    for(i in 0 until minOf(12,missing.size)){
                         val work=missing[(start+i)%missing.size]
                         delay(1800)
                         val result=adapter.metadata(work)
@@ -202,7 +204,7 @@ fun main()=runBlocking{
                             ?.takeIf{it.source==adapter.source.name&&Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}
                     }
                     val rankedPool=DiscoveryRanking.combine(previousWorks.filter{DiscoveryRanking.score(it)>0}+fresh)
-                    val window=DiscoveryRanking.window(rankedPool,all.values.toList(),cycle,previous=previousWorks.take(125))
+                    val window=DiscoveryRanking.window(rankedPool,all.values.toList(),cycle,limit=FEED_LIMIT,previous=previousWorks.take(FEED_LIMIT))
                     window.forEach{archive[CatalogPolicy.canonical(it.url)]=it}
                     fresh.forEach{w->val key=CatalogPolicy.canonical(w.url);archive[key]=archive[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w}
                     val previous=prior?.optJSONArray("works")
@@ -210,17 +212,17 @@ fun main()=runBlocking{
                         val w=runCatching{decode(previous.getJSONObject(i))}.getOrNull()?:continue
                         if(w.source!=adapter.source.name||!Sources.isCatalogWork(w)||w.title.isBlank())continue
                         val key=CatalogPolicy.canonical(w.url)
-                        archive[key]?.let{archive[key]=CatalogPolicy.mergeMetadata(w,it)}?:run{if(archive.size<6000)archive[key]=w}
+                        archive[key]?.let{archive[key]=CatalogPolicy.mergeMetadata(w,it)}?:run{if(archive.size<ARCHIVE_LIMIT)archive[key]=w}
                     }
-                    val rows=archive.values.toMutableList()
+                    val rows=archive.values.take(ARCHIVE_LIMIT).toMutableList()
                     val counts=listOf("es","en","pt").joinToString(" "){lang->
                         "$lang="+rows.count{DiscoveryLanguage.project(it,lang)!=null}
                     }
                     val bilingual=rows.count{DiscoveryLanguage.project(it,"en")!=null&&DiscoveryLanguage.project(it,"pt")!=null}
                     println("${adapter.source.name}: edition language metadata $counts; same-ID EN/PT=$bilingual")
                     var bytes=snapshot(adapter.source,cursor,rows)
-                    while(bytes.size>LIMIT&&rows.size>125){
-                        repeat(minOf(250,rows.size-125)){rows.removeAt(rows.lastIndex)}
+                    while(bytes.size>LIMIT&&rows.size>FEED_LIMIT){
+                        repeat(minOf(250,rows.size-FEED_LIMIT)){rows.removeAt(rows.lastIndex)}
                         bytes=snapshot(adapter.source,cursor,rows)
                     }
                     write(http,url,token,bytes)
