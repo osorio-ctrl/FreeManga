@@ -1,0 +1,48 @@
+name: Android launch diagnostics
+on:
+  push:
+    branches: [diagnostics/android-launch]
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 35]
+    timeout-minutes: 20
+    steps:
+      - name: Enable KVM
+        run: sudo chmod a+rw /dev/kvm
+      - name: Boot emulator and test published APK
+        shell: bash
+        env:
+          IMAGE: system-images;android-${{ matrix.api }};google_apis;x86_64
+        run: |
+          set -euo pipefail
+          sdkmanager "emulator" "platform-tools" "$IMAGE"
+          echo no | avdmanager create avd -n freemanga -k "$IMAGE" --force
+          "$ANDROID_HOME/emulator/emulator" -avd freemanga -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > /tmp/emulator.log 2>&1 &
+          timeout 180 adb wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb shell input keyevent 82
+          for version in 138 139; do
+            if ! curl -fsSL --retry 3 "https://github.com/osorio-ctrl/FreeManga/releases/download/android-$version/FreeManga.apk" -o /tmp/FreeManga.apk; then
+              if [[ "$version" == 138 ]]; then exit 1; fi
+              continue
+            fi
+            adb install -r /tmp/FreeManga.apk
+            adb logcat -c
+            adb shell am force-stop com.osorio.freemanga
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            sleep 18
+            adb logcat -d -b crash
+            adb shell pidof com.osorio.freemanga
+            adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'
+          done
+      - name: Dump Android logs
+        if: failure()
+        run: |
+          cat /tmp/emulator.log
+          adb logcat -d -b crash
