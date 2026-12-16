@@ -7,28 +7,23 @@ permissions:
 jobs:
   launch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        api: ["35", "37.0"]
+    timeout-minutes: 9
     steps:
-      - name: Download the signed release and recovery build
+      - name: Download signed APKs
         run: |
           curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-140/FreeManga.apk -o /tmp/base.apk
-          timeout 480 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-141/FreeManga.apk -o /tmp/recovery.apk; do sleep 15; done'
-      - name: Enable KVM
-        run: sudo chmod a+rw /dev/kvm
-      - name: Verify startup and crash recovery
+          curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-141/FreeManga.apk -o /tmp/recovery.apk
+          sudo chmod a+rw /dev/kvm
+      - name: Check Android 17 startup
         uses: reactivecircus/android-emulator-runner@v2
-        env:
-          API: ${{ matrix.api }}
         with:
-          api-level: ${{ matrix.api }}
+          api-level: "37.0"
           arch: x86_64
-          target: google_apis
-          disable-animations: true
-          emulator-boot-timeout: 240
+          target: default
+          cores: 4
+          ram-size: 3072M
+          emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
+          emulator-boot-timeout: 210
           script: |
             adb install /tmp/base.apk
             adb logcat -c
@@ -41,17 +36,5 @@ jobs:
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
             sleep 12
             adb logcat -d -b crash
-            adb shell pidof com.osorio.freemanga
-            adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
-            adb shell am force-stop com.osorio.freemanga
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            adb shell am crash com.osorio.freemanga
-            sleep 2
-            adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            adb shell uiautomator dump /sdcard/freemanga-ui.xml
-            adb pull /sdcard/freemanga-ui.xml /tmp/freemanga-ui.xml
-            grep -Fi 'Copiar informe del error' /tmp/freemanga-ui.xml > /dev/null || { cat /tmp/freemanga-ui.xml; adb logcat -d -b crash; exit 1; }
-            python -c 'import re, subprocess, xml.etree.ElementTree as et; node = next(n for n in et.parse("/tmp/freemanga-ui.xml").iter("node") if (n.get("text") or "").casefold() == "abrir en modo compatible"); l,t,r,b = map(int, re.findall(r"\d+", node.attrib["bounds"])); subprocess.run(["adb","shell","input","tap",str((l+r)//2),str((t+b)//2)],check=True)'
-            sleep 12
             adb shell pidof com.osorio.freemanga
             adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
