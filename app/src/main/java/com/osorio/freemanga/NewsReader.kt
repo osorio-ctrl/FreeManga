@@ -37,6 +37,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -49,15 +53,51 @@ private object NewsPreview{
     private val cache=object:LinkedHashMap<String,Pair<Long,NewsDetails>>(32,.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Pair<Long,NewsDetails>>?)=size>32
     }
+    private data class EditorialResponse(val fetch:Fetch,val url:String)
+    private suspend fun fetchEditorial(url:String):EditorialResponse=withContext(Dispatchers.IO){
+        var current=url
+        val visited=mutableSetOf<String>()
+        try{
+            repeat(4){
+                if(Sources.host(current)!="animenewsnetwork.com"||!visited.add(current))
+                    return@withContext EditorialResponse(Fetch(Status.ERROR,reason="Invalid publisher redirect"),current)
+                val result=client.newCall(Request.Builder().url(current).header("User-Agent","FreeManga/0.2 (public news reader)")
+                    .header("Accept","text/html,application/xhtml+xml").build()).execute().use{response->
+                    if(response.code in setOf(301,302,303,307,308)){
+                        val next=response.header("Location")?.let{current.toHttpUrlOrNull()?.resolve(it)?.toString()}
+                        if(next!=null&&Sources.host(next)=="animenewsnetwork.com")return@use next to null
+                        return@use null to Fetch(Status.ERROR,reason="Publisher redirect unavailable")
+                    }
+                    val limit=8_000_000L
+                    val bytes=response.peekBody(limit+1).bytes()
+                    val body=bytes.toString(Charsets.UTF_8)
+                    val status=CatalogPolicy.status(response.code,body,response.header("cf-mitigated").equals("challenge",true))
+                    val fetch=when{
+                        status!=Status.OK->Fetch(status,reason=if(status==Status.BLOCKED&&response.code==200)"Access challenge" else "HTTP "+response.code)
+                        bytes.size.toLong()>limit->Fetch(Status.ERROR,reason="Article response too large")
+                        else->Fetch(Status.OK,body)
+                    }
+                    null to fetch
+                }
+                result.second?.let{return@withContext EditorialResponse(it,current)}
+                current=result.first?:return@withContext EditorialResponse(Fetch(Status.ERROR,reason="Missing redirect"),current)
+            }
+            EditorialResponse(Fetch(Status.ERROR,reason="Too many redirects"),current)
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){EditorialResponse(Fetch(Status.ERROR,reason="Network or publisher response error"),current)}
+    }
     suspend fun details(article:Article,force:Boolean=false):NewsDetails{
-        val empty=NewsDetails(article.image,null,article.media,Status.ERROR)
+        val empty=NewsDetails(article.image,null,article.media,Status.ERROR,paragraphs=article.paragraphs)
         if(Sources.host(article.url)!="animenewsnetwork.com")return empty
         if(!force)synchronized(cache){cache[article.url]?.takeIf{System.currentTimeMillis()-it.first<30*60*1000L}?.second}?.let{return it}
         return permits.withPermit{
-            val response=fetchPublic(client,article.url,"text/html",3_000_000L)
-            if(response.status!=Status.OK)return@withPermit empty.copy(status=response.status)
-            val parsed=NewsMediaParser.parse(response.body,article.url)
-            val details=parsed.copy(image=parsed.image?:article.image,media=(article.media+parsed.media).distinctBy{it.url}.take(40))
+            val result=fetchEditorial(article.url)
+            val response=result.fetch
+            if(response.status!=Status.OK)return@withPermit empty.copy(status=response.status,reason=response.reason)
+            val parsed=NewsMediaParser.parse(response.body,result.url)
+            val combined=(article.media+parsed.media).distinctBy{it.url}.take(40)
+            val details=parsed.copy(image=parsed.image?:article.image?:combined.firstOrNull{it.kind==NewsMediaKind.IMAGE||it.kind==NewsMediaKind.GIF}?.url,
+                media=combined,paragraphs=parsed.paragraphs.ifEmpty{article.paragraphs})
             synchronized(cache){cache[article.url]=System.currentTimeMillis() to details}
             details
         }
@@ -102,7 +142,7 @@ private fun openPublished(context:Context,url:String):Boolean{
     val language=LocalAppLanguage.current
     var attempt by remember(article.url){mutableIntStateOf(0)}
     var loading by remember(article.url){mutableStateOf(true)}
-    var details by remember(article.url){mutableStateOf(NewsDetails(article.image,null,article.media))}
+    var details by remember(article.url){mutableStateOf(NewsDetails(article.image,null,article.media,paragraphs=article.paragraphs))}
     var activeMedia by remember(article.url){mutableStateOf<String?>(null)}
     var zoom by remember(article.url){mutableStateOf<NewsMedia?>(null)}
     var openFailed by remember(article.url){mutableStateOf(false)}
@@ -115,7 +155,7 @@ private fun openPublished(context:Context,url:String):Boolean{
     LaunchedEffect(article.url,attempt){
         loading=true
         try{details=NewsPreview.details(article,attempt>0)}
-        catch(e:CancellationException){throw e}catch(_:Exception){details=NewsDetails(article.image,null,article.media,Status.ERROR)}
+        catch(e:CancellationException){throw e}catch(_:Exception){details=NewsDetails(article.image,null,article.media,Status.ERROR,paragraphs=article.paragraphs,reason="Unexpected editorial error")}
         finally{loading=false}
     }
     val hero=details.image?.takeIf(PublishedImages::validUrl)
@@ -141,13 +181,17 @@ private fun openPublished(context:Context,url:String):Boolean{
                     if(hero!=null)item("hero"){
                         NewsPicture(NewsMedia(NewsMediaKind.IMAGE,hero,article.title)){zoom=NewsMedia(NewsMediaKind.IMAGE,hero,article.title)}
                     }
-                    if(article.summary.isNotBlank())item("summary"){
+                    if(details.paragraphs.isEmpty()&&article.summary.isNotBlank())item("summary"){
                         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                             Text(tr("Resumen de la publicación"),color=theme.accent,style=MaterialTheme.typography.titleSmall)
                             Text(article.summary,style=MaterialTheme.typography.bodyLarge)
                         }
                     }
                     if(loading)item("loading"){LinearProgressIndicator(Modifier.fillMaxWidth(),color=theme.accent)}
+                    items(details.paragraphs.size,key={"paragraph:$it"}){index->
+                        Text(details.paragraphs[index],style=MaterialTheme.typography.bodyLarge,
+                            lineHeight=MaterialTheme.typography.bodyLarge.fontSize*1.45f)
+                    }
                     if(media.isNotEmpty())item("media-title"){Text(tr("Multimedia"),style=MaterialTheme.typography.titleMedium,color=theme.accent)}
                     items(media,key=NewsMedia::url){entry->
                         when(entry.kind){
@@ -164,10 +208,14 @@ private fun openPublished(context:Context,url:String):Boolean{
                     if(!loading&&details.status!=Status.OK)item("status"){
                         Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
                             Text(tr("No se pudo cargar la multimedia adicional."),style=MaterialTheme.typography.bodySmall)
+                            details.reason?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
                             TextButton(onClick={attempt++}){Text(tr("Reintentar"))}
                         }
                     }
-                    item("original"){
+                    if(!loading&&details.status==Status.OK&&details.editorialRecognized&&hero==null&&media.isEmpty())item("no-media"){
+                        Text(tr("No se encontraron archivos multimedia en el contenido editorial."),style=MaterialTheme.typography.bodySmall)
+                    }
+                    if(details.paragraphs.isEmpty())item("original"){
                         Text(tr("Texto completo disponible en la fuente original."),style=MaterialTheme.typography.bodySmall)
                     }
                 }

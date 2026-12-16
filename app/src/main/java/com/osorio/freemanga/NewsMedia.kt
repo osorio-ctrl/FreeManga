@@ -6,10 +6,11 @@ import org.jsoup.nodes.Element
 
 internal enum class NewsMediaKind { IMAGE, GIF, VIDEO, AUDIO, YOUTUBE, EMBED, FILE }
 internal data class NewsMedia(val kind:NewsMediaKind,val url:String,val label:String="",val poster:String?=null,val mime:String?=null)
-internal data class NewsDetails(val image:String?,val author:String?,val media:List<NewsMedia>,val status:Status=Status.OK)
+internal data class NewsDetails(val image:String?,val author:String?,val media:List<NewsMedia>,val status:Status=Status.OK,
+    val paragraphs:List<String> = emptyList(),val reason:String?=null,val editorialRecognized:Boolean=false)
 
-/** Read only public publisher-declared media links. No executing page scripts, downloading
- * external player streams, or reproducing the publisher's article body. */
+/** Read ordinary publicly visible editorial content locally, without executing scripts,
+ * accessing hidden/restricted content, copying to a server or downloading external player streams. */
 internal object NewsMediaParser {
     private fun safe(url:String)=PublishedImages.validUrl(url)&&url.length<=3000
     private fun extension(url:String)=url.toHttpUrlOrNull()?.encodedPath?.substringAfterLast('.')?.lowercase().orEmpty()
@@ -76,20 +77,59 @@ internal object NewsMediaParser {
     }
     fun feedMedia(row:Element,base:String):List<NewsMedia>{
         val html=Jsoup.parse(row.selectFirst("description")?.text().orEmpty(),base)
+        val full=Jsoup.parse(row.children().firstOrNull{it.tagName().equals("content:encoded",true)}?.text().orEmpty(),base)
         val media=row.select("enclosure, media|content, media|thumbnail").mapNotNull{e->
             val url=e.attr("url")
             val hint=if(e.tagName().endsWith("thumbnail"))NewsMediaKind.IMAGE else null
             reference(url,e.attr("title"),e.attr("type"),hint=hint)
         }
-        return (media+refs(html.body())).distinctBy{it.url}.take(40)
+        return (media+refs(html.body())+refs(full.body())).distinctBy{it.url}.take(40)
+    }
+    private fun editorialText(body:Element):List<String>{
+        val copy=body.clone()
+        copy.select("script,style,template,noscript,nav,aside,footer,header,iframe,video,audio,form,[hidden],[aria-hidden=true],.ads,.advertisement,.related,.social,.share,.paywall,.subscription-required").remove()
+        copy.select("[style]").filter{it.attr("style").replace(" ","").lowercase().let{s->s.contains("display:none")||s.contains("visibility:hidden")}}.forEach{it.remove()}
+        val text=copy.wholeText().trim()
+        // Keep paragraph order and retain text in ordinary divs, not only <p> tags.
+        val segments=mutableListOf<String>()
+        val current=StringBuilder()
+        fun flush(){
+            val line=current.toString().replace(Regex("\\s+")," ").trim()
+            if(line.isNotBlank())segments.add(line)
+            current.setLength(0)
+        }
+        fun visit(node:org.jsoup.nodes.Node){
+            if(node is org.jsoup.nodes.TextNode){current.append(node.wholeText);return}
+            if(node is Element){
+                val boundary=node.isBlock||node.tagName()=="br"
+                if(boundary)flush()
+                node.childNodes().forEach(::visit)
+                if(boundary)flush()
+            }
+        }
+        visit(copy);flush()
+        return segments.ifEmpty{listOfNotNull(text.takeIf{it.isNotBlank()})}
+    }
+    fun feedParagraphs(row:Element,base:String):List<String>{
+        val encoded=row.children().firstOrNull{it.tagName().equals("content:encoded",true)}?.text().orEmpty()
+        if(encoded.isBlank())return emptyList()
+        return editorialText(Jsoup.parse(encoded,base).body())
     }
     fun parse(html:String,url:String):NewsDetails{
         val doc=Jsoup.parse(html,url)
         val image=doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.absUrl("content")?.takeIf(::safe)
         val author=doc.selectFirst("meta[name=author],meta[property=article:author]")?.attr("content")?.trim()?.takeIf{it.isNotBlank()&&it.length<=100&&!it.startsWith("http")}
         // ANN's editorial body only; don't fall back to all page images, sidebars or ads.
-        val body=doc.selectFirst("[itemprop=articleBody], #content-zone .meat, .meat, .article-body, article")
-        val media=body?.let(::refs).orEmpty()
-        return NewsDetails(image,author,media)
+        // Prefer precise editorial containers before broad article elements.
+        val body=listOf("[itemprop=articleBody]","#content-zone .meat",".meat",".article-body","article").firstNotNullOfOrNull{doc.selectFirst(it)}
+        val restricted=doc.selectFirst("meta[itemprop=isAccessibleForFree][content=false], meta[property=isAccessibleForFree][content=false], .paywall, .subscription-required, [data-paywall=true]")!=null ||
+            doc.select("script[type=application/ld+json]").any{Regex("\\\"isAccessibleForFree\\\"\\s*:\\s*(?:false|\\\"false\\\")",RegexOption.IGNORE_CASE).containsMatchIn(it.data())}
+        if(restricted)return NewsDetails(image,author,emptyList(),Status.BLOCKED,reason="Publisher indicates restricted content")
+        if(body==null)return NewsDetails(image,author,emptyList(),Status.ERROR,reason="Editorial layout not recognized")
+        val visible=body.clone()
+        visible.select("[hidden],[aria-hidden=true],.paywall,.subscription-required").remove()
+        val media=refs(visible)
+        val paragraphs=editorialText(visible)
+        return NewsDetails(image,author,media,paragraphs=paragraphs,editorialRecognized=true)
     }
 }
