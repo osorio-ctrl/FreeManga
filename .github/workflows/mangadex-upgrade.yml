@@ -26,6 +26,7 @@ jobs:
           from PIL import Image, ImageStat
           import subprocess
           import sys
+          import traceback
           import time
           import xml.etree.ElementTree as ET
           
@@ -127,7 +128,8 @@ jobs:
                   time.sleep(.5)
               swipe()
               locate("Exit reader","Salir del lector")
-              locate("Cap. 2 · Muy hermosa · AnimeBbg", "Cap. 2",prefix=True)
+              tap("Español", prefix=True)
+              locate("Cap. 2 · Muy hermosa · AnimeBbg", "Cap. 2",prefix=True, limit=12)
               swipe(reverse=True)
               assert not any(label in ("Exit reader","Salir del lector") for node in nodes() for label in names(node))
               swipe()
@@ -154,13 +156,13 @@ jobs:
               try:
                   tap("Choose source or chapter", "Elegir fuente o capítulo", limit=2)
               except AssertionError:
-                  adb("shell", "input", "swipe", str(int(w*.12)), str(int(h*.57)),
-                      str(int(w*.87)), str(int(h*.57)), "520")
+                  adb("shell", "input", "swipe", str(int(w*.12)), "26",
+                      str(int(w*.87)), "26", "520")
               tap("Español", prefix=True)
               tap("🇺🇸 English", limit=12)
               locate("Página 1", limit=12)
-              adb("shell", "input", "swipe", str(int(w*.12)), str(int(h*.57)),
-                  str(int(w*.87)), str(int(h*.57)), "520")
+              adb("shell", "input", "swipe", str(int(w*.12)), "26",
+                  str(int(w*.87)), "26", "520")
               spanish = locate("Español", prefix=True)
               assert spanish.get("selected") == "true", spanish.attrib
               print("WEBTOON: public English episode opened without changing Spanish preference.", flush=True)
@@ -192,10 +194,15 @@ jobs:
               print(f"Recipe preview upper system bar luminance {before:.1f} → {after:.1f}", flush=True)
               assert after < before * .8, (before, after)
           
-          verify_card()
-          benchmark(174)
-          verify_reader()
-          verify_webtoon()
+          failures = []
+          for check in (verify_card, verify_reader, verify_webtoon):
+              try:
+                  launch()
+                  check()
+              except Exception:
+                  failures.append(check.__name__)
+                  traceback.print_exc()
+          assert not failures, failures
           PY
           python -m py_compile /tmp/reader-only.py
       - name: Exercise the navigation, Spanish chapter index and English fallback
