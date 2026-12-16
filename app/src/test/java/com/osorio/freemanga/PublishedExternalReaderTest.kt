@@ -26,6 +26,21 @@ class PublishedExternalReaderTest {
         assertNotNull(DiscoveryLanguage.project(viz,"en"))
         assertFalse(PublishedExternalReader.allowed("https://www.viz.com/shonenjump/a"))
     }
+    @Test fun kmangaIsExcludedAndOldRecordsAreRechecked(){
+        val old=Work("Example","https://mangadex.org/title/example","MangaDex",
+            availableLanguages=listOf("en"),ranks=mapOf("publisher:checked" to 1))
+        assertTrue(PublishedExternalReader.needsPublisherCheck(old))
+        val url="https://kmanga.kodansha.com/title/10000/episode/100"
+        val current=old.copy(ranks=PublishedExternalReader.publisherFlags(url))
+        assertFalse(PublishedExternalReader.allowed(url))
+        assertFalse(PublishedExternalReader.needsPublisherCheck(current))
+        assertNull(DiscoveryLanguage.discoveryProject(current,"en"))
+        assertNotNull(DiscoveryLanguage.project(current,"en"))
+        assertTrue(DiscoveryRanking.window(listOf(current),emptyList(),0).isEmpty())
+        val independent=old.copy(source="MGeko",url="https://www.mgeko.cc/manga/example/",language="en",ranks=emptyMap())
+        assertNotNull(DiscoveryLanguage.discoveryProject(independent,"en"))
+        assertTrue(PublishedExternalReader.excluded(CatalogPolicy.mergeMetadata(current,old)))
+    }
     @Test fun navigationDoesNotAcceptArbitraryRedirects(){
         assertFalse(PublishedExternalReader.permitsNavigation("https://www.viz.com/shonenjump/chapters/a","https://mangaplus.shueisha.co.jp/viewer/1"))
         assertFalse(PublishedExternalReader.allowed("https://mangaplus.shueisha.co.jp.evil.org/viewer/1"))

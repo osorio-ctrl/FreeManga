@@ -122,24 +122,34 @@ data class PublishedExternalChapter(val title:String,val number:String?,val lang
 internal object PublishedExternalReader{
     private val publishers=mapOf(
         "mangaplus.shueisha.co.jp" to "MANGA Plus","kodansha.us" to "Kodansha",
-        "kmanga.kodansha.com" to "K MANGA","azuki.co" to "Omoi","omoi.com" to "Omoi",
+        "azuki.co" to "Omoi","omoi.com" to "Omoi",
         "comikey.com" to "Comikey","br.comikey.com" to "Comikey Brasil",
         "mangaup.com" to "MANGA UP!","global.manga-up.com" to "MANGA UP!",
         "webtoons.com" to "WEBTOON")
     // Backward-compatible metadata flags in a non-ranking key namespace.
     private const val checked="publisher:checked"
     private const val viz="publisher:viz"
-    fun excluded(w:Work)=w.ranks[viz]==1
-    fun excludedUrl(url:String)=Sources.host(url) in setOf("viz.com","shonenjump.com")
-    fun publisherFlags(official:String?):Map<String,Int> =
-        if(official.isNullOrBlank()||official=="null")mapOf(checked to 1)
-        else if(excludedUrl(official))mapOf(checked to 1,viz to 1) else mapOf(checked to 1)
+    private const val kmanga="publisher:kmanga"
+    // Version 2 revisits existing records previously checked only for VIZ.
+    private const val policyVersion=2
+    fun needsPublisherCheck(w:Work)=w.source=="MangaDex"&&(w.ranks[checked]?:0)<policyVersion
+    fun excluded(w:Work)=w.ranks[viz]==1||w.ranks[kmanga]==1||excludedUrl(w.url)
+    fun excludedUrl(url:String)=Sources.host(url) in setOf("viz.com","shonenjump.com","kmanga.kodansha.com")
+    fun publisherFlags(official:String?):Map<String,Int> = when(Sources.host(official.orEmpty())){
+        "viz.com","shonenjump.com"->mapOf(checked to policyVersion,viz to 1)
+        "kmanga.kodansha.com"->mapOf(checked to policyVersion,kmanga to 1)
+        else->mapOf(checked to policyVersion)
+    }
     fun mergeFlags(incoming:Map<String,Int>,merged:Map<String,Int>):Map<String,Int>{
-        if(incoming[checked]!=1)return merged
-        return (merged-viz)+incoming.filterKeys{it==checked||it==viz}
+        val version=incoming[checked]?:0
+        if(version<1)return merged
+        // Older metadata must not erase a newer K MANGA exclusion.
+        val result=if(version>=policyVersion)merged-viz-kmanga else merged-viz
+        return result+incoming.filterKeys{it==checked||it==viz||it==kmanga}
     }
     fun allowed(url:String):Boolean{
         val host=Sources.host(url)?:return false
+        if(excludedUrl(url))return false
         return host in publishers||Sources.match(url)?.name?.let{it!="MangaDex"}==true
     }
     fun provider(url:String)=publishers[Sources.host(url)]?:Sources.match(url)?.name?:Sources.host(url).orEmpty()
@@ -231,7 +241,7 @@ internal object DiscoveryRanking{
     fun window(featured:List<Work>,directory:List<Work>,cycle:Long,limit:Int=125,
         previous:List<Work> = emptyList()):List<Work>{
         if(limit<=0)return emptyList()
-        val pool=ordered(combine(featured+directory))
+        val pool=ordered(combine(featured+directory).filterNot(PublishedExternalReader::excluded))
         val previousKeys=previous.map{CatalogPolicy.canonical(it.url)}.toHashSet()
         val ranked=pool.filter{score(it)>0}
         val unknown=pool.filter{score(it)==0.0}

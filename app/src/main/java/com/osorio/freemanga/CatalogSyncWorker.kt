@@ -56,7 +56,7 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
             if(dex!=null){
                 val migrationPrefs=applicationContext.getSharedPreferences("catalog-language-backfill-v1",0)
                 val local=store.searchWorks()
-                val missingLanguages=local.filter{it.source=="MangaDex"&&(it.availableLanguages.isEmpty()||it.ranks["publisher:checked"]!=1)}.sortedBy{it.url}
+                val missingLanguages=local.filter{it.source=="MangaDex"&&(it.availableLanguages.isEmpty()||PublishedExternalReader.needsPublisherCheck(it))}.sortedBy{it.url}
                 val offset=migrationPrefs.getInt("id-offset",0)
                 if(missingLanguages.isNotEmpty()){
                     val start=Math.floorMod(offset,missingLanguages.size)

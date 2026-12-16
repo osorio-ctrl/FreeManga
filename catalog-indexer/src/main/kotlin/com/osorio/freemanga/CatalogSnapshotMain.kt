@@ -75,7 +75,7 @@ fun main()=runBlocking{
                     val missing=if(old==null)emptyList() else (0 until old.length()).mapNotNull{i->
                         runCatching{decode(old.getJSONObject(i))}.getOrNull()
                     }.filter{it.source==adapter.source.name}
-                    val lacking=missing.filter{it.availableLanguages.isEmpty()||it.ranks["publisher:checked"]!=1}
+                    val lacking=missing.filter{it.availableLanguages.isEmpty()||PublishedExternalReader.needsPublisherCheck(it)}
                     val pool=lacking.ifEmpty{missing}
                     if(pool.isNotEmpty()){
                         val rotation=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
