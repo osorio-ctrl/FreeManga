@@ -7,14 +7,13 @@ permissions:
 jobs:
   launch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: 13
     steps:
-      - name: Download signed APKs
+      - name: Download the known failing APK
         run: |
           curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-140/FreeManga.apk -o /tmp/base.apk
-          curl -fsSL --max-time 120 https://github.com/osorio-ctrl/FreeManga/releases/download/android-141/FreeManga.apk -o /tmp/recovery.apk
           sudo chmod a+rw /dev/kvm
-      - name: Check Android 17 startup
+      - name: Confirm the carousel fix on Android 17
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "37.0"
@@ -28,13 +27,22 @@ jobs:
             adb install /tmp/base.apk
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            sleep 12
+            sleep 25
             adb logcat -d -b crash
             adb shell pidof com.osorio.freemanga || echo The prior APK closed during startup
-            adb install -r /tmp/recovery.apk
+            timeout 480 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-142/FreeManga.apk -o /tmp/fixed.apk; do sleep 12; done'
+            adb install -r /tmp/fixed.apk
             adb logcat -c
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            sleep 12
+            sleep 25
+            adb logcat -d -b crash
+            adb shell pidof com.osorio.freemanga
+            adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
+            adb uninstall com.osorio.freemanga
+            adb install /tmp/fixed.apk
+            adb logcat -c
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            sleep 25
             adb logcat -d -b crash
             adb shell pidof com.osorio.freemanga
             adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
