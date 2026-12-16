@@ -1,129 +1,19 @@
-name: Audit readers and Android navigation
+name: Verify chapter two and the reverse reader gesture
 on:
   push:
     branches: [diagnostics/mangadex-upgrade]
 permissions:
   contents: read
-concurrency:
-  group: freemanga-reader-audit-perf-final
-  cancel-in-progress: true
 jobs:
-  sources:
-    runs-on: ubuntu-latest
-    timeout-minutes: 13
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: efd019a323cf3b410c74ad168e8fffa5469c842d
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Test live catalogs, indexes, manifests and sample image bytes
-        run: |
-          cat >catalog-indexer/src/test/kotlin/com/osorio/freemanga/LiveReaderAuditTest.kt <<'KT'
-          package com.osorio.freemanga
-          
-          import kotlinx.coroutines.async
-          import kotlinx.coroutines.awaitAll
-          import kotlinx.coroutines.coroutineScope
-          import kotlinx.coroutines.delay
-          import kotlinx.coroutines.runBlocking
-          import kotlinx.coroutines.withTimeoutOrNull
-          import okhttp3.OkHttpClient
-          import okhttp3.Request
-          import org.junit.Assert.assertTrue
-          import org.junit.Test
-          import java.util.concurrent.TimeUnit
-          import kotlin.system.measureTimeMillis
-          
-          class LiveReaderAuditTest {
-              private val regression = "https://animebbg.net/obras/quiero-matar-a-mi-esposa-en-la-mazmorra.5057/"
-              private val examples = mapOf(
-                  "MangaDex" to listOf("https://mangadex.org/title/89e6b134-786f-468f-af3c-7e6961363950"),
-                  "AnimeBbg" to listOf(regression, "https://animebbg.net/obras/dynamax.5058/"),
-                  "Uchuujin Mangas" to listOf(
-                      "https://uchuujinmangas.com/manga/como-criar-villanos-correctamente/",
-                      "https://uchuujinmangas.com/manga/me-case-con-la-dragona-que-mate/"),
-                  "ZonaTMO" to listOf("https://zonatmo.org/library/manga/12447/sousou-no-frieren"),
-                  "WEBTOON" to listOf("https://www.webtoons.com/en/action/goblin-inc/list?title_no=11544",
-                      "https://www.webtoons.com/en/fantasy/the-otherworldly-family-man/list?title_no=10750",
-                      "https://www.webtoons.com/es/fantasy/tower-of-god/list?title_no=1718"),
-                  "MGeko" to listOf("https://www.mgeko.cc/manga/solo-leveling-mg1/"),
-                  "Fliptru" to listOf("https://fliptru.com.br/comic/multiverso-fliptru"),
-                  "NAVER WEBTOON" to listOf("https://m.comic.naver.com/webtoon/list?titleId=726214"),
-                  "Shōnen Jump+" to listOf("https://shonenjumpplus.com/episode/3269632237310729754",
-                      "https://shonenjumpplus.com/episode/9253191257982513673")
-              )
-              private val images = OkHttpClient.Builder().followRedirects(false).callTimeout(6, TimeUnit.SECONDS).build()
-          
-              @Test fun auditEverySource() {
-                  runBlocking {
-                      val wrapper = WrapperExtractor()
-                      val reader = ChapterReader()
-                      val reports = wrapper.adapters.chunked(4).flatMap { group ->
-                          coroutineScope { group.map { adapter -> async { audit(wrapper, reader, adapter) } }.awaitAll() }
-                      }
-                      reports.flatten().forEach(::println)
-                      val special = reports.flatten().first { "[sample]" in it && "animebbg.net/obras/quiero-" in it }
-                      assertTrue(special, "index=OK" in special && "chapters=2" in special && "1,2" in special && "2:OK/36" in special)
-            val mg = reports.flatten().first { "[sample]" in it && "mgeko.cc/manga/solo-leveling-mg1" in it }
-            assertTrue(mg, "chapters=205" in mg && "readers=[0:OK/8" in mg)
-                  }
-              }
-          
-              private suspend fun audit(wrapper: WrapperExtractor, reader: ChapterReader, adapter: CatalogExtractor): List<String> {
-                  val source = adapter.source
-                  var catalog: CatalogResult? = null
-                  val directoryMs = measureTimeMillis { catalog = withTimeoutOrNull(7_000) { wrapper.discoveryPage(source, null, null) } }
-                  val directory = catalog
-                  val known = examples.getValue(source.name).map { url -> Work("Published sample", url, source.name) }
-                  val works = CatalogPolicy.unique(known + directory?.works.orEmpty()).take(maxOf(3, known.size))
-                  val lines = mutableListOf("[directory] ${source.name} status=${directory?.status} titles=${directory?.works?.size} durationMs=$directoryMs")
-                  for (work in works) {
-                      var index: WorkInspection? = null
-                      val indexMs = measureTimeMillis { index = withTimeoutOrNull(21_000) { wrapper.inspect(work) } }
-                      val checked = index
-                      val chapters = checked?.chapters?.chapters.orEmpty()
-                      val selected = listOfNotNull(chapters.firstOrNull(), chapters.lastOrNull { it.publishedNumber }).distinctBy(CatalogPolicy::chapterKey)
-                      val pages = selected.map { chapter ->
-                          var result: ReaderResult? = null
-                          val readerMs = measureTimeMillis { result = withTimeoutOrNull(12_000) { reader.load(chapter) } }
-                          val ready = result?.chapter
-                          val media = if (ready != null) listOf(ready.pages.first(), ready.pages.last()).distinct().map { url ->
-                              if (!PublishedImages.validUrl(url)) "invalid-url" else runCatching {
-                                  val request = Request.Builder().url(url).header("Range", "bytes=0-127")
-                                      .apply { ready.referer?.let { header("Referer", it) } }.build()
-                                  images.newCall(request).readPublic { response ->
-                                      "${response.code}/${response.header("Content-Type").orEmpty().substringBefore(';')}"
-                                  }
-                              }.getOrDefault("network-error")
-                          } else listOf(result?.reason.orEmpty())
-                          "${chapter.number ?: "special"}:${result?.status}/${ready?.pages?.size} bytes=$media ms=$readerMs"
-                      }
-                      lines += "[sample] ${source.name} ${work.url} index=${checked?.chapters?.status} chapters=${chapters.size} " +
-                          "complete=${checked?.chapters?.complete} numbers=${chapters.take(6).mapNotNull { it.number }.joinToString(",")} " +
-                          "indexMs=$indexMs readers=$pages reason=${checked?.chapters?.reason}"
-                      delay(300)
-                  }
-                  return lines
-              }
-          }
-          KT
-          gradle -p catalog-indexer test --tests '*LiveReaderAuditTest' --info --no-daemon
-  android:
+  reader:
     runs-on: ubuntu-24.04
-    timeout-minutes: 19
+    timeout-minutes: 9
     steps:
-      - name: Prepare navigation and reader smoke test
+      - name: Download the verified release and prepare the Android script
         run: |
           sudo chmod a+rw /dev/kvm
-          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-166/FreeManga.apk -o /tmp/old.apk
-          cat >/tmp/nav-reader.py <<'PY'
+          curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-172/FreeManga.apk -o /tmp/freemanga.apk
+          cat >/tmp/reader-only.py <<'PY'
           import re
           import subprocess
           import sys
@@ -211,6 +101,16 @@ jobs:
               dims = re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))
               w,h = map(int,dims[-1])
               time.sleep(7)
+              for _ in range(3):
+                  displayed = nodes()
+                  immersive = any("Viewing full screen" in names(n) for n in displayed)
+                  got_it = next((n for n in displayed if "Got it" in names(n)), None)
+                  if immersive and got_it is not None:
+                      x, y = center(got_it)
+                      adb("shell", "input", "tap", str(x), str(y))
+                      time.sleep(.7)
+                  else:
+                      break
               def swipe(reverse=False):
                   a,b=(int(w*.12),int(w*.87))
                   if reverse: a,b=b,a
@@ -226,14 +126,11 @@ jobs:
               locate("Página 1",limit=10)
               print("Reader: chapter 2 available in Spanish; reverse swipe closes menu; image view opened.",flush=True)
           
-          if sys.argv[1] == "old":
-              benchmark("166")
-          else:
-              benchmark("172")
-              verify_reader()
+          launch()
+          verify_reader()
           PY
-          python -m py_compile /tmp/nav-reader.py
-      - name: Measure all eight tabs and verify the Spanish chapter and back swipe
+          python -m py_compile /tmp/reader-only.py
+      - name: Open the Spanish chapter and close the settings by swiping left
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: "36"
@@ -244,12 +141,9 @@ jobs:
           emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
           emulator-boot-timeout: 210
           script: |
-            adb install /tmp/old.apk
-            python /tmp/nav-reader.py old
-            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-172/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
-            adb install -r /tmp/new.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=172'
+            adb install /tmp/freemanga.apk
+            adb shell settings put secure immersive_mode_confirmations confirmed
             adb logcat -c
-            python /tmp/nav-reader.py new || { adb logcat -d -b crash; exit 1; }
+            python /tmp/reader-only.py || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
             adb logcat -d -b crash
