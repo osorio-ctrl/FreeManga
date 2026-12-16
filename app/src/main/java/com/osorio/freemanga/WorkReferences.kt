@@ -13,7 +13,7 @@ internal object WorkReferences {
         val path = url.pathSegments
         fun ref(name: String, value: String?) = value?.takeIf(id::matches)?.let { "$name:$it" }
         return when (url.host.removePrefix("www.")) {
-            "mangadex.org" -> path.getOrNull(1)?.takeIf { path.first() == "title" && MangaDexSupport.uuid.matches(it) }?.let { "md:$it" }
+            "mangadex.org" -> path.getOrNull(1)?.takeIf { path.first() in setOf("title", "manga") && MangaDexSupport.uuid.matches(it) }?.let { "md:$it" }
             "myanimelist.net" -> if (path.first() == "manga") ref("mal", path.getOrNull(1)) else null
             "anilist.co" -> if (path.first() == "manga") ref("al", path.getOrNull(1)) else null
             "mangaupdates.com" -> if (path.first() == "series") ref("mu", path.getOrNull(1)) else null
@@ -23,7 +23,15 @@ internal object WorkReferences {
         }
     }
 
-    fun of(work: Work) = (work.references + listOfNotNull(fromUrl(work.url))).toSet()
+    private fun webtoonSeries(url: String): String? {
+        val webtoon = url.toHttpUrlOrNull()?.takeIf { Sources.match(url)?.name == "WEBTOON" } ?: return null
+        val path = webtoon.pathSegments
+        if (path.size != 4 || path[1] in setOf("canvas", "challenge") || path.last() != "list" ||
+            EpisodeIndex.workId(url) == null) return null
+        return path[2].takeIf(id::matches)?.let { "wt-original:$it" }
+    }
+
+    fun of(work: Work) = (work.references + listOfNotNull(fromUrl(work.url), webtoonSeries(work.url))).toSet()
 
     fun fromDex(links: JSONObject?): List<String> = links?.keys()?.asSequence()?.mapNotNull { key ->
         val value = links.optString(key)

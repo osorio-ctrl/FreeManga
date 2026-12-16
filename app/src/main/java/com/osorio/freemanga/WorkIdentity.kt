@@ -49,8 +49,7 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
             val display=best.copy(
                 aliases=editions.flatMap{listOf(it.title)+it.aliases}.filter{it!=best.title}.distinct(),
                 genres=editions.flatMap{it.genres}.distinct(),
-                artists=editions.flatMap{it.artists}.distinct(),
-                references=editions.flatMap(WorkReferences::of).distinct())
+                artists=editions.flatMap{it.artists}.distinct())
             editions.forEach{byUrl[CatalogPolicy.canonical(it.url)]=editions}
             display
         }

@@ -336,7 +336,9 @@ class MainActivity : ComponentActivity() {
         readerResult = null
         readingChapter = chapter?.takeIf { Sources.match(it.url)?.name == it.source }
         readerAttempt = 0
-        selectedWork = work
+        val catalogEdition = (searchIndex.identity.editions(work) + homeIndex.identity.editions(work))
+            .firstOrNull { CatalogStore.workKey(it) == CatalogStore.workKey(work) && it != work }
+        selectedWork = catalogEdition?.copy(language = work.language) ?: work
         indexAttempt++
     }
 
@@ -368,6 +370,7 @@ class MainActivity : ComponentActivity() {
         val previous = lastChapter.getString(resumeKey, null)
         val legacy = lastChapter.getString(rootKey, null)
         val checked = mutableSetOf<String>()
+        val rootMetadata = kotlinx.coroutines.CompletableDeferred<Work>()
         indexLoading = true
 
         fun openAvailable(waitForPosition: Boolean) {
@@ -393,11 +396,13 @@ class MainActivity : ComponentActivity() {
             val key = CatalogStore.workKey(edition)
             if (!checked.add(key)) return
             val cached = withContext(Dispatchers.IO) { store.chapters(edition) }
-            if (key !in editionIndices && cached.isNotEmpty()) {
+            if (key !in editionIndices && cached.isNotEmpty() &&
+                (anchor == null || EditionCompatibility.sameWork(anchor, edition))) {
                 publish(edition, WorkInspection(edition, ChapterResult(cached, Status.OK, false)))
             }
             val result = try {
                 wrapper.inspect(edition) { preview ->
+                    if (key == rootKey) rootMetadata.complete(preview.work)
                     if (anchor == null || EditionCompatibility.sameWork(anchor, preview.work)) {
                         val partial = preview.chapters.copy(chapters = ChapterOrder.sorted(preview.chapters.chapters + cached))
                         publish(edition, preview.copy(chapters = partial))
@@ -408,7 +413,9 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) {
                 WorkInspection(edition, ChapterResult(emptyList(), Status.ERROR, false, "Index unavailable"))
             }
-            if (anchor != null && !EditionCompatibility.sameWork(anchor, result.work)) return
+            if (key == rootKey) rootMetadata.complete(result.work)
+            if (anchor != null && !EditionCompatibility.sameWork(anchor, result.work) &&
+                !EditionCompatibility.sameWork(rootMetadata.await(), result.work)) return
             val fresh = result.chapters
             val rows = when {
                 fresh.complete || fresh.status == Status.BLOCKED || MangaDexSupport.hidden(result.work) -> fresh.chapters
@@ -433,16 +440,17 @@ class MainActivity : ComponentActivity() {
         coroutineScope {
             launch { collect(work) }
             known.filter { it.source == "MangaDex" || ReadingLanguages.same(it.language, currentLocale) }
-                .filter { CatalogStore.workKey(it) != rootKey }.take(12).forEach { edition -> launch { collect(edition) } }
+                .filter { CatalogStore.workKey(it) != rootKey }.take(12).forEach { edition -> launch { collect(edition, work) } }
 
             val candidates = ReadingLanguages.sources(currentLocale)
-            val seed = work.copy(aliases = (work.aliases + known.flatMap { listOf(it.title) + it.aliases }).distinct())
+            val seed = work.copy(aliases = (work.aliases + known.filter { EditionCompatibility.sameWork(work, it) }
+                .flatMap { listOf(it.title) + it.aliases }).distinct())
             val dex = candidates.first { it.name == "MangaDex" }
             val dexAliases = kotlinx.coroutines.CompletableDeferred<List<Work>>()
             launch {
                 val matches = if (work.source == dex.name) listOf(work) else
                     withTimeoutOrNull(12_000) { wrapper.relatedEditions(dex, seed, currentLocale) }.orEmpty()
-                dexAliases.complete(matches)
+                dexAliases.complete(matches.filter { EditionCompatibility.sameWork(seed, it) })
                 matches.forEach { if (CatalogStore.workKey(it) != rootKey) launch { collect(it, seed) } }
             }
             candidates.filter { it != dex }.forEach { source ->

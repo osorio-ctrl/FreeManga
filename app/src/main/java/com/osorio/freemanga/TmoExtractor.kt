@@ -84,6 +84,7 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
             cover=doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.absUrl("content")
                 ?.takeIf(PublishedImages::validUrl)?:work.cover,
             genres=tags.ifEmpty{work.genres},
+            artists=(work.artists+doc.select("[itemprop=author], [itemprop=illustrator], .zt-hd__author a, .zt-hd__artist a").eachText()).distinct(),
             aliases=(work.aliases+work.title+WorkReferences.aliases(doc)).filter{it!=pageTitle}.distinct(),
             references=(work.references+WorkReferences.fromDocument(doc)).distinct())
         val declared=declaredChapterCount(doc)

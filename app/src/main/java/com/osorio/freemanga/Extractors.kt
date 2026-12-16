@@ -650,7 +650,7 @@ class WrapperExtractor(cacheDirectory: File? = null) {
         for (query in queries) {
             val page = discoveryPage(source, query, null, if (source.name == "MangaDex") null else language)
             if (page.status == Status.BLOCKED || page.status == Status.ERROR) return emptyList()
-            val matches = page.works.filter { EditionCompatibility.sameWork(anchor, it) }
+            val matches = page.works.filter { EditionCompatibility.possibleWork(anchor, it) }
             if (matches.isNotEmpty()) return matches.take(3)
         }
         return emptyList()

@@ -24,9 +24,23 @@ internal object EditionCompatibility {
 
     fun sameWork(a: Work, b: Work): Boolean {
         if (CatalogPolicy.canonical(a.url) == CatalogPolicy.canonical(b.url)) return true
-        return sameEvidence(titles(a), titles(b), creators(a), creators(b), cover(a), cover(b),
-            WorkReferences.of(a), WorkReferences.of(b))
+        val aNames = titles(a)
+        val bNames = titles(b)
+        val aAuthors = creators(a)
+        val bAuthors = creators(b)
+        val aRefs = WorkReferences.of(a)
+        val bRefs = WorkReferences.of(b)
+        if (!sameEvidence(aNames, bNames, aAuthors, bAuthors, cover(a), cover(b), aRefs, bRefs)) return false
+        if (aRefs.any { it in bRefs } || aAuthors.any { it in bAuthors } ||
+            (cover(a) != null && cover(a) == cover(b))) return true
+        // A distinctive alias published for a work is evidence; a repeated display title alone is ambiguous.
+        return CatalogPolicy.titleKey(a.title) != CatalogPolicy.titleKey(b.title) &&
+            aNames.any { it in bNames && distinctive(it) }
     }
+
+    fun possibleWork(a: Work, b: Work) = CatalogPolicy.canonical(a.url) == CatalogPolicy.canonical(b.url) ||
+        sameEvidence(titles(a), titles(b), creators(a), creators(b), cover(a), cover(b),
+            WorkReferences.of(a), WorkReferences.of(b))
 
     fun sameEvidence(
         aNames: Set<String>, bNames: Set<String>, aAuthors: Set<String>, bAuthors: Set<String>,
