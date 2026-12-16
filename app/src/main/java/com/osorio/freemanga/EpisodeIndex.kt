@@ -146,6 +146,59 @@ internal object ChapterOrder {
     }
 }
 
+internal object ChapterTimeline {
+    private fun volume(chapter: ChapterLink): String? =
+        ChapterOrder.numeric(chapter.volume)?.toPlainString() ?: chapter.volume?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun merge(
+        chapters: List<ChapterLink>,
+        language: String,
+        preferredSource: String,
+        current: ChapterLink? = null,
+    ): List<ChapterLink> {
+        val target = DiscoveryLanguage.base(language)
+        val rows = (listOfNotNull(current) + chapters)
+            .filter { DiscoveryLanguage.base(it.language) == target }
+            .distinctBy(CatalogPolicy::chapterKey)
+        val preference = compareBy<ChapterLink> { it.source == "MangaVault" }
+            .thenByDescending { it.source == preferredSource }
+        val numbered = rows.filter { ChapterOrder.numeric(it.number) != null }
+            .groupBy { ChapterOrder.numeric(it.number) }
+        val entries = numbered.values.flatMap { copies ->
+            val volumes = copies.mapNotNull(::volume).distinct()
+            if (volumes.size > 1) {
+                copies.filter { volume(it) != null }.groupBy(::volume).values.map { editions ->
+                    editions.firstOrNull { it == current } ?: editions.minWith(preference)
+                } + copies.filter { volume(it) == null }
+            } else {
+                listOf(copies.firstOrNull { it == current } ?: copies.minWith(preference))
+            }
+        }
+        // Volume orders series whose numbering restarts. Otherwise sort globally by chapter,
+        // since some publishers omit the volume even when their numbering is continuous.
+        val restarts = numbered.values.any { copies -> copies.mapNotNull(::volume).distinct().size > 1 }
+        val ordered = if (restarts) ChapterOrder.sorted(entries)
+            else entries.sortedBy { ChapterOrder.numeric(it.number) }
+        return ordered + ChapterOrder.sorted(rows.filter { ChapterOrder.numeric(it.number) == null })
+    }
+
+    fun next(current: ChapterLink?, chapters: List<ChapterLink>): ChapterLink? {
+        current ?: return null
+        val number = ChapterOrder.numeric(current.number) ?: return null
+        val position = chapters.indexOfFirst { CatalogPolicy.chapterKey(it) == CatalogPolicy.chapterKey(current) }
+        val language = DiscoveryLanguage.base(chapters.getOrNull(position)?.language).takeIf { it.isNotBlank() }
+            ?: return null
+        return chapters.drop(position + 1).firstOrNull {
+            val next = ChapterOrder.numeric(it.number) ?: return@firstOrNull false
+            val fromVolume = ChapterOrder.numeric(current.volume)
+            val toVolume = ChapterOrder.numeric(it.volume)
+            DiscoveryLanguage.base(it.language) == language &&
+                (if (fromVolume != null && toVolume != null && fromVolume != toVolume)
+                    toVolume > fromVolume else next > number)
+        }
+    }
+}
+
 /** Explicit per-source selectors. These are parsing profiles, not proof of site support. */
 internal data class ContentProfile(val rows:String,val title:String,val images:String)
 internal object ContentProfiles{

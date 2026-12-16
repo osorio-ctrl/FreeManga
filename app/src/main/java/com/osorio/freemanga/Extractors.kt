@@ -951,12 +951,23 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
             catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
         }
     }
-    internal suspend fun matchingEditions(work:Work,known:List<Work>):List<Work> = supervisorScope{
+    internal suspend fun matchingEditions(
+        work: Work,
+        known: List<Work>,
+        allSources: Boolean = false,
+        onMatches: (List<Work>) -> Unit = {},
+    ): List<Work> = supervisorScope {
         // Identify the work in language-independent bibliographic databases first.
         // Never translate a title literally and treat it as a published edition.
         val resolved=TitleResolver.resolve(work,known,client)
         val existing=(listOf(resolved)+known).filter{EditionCompatibility.sameWork(resolved,it)||DiscoveryLanguage.samePublishedTitle(resolved,it)}
-        val discovered=adapters.filter{it.source.name!="MangaVault" && (discoveryLanguage==null||DiscoveryLanguage.sourceAllowed(it.source,discoveryLanguage))}.map{adapter->async{
+        onMatches(existing)
+        val sources = if (allSources) adapters else adapters.filter {
+            it.source.name != "MangaVault" &&
+                (discoveryLanguage == null || DiscoveryLanguage.sourceAllowed(it.source, discoveryLanguage))
+        }
+        val discovered=sources.map{configured->async{
+            val adapter = if (allSources && configured.source.name == "MangaDex") MangaDexExtractor(client) else configured
             limit.withPermit{
                 val result=mutableListOf<Work>()
                 // Give each source its own budget. Keep matches even when later searches time out.
@@ -969,6 +980,7 @@ class WrapperExtractor(cacheDirectory: File? = null,private val discoveryLanguag
                         delay(650)
                     }
                 }
+                if (result.isNotEmpty()) onMatches(DiscoveryRanking.combine(result))
                 result
             }
         }}.awaitAll().flatten()

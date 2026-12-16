@@ -99,7 +99,7 @@ internal fun LocalComicReader(
     val menuActionLabel=tr("Abrir menú de lectura")
     val openMenu = { menuOpen=true }
     val closeMenu = { menuOpen=false }
-    val nextChapter=remember(chapter,chapters){ChapterOrder.nextPublished(chapter,chapters)}
+    val nextChapter=remember(chapter,chapters){ChapterTimeline.next(chapter,chapters)}
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         DisposableEffect(view) {
@@ -491,7 +491,6 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
         }
         if(!details&&indexNotice!=null){
             Text(tr("Listado incompleto")+" · "+indexNotice.substringAfter(": "),color=ink,style=MaterialTheme.typography.bodySmall)
-            if(onRefreshIndex!=null)TextButton(onClick={onDismiss();onRefreshIndex()}){Text(tr("Actualizar capítulos"))}
         }
         if(work!=null){
             Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
@@ -505,6 +504,9 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                     }
                 }
                 if(languageSearching)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+                else if (!details && onRefreshIndex != null) TextButton(onClick = onRefreshIndex) {
+                    Text(tr("Actualizar capítulos"))
+                }
             }
         }
         if(details&&sourceWork!=null){
@@ -547,7 +549,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                             Column(Modifier.weight(1f)){
                                 Text(item.number?.let{tr("Capítulo")+" "+it}?:item.title,
                                     color=if(item==chapter)MaterialTheme.colorScheme.primary else ink)
-                                Text(item.source+item.title.takeIf{it.isNotBlank()}?.let{" · "+it}.orEmpty(),
+                                Text(listOfNotNull(item.source, item.volume?.let { tr("Volumen") + " " + it }, item.title.takeIf { it.isNotBlank() }).joinToString(" · "),
                                     style=MaterialTheme.typography.labelSmall,color=ink.copy(alpha=.75f))
                             }
                         }

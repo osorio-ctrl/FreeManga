@@ -87,6 +87,7 @@ private val messages=mapOf(
     "Buscar" to ("Pesquisar" to "Search"),
     "Para ti" to ("Para você" to "For you"),
     "Artista" to ("Artista" to "Artist"),
+    "Volumen" to ("Volume" to "Volume"),
     "Actualizar capítulos" to ("Atualizar capítulos" to "Refresh chapters"),
     "Lista original de capítulos" to ("Lista original de capítulos" to "Original chapter list"),
     "Importar enlaces visibles" to ("Importar links visíveis" to "Import visible links"),
