@@ -3,6 +3,7 @@ package com.osorio.freemanga
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -137,7 +138,7 @@ internal object CommentTranslation{
             val detected=identifier.identifyLanguage(text).await()
             val from=TranslateLanguage.fromLanguageTag(detected)?:return@withPermit null
             val to=TranslateLanguage.fromLanguageTag(target)?:return@withPermit null
-            if(from==to)return@withPermit null
+            if(from==to){synchronized(cache){cache[key]=text};return@withPermit text}
             val translator=Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(from).setTargetLanguage(to).build())
             try{
                 translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
@@ -149,71 +150,74 @@ internal object CommentTranslation{
         finally{identifier.close()}
     }
 }
-@Composable internal fun WorkCommentsPanel(work:Work,known:List<Work>){
-    val language=LocalAppLanguage.current
-    val scope=rememberCoroutineScope()
-    val discussions=remember(work.url){mutableStateMapOf<String,WorkDiscussion>()}
-    var loading by remember(work.url){mutableStateOf(true)}
-    var auto by remember(work.url){mutableStateOf(true)}
-    var visible by remember(work.url){mutableIntStateOf(12)}
-    var official by remember{mutableStateOf<String?>(null)}
-    var moreLoading by remember{mutableStateOf(false)}
+/** State belongs to the details screen, not to a recyclable lazy-list cell. */
+internal class WorkCommentState{
+    val discussions=mutableStateMapOf<String,WorkDiscussion>()
+    val translations=mutableStateMapOf<String,String>()
+    val pending=mutableSetOf<String>()
+    var loading by mutableStateOf(true)
+    var moreLoading by mutableStateOf(false)
+    var visible by mutableIntStateOf(12)
+    var official by mutableStateOf<String?>(null)
+    val rows:List<WorkComment> by derivedStateOf{discussions.values.flatMap{it.comments}.distinctBy{it.key}}
+}
+@Composable internal fun rememberWorkComments(work:Work,known:List<Work>):WorkCommentState{
+    val state=remember(work.url){WorkCommentState()}
     LaunchedEffect(work.url){
-        loading=true
-        try{WorkCommentsRepository.load(work,known){d->discussions[d.url]=d}}
-        finally{loading=false}
+        state.loading=true
+        try{
+            WorkCommentsRepository.load(work,known){d->state.discussions[d.url]=d}
+        }finally{state.loading=false}
     }
-    val rows=discussions.values.flatMap{it.comments}.distinctBy{it.key}
-    val total=WorkCommentsRepository.totalLikes(rows)
-    Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-        HorizontalDivider()
-        Text(tr("Comentarios de todas las fuentes"),style=MaterialTheme.typography.titleMedium)
-        total?.let{Text(tr("Likes de los comentarios cargados")+" · "+it,style=MaterialTheme.typography.labelMedium)}
-        Text(tr("No se suman likes no publicados."),style=MaterialTheme.typography.bodySmall)
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text(tr("Traducir automáticamente"),Modifier.weight(1f))
-            Switch(auto,{auto=it})
-        }
-        if(loading){LinearProgressIndicator(Modifier.fillMaxWidth());Text(tr("Buscando comentarios públicos…"),style=MaterialTheme.typography.bodySmall)}
-        if(!loading&&rows.isEmpty())Text(tr("Sin comentarios públicos extraídos"))
-        rows.take(visible).forEach{comment->key(comment.key){
-            CommentCard(comment,language,auto){official=it}
-        }}
-        if(rows.size>visible||discussions.values.any{it.next!=null}){
-            TextButton(enabled=!moreLoading,onClick={
-                visible+=12
-                if(visible>rows.size&&!moreLoading){
-                    moreLoading=true
-                    scope.launch{
-                        try{
-                            val snapshot=discussions.values.filter{it.next!=null}.toList()
-                            for(d in snapshot){
-                                val next=WorkCommentsRepository.more(d)?:continue
-                                if(next.status in setOf(Status.OK,Status.EMPTY)){
-                                    discussions[d.url]=d.copy(comments=(d.comments+next.comments).distinctBy{it.key},
-                                        next=next.next?.takeIf{it!=d.next})
-                                }
-                            }
-                        }finally{moreLoading=false}
-                    }
+    state.official?.let{url->OfficialCommunityDialog(url,extraHost=Sources.host(url)){state.official=null}}
+    return state
+}
+internal fun LazyListScope.workComments(state:WorkCommentState,scope:CoroutineScope,language:String,work:Work){
+    // Individual lazy items: only visible comments and their media are measured.
+    val rows=state.rows
+    items(rows.take(state.visible),key={"comment:"+it.key}){comment->
+        val key=language+"|"+comment.key
+        LaunchedEffect(key){
+            if(key !in state.translations&&state.pending.add(key)){
+                // Keep the work alive for the details screen even when the cell scrolls away.
+                scope.launch{
+                    try{
+                        val translated=withContext(Dispatchers.Default){CommentTranslation.translate(comment.body,language)}
+                        state.translations[key]=translated?:comment.body
+                    }finally{state.pending.remove(key)}
                 }
-            }){Text(tr("Más comentarios"))}
-        }
-        discussions.values.distinctBy{it.url}.forEach{d->
-            TextButton(onClick={official=d.url}){
-                Text(d.source+" · "+tr("Comentar en la fuente")+(if(d.status in setOf(Status.BLOCKED,Status.ERROR))" · "+tr("Comentarios no verificables") else ""))
             }
         }
-        if(discussions.isEmpty()&&!loading)TextButton(onClick={official=work.url}){Text(tr("Comentar en la fuente"))}
-        Text(tr("El sitio puede requerir una cuenta."),style=MaterialTheme.typography.bodySmall)
+        CommentCard(comment,state.translations[key]){state.official=it}
     }
-    official?.let{url->OfficialCommunityDialog(url,extraHost=Sources.host(url)){official=null}}
+    if(rows.size>state.visible||state.discussions.values.any{it.next!=null})item("comments-more"){
+        TextButton(enabled=!state.moreLoading,onClick={
+            state.visible+=12
+            if(state.visible>rows.size&&!state.moreLoading){
+                state.moreLoading=true
+                scope.launch{
+                    try{
+                        val snapshot=state.discussions.values.filter{it.next!=null}.toList()
+                        for(d in snapshot){
+                            val next=WorkCommentsRepository.more(d)?:continue
+                            if(next.status in setOf(Status.OK,Status.EMPTY)){
+                                state.discussions[d.url]=d.copy(comments=(d.comments+next.comments).distinctBy{it.key},
+                                    next=next.next?.takeIf{it!=d.next})
+                            }
+                        }
+                    }finally{state.moreLoading=false}
+                }
+            }
+        }){Text(tr("Más comentarios"))}
+    }
+    if(!state.loading&&rows.isNotEmpty())item("comment-write"){
+        TextButton(onClick={state.official=state.discussions.values.firstOrNull{it.comments.isNotEmpty()}?.url?:work.url}){
+            Text(tr("Comentar en la fuente"))
+        }
+    }
 }
-@Composable private fun CommentCard(c:WorkComment,target:String,auto:Boolean,onOfficial:(String)->Unit){
-    val translated by produceState<String?>(null,c.key,target,auto){
-        value=if(auto)CommentTranslation.translate(c.body,target) else null
-    }
-    var original by remember(c.key,target){mutableStateOf(false)}
+@Composable private fun CommentCard(c:WorkComment,translated:String?,onOfficial:(String)->Unit){
+    var original by remember(c.key){mutableStateOf(false)}
     Surface(color=MaterialTheme.colorScheme.surface.copy(alpha=.6f),shape=MaterialTheme.shapes.medium){
         Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
@@ -225,7 +229,7 @@ internal object CommentTranslation{
             }
             Text(if(!original)translated?:c.body else c.body)
             if(translated!=null&&translated!=c.body){
-                TextButton(onClick={original=!original}){Text(tr(if(original)"Mostrar traducción" else "Mostrar original")+" · "+tr("Traducción automática"))}
+                TextButton(onClick={original=!original}){Text(tr(if(original)"Mostrar traducción" else "Mostrar original"))}
             }
             if(c.media.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 items(c.media){url->

@@ -495,6 +495,9 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
             }
         }
         if(details&&sourceWork!=null){
+            val comments=rememberWorkComments(sourceWork,editions.map{it.work})
+            val commentScope=rememberCoroutineScope()
+            val commentLanguage=LocalAppLanguage.current
             LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 item{
                     Row(horizontalArrangement=Arrangement.spacedBy(14.dp)){
@@ -515,7 +518,7 @@ private fun Modifier.readerMenuGesture(open:Boolean,mode:String,onOpen:()->Unit,
                     Text(sourceWork.synopsis?.takeIf{it.isNotBlank()}?:tr("Sin información publicada"),color=ink)}
                 item{Text(tr("Géneros y etiquetas"),color=ink,style=MaterialTheme.typography.titleMedium)
                     Text(sourceWork.genres.joinToString(" · ").ifBlank{tr("Sin información publicada")},color=ink)}
-                item("work-comments"){WorkCommentsPanel(sourceWork,editions.map{it.work})}
+                workComments(comments,commentScope,commentLanguage,sourceWork)
             }
         }else if (choices.isNotEmpty()||externalChoices.isNotEmpty()) {
             Text(tr("Capítulos"),color=ink,style=MaterialTheme.typography.titleMedium)
