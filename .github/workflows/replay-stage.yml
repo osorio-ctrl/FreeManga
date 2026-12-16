@@ -1,0 +1,49 @@
+name: Verify replayed Android change
+on:
+  push:
+    branches: [rebuild/pre-carousel-baseline]
+permissions:
+  contents: read
+jobs:
+  feed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build and test using packaged catalog
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager_path=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          "$sdkmanager_path" "platforms;android-35" "build-tools;35.0.0"
+          python scripts/bundle-catalog-seed.py
+          gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
+          sudo chmod a+rw /dev/kvm
+      - name: Verify startup after the replayed change
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: "37.0"
+          arch: x86_64
+          target: default
+          cores: 4
+          ram-size: 3072M
+          emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
+          emulator-boot-timeout: 210
+          script: |
+            adb shell wm size 420x900
+            adb install app/build/outputs/apk/debug/app-debug.apk
+            adb logcat -c
+            adb shell am start -W -n com.osorio.freemanga/.MainActivity
+            sleep 12
+            adb logcat -d -b crash
+            adb shell pidof com.osorio.freemanga
+            adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com.osorio.freemanga'
