@@ -134,6 +134,12 @@ module.exports=async(req,res)=>{
   }
   const chapter=idx.chapters[0];report.sample={number:chapter.number};report.stage="chapter manifest";
   const page=await publicGet(parsed(chapter.url),domain,"text/html");report.readerTransport={http:page.http,redirects:page.redirects};report.manifest=manifest(page.body,page.finalUrl||chapter.url,name);
+  if(name==="KuManga"){
+   const $=load(page.body);
+   const imgs=$("img").toArray();
+   const counts={};for(const e of imgs){const a=$(e);const key=(a.attr("class")||"(none)").slice(0,100);counts[key]=(counts[key]||0)+1}
+   report.readerLayout={title:$("title").first().text().trim().slice(0,120),finalPath:parsed(page.finalUrl)?.pathname.replace(/\d+/g,":id"),images:imgs.length,classes:counts,iframes:$("iframe[src]").length,noscript:$("noscript").length,canvas:$("canvas").length,loginForms:$("input[type=password]").length,readerContainers:$("[id*=reader], [class*=reader], [id*=lector], [class*=lector]").length};
+  }
   report.stage="complete";return res.json(report);
  }catch(e){report.failure={status:e.status||"ERROR",reason:String(e.message||"Unexpected response").slice(0,180),http:e.http??null};return res.json(report)}
 };
