@@ -92,7 +92,7 @@ internal data class ContentProfile(val rows:String,val title:String,val images:S
 internal object ContentProfiles{
     private val profiles=mapOf(
         "KuManga" to ContentProfile("#chapterlist, .chapter-list, .chapters","main h1, h1, .manga-title",".reading-content img, .chapter-images img, img.manga-page"),
-        "Manga Oni" to ContentProfile(".listing-chapters_wrap, .wp-manga-chapter, .chapter-list",".post-title h1, main h1, h1",".reading-content img, .page-break img"),
+        "Manga Oni" to ContentProfile(".listing-chapters_wrap, .wp-manga-chapter, .chapter-list, [data-chapter-number], [data-chapter], [data-num]",".post-title h1, main h1, h1",".reading-content img, .page-break img"),
         "MangaVault" to ContentProfile(".chapter-list, #chapterlist, .chapters","main h1, .series-title, h1",".chapter-content img, .reader-images img"),
         "MangaDex" to ContentProfile("","h1",""),
         "Uchuujin Mangas" to ContentProfile(".wp-manga-chapter, .chapter-list, #chapterlist",".post-title h1, h1","#readerarea noscript img, .reading-content img, .page-break img"),
