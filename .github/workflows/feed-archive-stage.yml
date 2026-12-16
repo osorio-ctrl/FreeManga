@@ -30,6 +30,11 @@ jobs:
                       return int(m[1])
               return None
           before = count()
+          for wait in (4, 6, 10):
+              if before is not None and before >= 100:
+                  break
+              time.sleep(wait)
+              before = count()
           assert before is not None and before >= 100, before
           adb("shell","svc","wifi","disable")
           adb("shell","svc","data","disable")
@@ -66,6 +71,8 @@ jobs:
             sleep 10
             timeout 320 bash -c 'until curl -fsSL --max-time 90 https://github.com/osorio-ctrl/FreeManga/releases/download/android-143/FreeManga.apk -o /tmp/signed.apk; do sleep 12; done'
             adb install -r /tmp/signed.apk
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=143'
+            adb shell am force-stop com.osorio.freemanga
             adb shell cmd connectivity airplane-mode enable
             adb shell svc wifi disable
             adb shell svc data disable
