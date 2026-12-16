@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: freemanga-reader-search-verification
+  group: freemanga-reader-audit-final
   cancel-in-progress: true
 jobs:
   sources:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a38fd2886079bb8ec62f3708fbc0406e09194dca
+          ref: 8a7653b5762d795eff15231aee11caeed2c7d854
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -71,6 +71,8 @@ jobs:
                       reports.flatten().forEach(::println)
                       val special = reports.flatten().first { "[sample]" in it && "animebbg.net/obras/quiero-" in it }
                       assertTrue(special, "index=OK" in special && "chapters=2" in special && "1,2" in special && "2:OK/36" in special)
+            val mg = reports.flatten().first { "[sample]" in it && "mgeko.cc/manga/solo-leveling-mg1" in it }
+            assertTrue(mg, "chapters=205" in mg && "200.5:OK" in mg)
                   }
               }
           
@@ -97,7 +99,7 @@ jobs:
                                   val request = Request.Builder().url(url).header("Range", "bytes=0-127")
                                       .apply { ready.referer?.let { header("Referer", it) } }.build()
                                   images.newCall(request).readPublic { response ->
-                                      "${response.code}/${response.header("Content-Type", "").substringBefore(';')}"
+                                      "${response.code}/${response.header("Content-Type").orEmpty().substringBefore(';')}"
                                   }
                               }.getOrDefault("network-error")
                           } else listOf(result?.reason.orEmpty())
@@ -219,7 +221,7 @@ jobs:
           if sys.argv[1] == "old":
               benchmark("166")
           else:
-              benchmark("168")
+              benchmark("169")
               verify_reader()
           PY
       - name: Measure all eight tabs and verify the Spanish chapter and back swipe
@@ -235,9 +237,9 @@ jobs:
           script: |
             adb install /tmp/old.apk
             python /tmp/nav-reader.py old
-            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-168/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
+            timeout 650 bash -c 'until curl -fsSL --max-time 65 https://github.com/osorio-ctrl/FreeManga/releases/download/android-169/FreeManga.apk -o /tmp/new.apk; do sleep 12; done'
             adb install -r /tmp/new.apk
-            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=168'
+            adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=169'
             adb logcat -c
             python /tmp/nav-reader.py new || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
