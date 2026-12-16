@@ -71,6 +71,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Dimension
 import coil.size.Size
+import coil.size.Scale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -88,14 +89,14 @@ internal fun horizontalReaderArtwork(width: Float, height: Float, gutter: Float,
 
 @Composable
 internal fun LocalComicReader(
-    pages: List<Uri>, progressKey: String? = null, referer: String? = null,
+    pages: List<Uri?>, progressKey: String? = null, referer: String? = null,
     title: String = "", chapter: ChapterLink? = null, chapterChoices: List<ChapterChoice> = emptyList(),
     sources: List<String> = emptyList(), readerLanguage: String? = null, searchingChapters: Boolean = false,
     incompleteIndex: Boolean = false, onRefreshIndex: () -> Unit = {},
     loading: Boolean = false, error: String? = null, onChapter: (ChapterLink) -> Unit = {},
     onLanguage: (String) -> Unit = {}, onSource: (String) -> Unit = {}, onRetry: () -> Unit = {},
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
-    fallbackPages: List<Uri> = emptyList(), work: Work? = null, discussionEditions: List<Work> = emptyList(),
+    fallbackPages: List<Uri?> = emptyList(), work: Work? = null, discussionEditions: List<Work> = emptyList(),
     availableLanguages: List<String> = emptyList(), episodeCounts: Map<String, Int> = emptyMap(), onPublisher: (() -> Unit)? = null,
     onRefreshPages: (() -> Unit)? = null, onAlternateCopy: (() -> Unit)? = null, onClose: () -> Unit
 ) {
@@ -246,8 +247,8 @@ internal fun LocalComicReader(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ReaderPages(
-    pages: List<Uri>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
-    onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri>,
+    pages: List<Uri?>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
+    onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri?>,
     isMangaDex: Boolean, onRefresh: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, previous: ChapterLink?, next: ChapterLink?,
     onChapter: (ChapterLink) -> Unit, onHorizontalAspect: (Float?) -> Unit,
 ) {
@@ -316,7 +317,9 @@ internal fun LocalComicReader(
         snapshotFlow{if(vertical)scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:initial else pager.settledPage}
             .collectLatest{last->
                 for(i in last+1..minOf(last+2,pages.lastIndex)){
-                    if(pages[i].scheme=="https")loader.execute(readerRequest(context,pages[i],referer,displayWidth,0))
+                    pages[i]?.takeIf { it.scheme == "https" }?.let { page ->
+                        loader.execute(readerRequest(context, page, referer, displayWidth, 0))
+                    }
                 }
             }
     }
@@ -428,7 +431,7 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
 }
 
 @Composable private fun ComicPanel(
-    uri: Uri, index: Int, referer: String?, width: Int, modifier: Modifier, loader: coil.ImageLoader,
+    uri: Uri?, index: Int, referer: String?, width: Int, modifier: Modifier, loader: coil.ImageLoader,
     fallback: Uri?, refreshChapter: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, onLoaded: (Float) -> Unit,
 ) {
     val context = LocalContext.current
@@ -440,7 +443,7 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
     var loadingPage by remember(uri){mutableStateOf(true)}
     val selected = if (usingFallback) fallback ?: uri else uri
     val model = remember(selected, referer, width, attempt) {
-        readerRequest(context, selected, referer, width, attempt)
+        selected?.let { readerRequest(context, it, referer, width, attempt) }
     }
     LaunchedEffect(failed, restricted, attempt) {
         if (failed && !restricted && attempt < 2) {
@@ -453,7 +456,7 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
         }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
-        AsyncImage(model, "Página ${index + 1}", loader, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+        if (model != null) AsyncImage(model, "Página ${index + 1}", loader, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
             onLoading = { loadingPage = true; failed = false },
             onError = {
                 val status = (it.result.throwable as? coil.network.HttpException)?.response?.code
@@ -468,17 +471,19 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
                 if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
                     onLoaded((image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f))
             })
-        if (loadingPage && !failed) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (model != null && loadingPage && !failed) Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(Modifier.size(26.dp),color=Color.White,strokeWidth=2.dp)
             Text(tr("Cargando página")+" "+(index+1),color=Color.White)
         }
-        if (failed && (restricted || attempt >= 2)) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (restricted) Text(tr("Página no disponible"), color = Color.White)
-            else TextButton(onClick = {
-                if (stale) refreshChapter?.invoke()
-                failed = false
-                loadingPage = true
-                attempt++
+        if (model == null || (failed && (restricted || attempt >= 2))) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (restricted || model == null) Text(tr("Página no disponible"), color = Color.White)
+            if (!restricted && (model != null || refreshChapter != null)) TextButton(onClick = {
+                if (stale || model == null) refreshChapter?.invoke()
+                if (model != null) {
+                    failed = false
+                    loadingPage = true
+                    attempt++
+                }
             }) { Text(tr("Reintentar página") + " " + (index + 1), color = Color.White) }
             onAlternateCopy?.let { show ->
                 TextButton(onClick = show) { Text(tr("Probar otra edición del capítulo"), color = Color.White) }
@@ -618,5 +623,6 @@ private fun readerRequest(context:android.content.Context,uri:Uri,referer:String
             setHeader("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
         }
         size(Size(Dimension.Pixels(width), Dimension.Pixels(8192)))
+        scale(Scale.FIT)
         if(attempt>0)memoryCachePolicy(CachePolicy.WRITE_ONLY)
     }.build()

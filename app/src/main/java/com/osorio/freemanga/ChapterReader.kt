@@ -9,8 +9,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-data class ReadableChapter(val pages:List<String>,val credit:String,val referer:String?=null,
-    val fallbackPages: List<String> = emptyList())
+data class ReadableChapter(val pages:List<String?>,val credit:String,val referer:String?=null,
+    val fallbackPages: List<String?> = emptyList())
 data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR,
     val redirected: ChapterLink? = null)
 
@@ -31,7 +31,10 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             manifests[key]?.takeIf { !force && now - it.first < 180_000L }?.let { return it.second }
         }
         val result = load(chapter)
-        if (result.chapter != null) synchronized(manifests) { manifests[key] = now to result }
+        if (result.chapter != null) synchronized(manifests) {
+            if (result.chapter.pages.any { it == null }) manifests.remove(key)
+            else manifests[key] = now to result
+        }
         return result
     }
 
@@ -52,9 +55,10 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
             val manifest=PublishedImages.manifest(response.body,chapter.copy(url=response.finalUrl?:chapter.url))
             val referer = if (chapter.source in setOf("AnimeBbg", "Uchuujin Mangas", "MGeko", "Fliptru")) Sources.match(chapter.url)?.root
                 else response.finalUrl ?: chapter.url
-            return@withContext if (manifest.reason != null)
+            return@withContext if (manifest.reason != null && manifest.indexedPages == null)
                 ReaderResult(reason = chapter.source + ": " + manifest.reason, status = manifest.status)
-            else ReaderResult(ReadableChapter(manifest.urls, chapter.source, referer, manifest.fallback), status = Status.OK)
+            else ReaderResult(ReadableChapter(manifest.indexedPages ?: manifest.urls, chapter.source, referer,
+                manifest.fallback), status = Status.OK)
         }
         val id=chapter.id
         if (!MangaDexSupport.uuid.matches(id))

@@ -976,8 +976,8 @@ class MainActivity : ComponentActivity() {
     selectedWork?.let { work ->
         val chapter = displayedChapter
         val book = readerResult?.chapter
-        val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
-        val fallbackUris = remember(book) { book?.fallbackPages.orEmpty().map(Uri::parse) }
+        val imageUris = remember(book) { book?.pages.orEmpty().map { it?.let(Uri::parse) } }
+        val fallbackUris = remember(book) { book?.fallbackPages.orEmpty().map { it?.let(Uri::parse) } }
         val sourceOptions = remember(allChapters, readerLanguage, chapter) {
             allChapters.filter { ReadingLanguages.same(it.language, readerLanguage) }
                 .map(ChapterLink::source).distinct().sorted()

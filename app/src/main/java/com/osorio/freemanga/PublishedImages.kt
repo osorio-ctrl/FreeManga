@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -48,7 +49,8 @@ internal object PublishedImages {
     internal data class Manifest(
         val urls: List<String>, val rejected: Int, val expected: Int?, val reason: String?,
         val status: Status = Status.EMPTY,
-        val fallback: List<String> = emptyList(),
+        val fallback: List<String?> = emptyList(),
+        val indexedPages: List<String?>? = null,
     )
     fun pages(html: String, chapter: ChapterLink): List<String> = manifest(html, chapter).urls
 
@@ -97,6 +99,71 @@ internal object PublishedImages {
             if (urls.size == pages.size) null else "Reader contains unresolved page images")
     }
 
+    private val pageNumber = Regex("""(?i)^p[áa]gina\s+(\d+)$""")
+    private val pageCounter = Regex("""^\d+\s*/\s*(\d+)$""")
+    private val placeholder = Regex(
+        """(?i)(?:blank|spacer|loading|transparent|pixel|placeholder|no-image)(?:[-_][^.]*)?\.[a-z0-9]+"""
+    )
+    private val thumbnail = Regex("""(?i)(?:thumb(?:nail)?|preview)(?:[-_][^.]*)?\.[a-z0-9]+""")
+    private val imageAttributes = listOf("data-url", "data-original", "data-lazy-src", "data-src", "src")
+    private val zonaImageAttributes = listOf("data-original", "src", "data-lazy-src", "data-src", "data-url")
+
+    private fun readerImage(value: String): Boolean =
+        validUrl(value) && !value.toHttpUrlOrNull()!!.encodedPath.substringAfterLast('/').matches(placeholder)
+
+    private fun declaredPages(doc: Document): Int? =
+        doc.selectFirst("[data-page-count], [data-total-pages]")?.let {
+            it.attr("data-page-count").ifBlank { it.attr("data-total-pages") }.toIntOrNull()?.takeIf { n -> n in 1..1000 }
+        }
+
+    private fun zonaImages(image: Element): List<String> =
+        zonaImageAttributes.map { image.absUrl(it).trim() }
+            .distinct().filter(::readerImage)
+            .filterNot { it.toHttpUrlOrNull()!!.encodedPath.substringAfterLast('/').matches(thumbnail) }
+            .sortedByDescending { it.toHttpUrlOrNull()!!.encodedPath.startsWith("/chapters/") }
+
+    private fun zonaPages(doc: Document, chapter: ChapterLink): Manifest {
+        val declared = doc.selectFirst("#page-counter")?.text()?.let { pageCounter.matchEntire(it) }
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..1000 }
+            ?: declaredPages(doc) ?: chapter.expectedPages?.takeIf { it in 1..1000 }
+        val wraps = doc.select("#reader-wrap .reader-img-wrap")
+        val rows = if (wraps.isNotEmpty()) wraps.map { wrap ->
+            val image = wrap.selectFirst("img.reader-image")
+            val number = wrap.attr("data-page").toIntOrNull()
+                ?: image?.let { pageNumber.matchEntire(it.attr("alt").trim())?.groupValues?.get(1)?.toIntOrNull() }
+            number to image?.let(::zonaImages).orEmpty()
+        } else doc.select("img.reader-image").map { img ->
+            pageNumber.matchEntire(img.attr("alt").trim())?.groupValues?.get(1)?.toIntOrNull() to zonaImages(img)
+        }
+        if (rows.isEmpty() || rows.none { it.second.isNotEmpty() }) {
+            return Manifest(emptyList(), rows.size, declared, "No published reader pages")
+        }
+        if (rows.size > 1000 || rows.any { (number, _) -> number != null && number !in 1..1000 }) {
+            return Manifest(emptyList(), 0, declared, "Reader manifest exceeds supported size")
+        }
+        val numbered = rows.all { it.first != null }
+        if (!numbered && rows.any { it.first != null }) {
+            return Manifest(emptyList(), 0, declared, "Reader page positions are inconsistent")
+        }
+        if (!numbered && declared != null && rows.size != declared) {
+            return Manifest(emptyList(), 0, declared, "Expected $declared pages; found ${rows.size}")
+        }
+        val byPage = if (numbered) rows.groupBy({ it.first!! }, { it.second }).mapValues { (_, options) ->
+            options.flatten().distinct()
+        } else rows.mapIndexed { index, (_, options) -> index + 1 to options }.toMap()
+        val count = maxOf(declared ?: 0, byPage.keys.maxOrNull() ?: 0)
+        val indexed = (1..count).map { byPage[it]?.firstOrNull() }
+        val missing = indexed.count { it == null }
+        val fallback = (1..count).map { byPage[it]?.getOrNull(1) }.takeIf { it.any { url -> url != null } }.orEmpty()
+        val reason = when {
+            missing > 0 -> "Expected $count pages; found ${count - missing}"
+            count == 1 && declared == null && wraps.isEmpty() -> "Single image without published page count; chapter completeness unknown"
+            else -> null
+        }
+        return Manifest(indexed.filterNotNull(), missing, count, reason, fallback = fallback,
+            indexedPages = indexed.takeUnless { count == 1 && declared == null && wraps.isEmpty() })
+    }
+
     /** Parse page references published by the selected reader, preserving page order. */
     fun manifest(html: String, chapter: ChapterLink): Manifest {
         val doc = Jsoup.parse(html, chapter.url)
@@ -108,35 +175,28 @@ internal object PublishedImages {
             uchuPages(doc.select("script:not([src])"), chapter.expectedPages)?.let { return it }
         }
         doc.select("aside,nav,footer,script,iframe,[role=advertisement],.ads,.advertisement").remove()
+        if (chapter.source == "ZonaTMO") return zonaPages(doc, chapter)
         val selector = ContentProfiles.get(chapter.source)?.images.orEmpty()
         if (selector.isBlank()) return Manifest(emptyList(), 0, chapter.expectedPages, "Reader layout not supported")
         val rawImages = doc.select(selector)
         val elements = if (chapter.source == "MGeko") rawImages.filterNot {
             it.attr("alt").equals("Mgeko credits", ignoreCase = true)
         } else rawImages
-        val zona = chapter.source == "ZonaTMO"
         val animeBbg = chapter.source == "AnimeBbg"
-        val numbered = if (zona) elements.map {
-            Regex("""(?i)^página\s+(\d+)$""").matchEntire(it.attr("alt"))?.groupValues?.get(1)?.toIntOrNull()
-        } else if (animeBbg) elements.map { it.closest("[data-page-num]")?.attr("data-page-num")?.toIntOrNull() }
-        else emptyList()
+        val numbered = if (animeBbg) elements.map { it.closest("[data-page-num]")?.attr("data-page-num")?.toIntOrNull() }
+            else emptyList()
         val publishedNumbers = numbered.takeIf { it.isNotEmpty() && it.all { number -> number != null && number in 1..1000 } }
-        val expected = chapter.expectedPages ?: doc.selectFirst("[data-page-count], [data-total-pages]")?.let {
-            it.attr("data-page-count").ifBlank { it.attr("data-total-pages") }.toIntOrNull()?.takeIf { n -> n in 1..1000 }
-        } ?: if (animeBbg) doc.selectFirst(".abbgReader-pageNum")?.text()?.substringAfter('/')?.trim()
-            ?.toIntOrNull()?.takeIf { it in 1..1000 } else publishedNumbers?.filterNotNull()?.maxOrNull()
-        val attributes = if (zona) listOf("src", "data-src", "data-original", "data-lazy-src", "data-url")
-            else listOf("data-url", "data-original", "data-lazy-src", "data-src", "src")
+        val expected = chapter.expectedPages ?: declaredPages(doc)
+            ?: if (animeBbg) doc.selectFirst(".abbgReader-pageNum")?.text()?.substringAfter('/')?.trim()
+                ?.toIntOrNull()?.takeIf { it in 1..1000 } else null
         var rejected=0
         val found=mutableListOf<String>()
         for(element in elements){
-            val value=attributes.asSequence()
-                .map{element.absUrl(it).trim()}.firstOrNull{
-                    validUrl(it) && (!animeBbg || it.toHttpUrlOrNull()?.let { img ->
-                        img.host.endsWith(".animebbg.net") && img.encodedPath.startsWith("/pub/")
-                    } == true) && !it.toHttpUrlOrNull()!!.encodedPath.substringAfterLast('/').matches(
-                        Regex("(?i)(?:blank|spacer|loading|transparent|pixel|placeholder|no-image)(?:[-_][^.]*)?\\.[a-z0-9]+"))
-                }
+            val value = imageAttributes.asSequence().map { element.absUrl(it).trim() }.firstOrNull {
+                readerImage(it) && (!animeBbg || it.toHttpUrlOrNull()?.let { img ->
+                    img.host.endsWith(".animebbg.net") && img.encodedPath.startsWith("/pub/")
+                } == true)
+            }
             if(value==null)rejected++ else found.add(value)
         }
         val publicSinglePage = chapter.source in setOf("WEBTOON", "NAVER WEBTOON", "Fliptru", "MGeko") &&

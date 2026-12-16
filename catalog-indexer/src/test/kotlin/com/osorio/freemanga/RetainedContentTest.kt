@@ -51,6 +51,28 @@ class RetainedContentTest{
         assertNotNull(incomplete.reason)
     }
 
+    @Test fun zonaUsesTheReadersTotalAndKeepsGapsInTheirPublishedPositions() = runBlocking {
+        val chapter = ChapterLink("7", "Capítulo 1", "1", null, "es", "https://zonatmo.org/view_uploads/7", "ZonaTMO")
+        val html = """
+            <div id="page-counter">1 / 5</div>
+            <div id="reader-wrap">
+              <div class="reader-img-wrap" data-page="3"><img class="reader-image" alt="Página 3"
+                src="/chapters/7/3.webp" data-original="https://storage2.zonatmo.org/chapters/7/3.webp"></div>
+              <div class="reader-img-wrap" data-page="1"><img class="reader-image"
+                src="/preview.webp" data-src="/chapters/7/1.webp"></div>
+              <div class="reader-img-wrap" data-page="2"><img class="reader-image" src="/loading.svg"></div>
+              <div class="reader-img-wrap" data-page="4"></div>
+            </div>
+        """.trimIndent()
+        val manifest = PublishedImages.manifest(html, chapter)
+        assertEquals(5, manifest.expected)
+        assertEquals(3, manifest.rejected)
+        val book = ChapterReader(client { 200 to html }).load(chapter).chapter!!
+        assertEquals(listOf("https://zonatmo.org/chapters/7/1.webp", null,
+            "https://storage2.zonatmo.org/chapters/7/3.webp", null, null), book.pages)
+        assertEquals(listOf(null, null, "https://zonatmo.org/chapters/7/3.webp", null, null), book.fallbackPages)
+    }
+
     @Test fun mangaDexPublicApiFixture()=runBlocking{
         val id="12345678-1234-1234-1234-123456789abc"
         val c=client{req->200 to if(req.url.encodedPath.startsWith("/at-home/"))
