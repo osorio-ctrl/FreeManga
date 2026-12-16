@@ -24,6 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -58,17 +63,26 @@ internal class SearchHistory(context:Context){
     fun clear(){entries=emptyList();prefs.edit().remove("entries").apply()}
 }
 
-@Composable internal fun BottomSearchBar(onOpen:()->Unit){
+@Composable internal fun BottomSearchBar(backdrop:GraphicsLayer,modifier:Modifier=Modifier,onOpen:()->Unit){
     val theme=LocalReaderTheme.current
-    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp)
-        .border(1.dp,theme.ink.copy(alpha=.25f),RoundedCornerShape(28.dp))
-        .clickable(onClick=onOpen).padding(horizontal=16.dp,vertical=12.dp),
-        verticalAlignment=Alignment.CenterVertically){
-        Icon(Icons.Outlined.Search,null,tint=theme.ink)
-        Text(tr("Buscar por título"),Modifier.weight(1f).padding(start=12.dp),color=theme.ink.copy(alpha=.8f))
-        Icon(Icons.Outlined.Mic,null,tint=theme.ink)
-        Spacer(Modifier.width(16.dp))
-        Icon(Icons.Outlined.PhotoCamera,null,tint=theme.ink)
+    val shape=RoundedCornerShape(28.dp)
+    Box(modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=7.dp).height(54.dp)
+        .clip(shape).clickable(onClick=onOpen)){
+        // Draw the actual feed underneath, not a solid colored bar or a border.
+        // RenderEffect blur is supported on Android 12+; older devices retain translucency.
+        if(android.os.Build.VERSION.SDK_INT>=31)Canvas(Modifier.matchParentSize().blur(18.dp)){
+            translate(left=-16.dp.toPx(),top=size.height-backdrop.size.height+7.dp.toPx()){
+                drawLayer(backdrop)
+            }
+        }
+        Box(Modifier.matchParentSize().background(theme.background.copy(alpha=if(android.os.Build.VERSION.SDK_INT>=31).48f else .83f)))
+        Row(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Icon(Icons.Outlined.Search,null,tint=theme.ink)
+            Text(tr("Buscar por título"),Modifier.weight(1f).padding(start=12.dp),color=theme.ink.copy(alpha=.85f))
+            Icon(Icons.Outlined.Mic,null,tint=theme.ink)
+            Spacer(Modifier.width(16.dp))
+            Icon(Icons.Outlined.PhotoCamera,null,tint=theme.ink)
+        }
     }
 }
 
@@ -132,7 +146,6 @@ internal class SearchHistory(context:Context){
         Box(Modifier.matchParentSize().clickable(interactionSource=remember{MutableInteractionSource()},indication=null){keyboard?.hide()})
         if(active||progress>0f)Column(Modifier.fillMaxSize().graphicsLayer{alpha=progress}.safeDrawingPadding().imePadding().padding(horizontal=16.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                IconButton(onClick=onClose){Icon(Icons.Outlined.ArrowBack,tr("Volver"),tint=ink)}
                 IconButton(enabled=!busy,onClick={runCatching{file.launch("*/*")}.onFailure{onMessage(errorFile)}}){
                     Icon(Icons.Outlined.Add,tr("Adjuntar archivo"),tint=ink)
                 }
@@ -140,7 +153,7 @@ internal class SearchHistory(context:Context){
                     placeholder={Text(tr("Buscar por título"),color=ink.copy(alpha=.7f))},
                     colors=TextFieldDefaults.colors(focusedTextColor=ink,unfocusedTextColor=ink,
                         focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,
-                        focusedIndicatorColor=theme.accent,unfocusedIndicatorColor=ink.copy(alpha=.35f),cursorColor=ink),
+                        focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,cursorColor=ink),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                     keyboardActions=KeyboardActions(onSearch={history.record(query);keyboard?.hide()}))
                 IconButton(enabled=!busy,onClick={
@@ -165,17 +178,16 @@ internal class SearchHistory(context:Context){
             message?.let{Text(it,Modifier.padding(12.dp),color=ink)}
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=14.dp)){
                 if(query.isBlank()&&visualMatches.isEmpty()){
-                    item{
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text(tr("Historial de búsquedas"),Modifier.weight(1f),color=ink)
-                            if(history.entries.isNotEmpty())IconButton(onClick=history::clear){Icon(Icons.Outlined.Delete,tr("Borrar historial"),tint=ink)}
-                        }
-                    }
                     items(history.entries,key={it.query}){entry->
                         Row(Modifier.fillMaxWidth().clickable{onQuery(entry.query)}.padding(vertical=12.dp),
                             verticalAlignment=Alignment.CenterVertically){
                             Icon(Icons.Outlined.History,null,tint=ink.copy(alpha=.8f))
                             Text(entry.query,Modifier.padding(start=18.dp).weight(1f),color=ink)
+                        }
+                    }
+                    if(history.entries.isNotEmpty())item{
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                            IconButton(onClick=history::clear){Icon(Icons.Outlined.Delete,tr("Borrar historial"),tint=ink.copy(alpha=.7f))}
                         }
                     }
                 }else{
