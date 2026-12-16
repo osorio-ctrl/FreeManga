@@ -50,7 +50,8 @@ internal class WorkIdentity(input:List<Work>, preferredLanguage:String="es") {
             val display=best.copy(
                 aliases=editions.flatMap{listOf(it.title)+it.aliases}.filter{it!=best.title}.distinct(),
                 genres=editions.flatMap{it.genres}.distinct(),
-                artists=editions.flatMap{it.artists}.distinct())
+                artists=editions.flatMap{it.artists}.distinct(),
+                ranks=editions.fold(emptyMap<String,Int>()){acc,edition->DiscoveryRanking.merge(acc,edition.ranks)})
             editions.forEach{byUrl[CatalogPolicy.canonical(it.url)]=editions}
             display
         }

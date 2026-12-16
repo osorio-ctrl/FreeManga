@@ -44,7 +44,10 @@ internal data class PersonalizedCatalog(
             val rows=linkedMapOf<String,List<Work>>()
             for(key in feed.shelves.keys){
                 val orderedKey=if(key.startsWith("@"))key else categories.next()
-                rows[orderedKey]=feed.shelves.getValue(orderedKey).sortedByDescending(::score)
+                rows[orderedKey]=feed.shelves.getValue(orderedKey).sortedByDescending{w->
+                    val affinity=score(w)
+                    DiscoveryRanking.score(w)+.65*affinity/(1.0+affinity)
+                }
             }
             return PersonalizedCatalog(rows)
         }

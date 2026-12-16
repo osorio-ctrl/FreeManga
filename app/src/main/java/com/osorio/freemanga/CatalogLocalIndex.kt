@@ -11,7 +11,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
         }
     }.values.filter{PublishedTitle.valid(it.title)}
     val identity=WorkIdentity(merged,preferredLanguage)
-    val works=identity.works
+    val works=DiscoveryRanking.ordered(identity.works)
     val shelves:Map<String,List<Work>> = linkedMapOf<String,List<Work>>().apply{
         if(works.isNotEmpty())put("@all",works)
         putAll(GenreTags.groups(works))
@@ -26,7 +26,8 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
         if(query.isBlank())return works
         val q=CatalogPolicy.titleKey(query)
         return works.mapIndexed{i,w->w to CatalogPolicy.titleScoreKeys(titleKeys[i],q)}
-            .filter{it.second>0}.sortedByDescending{it.second}.map{it.first}
+            .filter{it.second>0}.sortedWith(compareByDescending<Pair<Work,Int>>{it.second}
+                .thenByDescending{DiscoveryRanking.score(it.first)}).map{it.first}
     }
     fun find(query:String):List<Work>{
         val needle=CatalogPolicy.searchKey(query)

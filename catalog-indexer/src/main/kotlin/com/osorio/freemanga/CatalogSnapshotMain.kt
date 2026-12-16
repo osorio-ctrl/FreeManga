@@ -73,8 +73,13 @@ fun main()=runBlocking{
                 var pageCount=0
                 var enriched=0
                 var blocked=false
+                // Fresh ranked lists are revisited every run. The separate directory cursor keeps discovery moving.
+                val featuredResult=adapter.featured()
+                val featured=featuredResult.works.filter{it.source==adapter.source.name&&Sources.isCatalogWork(it)&&PublishedTitle.valid(it.title)}
+                delay(650)
                 for(pageNumber in 0 until 4){
                     if(!visited.add(cursor)){outcome="repeated cursor";break}
+                    if(featuredResult.status==Status.BLOCKED){blocked=true;outcome="Featured endpoint restricted";break}
                     val page=adapter.catalog(cursor)
                     if(page.status!=Status.OK&&page.status!=Status.EMPTY){
                         blocked=page.status==Status.BLOCKED
@@ -97,7 +102,7 @@ fun main()=runBlocking{
                         break
                     }
                     all.clear()
-                    candidate.entries.take(125).forEach{all[it.key]=it.value}
+                    candidate.entries.take(400).forEach{all[it.key]=it.value}
                     cursor=next;fetched=true
                     if(all.size>=125){outcome="rotating feed window full";break}
                     if(cursor==null){outcome="end of discovered directory (not proof of complete site)";break}
@@ -123,10 +128,14 @@ fun main()=runBlocking{
                     }
                 }
                 println("${adapter.source.name}: pages=$pageCount total=${all.size} withGenres=${all.values.count{it.genres.isNotEmpty()}} enriched=$enriched status=$outcome")
-                if(fetched&&all.isNotEmpty()){
+                if((fetched&&all.isNotEmpty())||featured.isNotEmpty()){
                     // Preserve past discovery windows, with the latest feed first.
                     val archive=linkedMapOf<String,Work>()
-                    all.values.filter(Sources::isCatalogWork).forEach{archive[CatalogPolicy.canonical(it.url)]=it}
+                    val cycle=System.getenv("GITHUB_RUN_NUMBER")?.toLongOrNull()?:0L
+                    val fresh=CatalogPolicy.unique(featured+all.values.filter(Sources::isCatalogWork))
+                    val window=DiscoveryRanking.window(featured,all.values.toList(),cycle)
+                    window.forEach{archive[CatalogPolicy.canonical(it.url)]=it}
+                    fresh.forEach{w->val key=CatalogPolicy.canonical(w.url);archive[key]=archive[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w}
                     val previous=prior?.optJSONArray("works")
                     if(previous!=null)for(i in 0 until previous.length()){
                         val w=runCatching{decode(previous.getJSONObject(i))}.getOrNull()?:continue
@@ -141,8 +150,8 @@ fun main()=runBlocking{
                         bytes=snapshot(adapter.source,cursor,rows)
                     }
                     write(http,url,token,bytes)
-                    println("${adapter.source.name}: ${all.size} feed records; ${rows.size} searchable records")
-                    all.size
+                    println("${adapter.source.name}: ${window.size} priority/rotating feed records; ${featured.size} published ranked candidates; ${rows.size} searchable records")
+                    window.size
                 }else{
                     println("${adapter.source.name}: no new accessible catalog batch")
                     0

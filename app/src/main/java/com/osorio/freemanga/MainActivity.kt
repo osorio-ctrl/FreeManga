@@ -867,9 +867,9 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val works=index.works
                 val ranked by produceState(emptyList<Work>(),index,popularWorks,language){
                     value=withContext(Dispatchers.Default){
-                        val available=popularWorks+works.filter{it.ranks.isNotEmpty()}
-                        WorkIdentity(available,language).works.filter{it.ranks.isNotEmpty()&&it.cover!=null}
-                            .sortedBy{it.ranks.values.minOrNull()?:Int.MAX_VALUE}.take(20)
+                        val available=popularWorks+works.filter{DiscoveryRanking.popularity(it)!=null}
+                        WorkIdentity(available,language).works.filter{DiscoveryRanking.popularity(it)!=null&&it.cover!=null}
+                            .sortedBy{DiscoveryRanking.popularity(it)?:Int.MAX_VALUE}.take(20)
                     }
                 }
                 Column{

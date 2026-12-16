@@ -45,10 +45,11 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
         val doc = Jsoup.parse(response.body, source.root)
         val rankings = listOf("Populares", "En tendencia")
             .zip(listOf("#pills-populars", "#pills-trending")).flatMap { (label, selector) ->
-                zonaWorks(doc, source, selector).mapIndexed { index, work -> work.copy(ranks = mapOf(label to index + 1)) }
+                DiscoveryRanking.stamp(zonaWorks(doc, source, selector),"popular")
             }
-        val merged = rankings.groupBy { CatalogPolicy.canonical(it.url) }.values.map { editions ->
-            editions.first().copy(ranks = editions.flatMap { it.ranks.entries }.associate { it.toPair() })
+        val additional=DiscoveryRanking.fromHtml(doc,source){html->zonaWorks(Jsoup.parse(html,response.finalUrl?:source.root),source)}
+        val merged = (rankings+additional).groupBy { CatalogPolicy.canonical(it.url) }.values.map { editions ->
+            editions.reduce(CatalogPolicy::mergeMetadata)
         }
         return CatalogResult(source, merged, if (merged.isEmpty()) Status.EMPTY else Status.OK)
     }

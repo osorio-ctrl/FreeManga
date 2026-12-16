@@ -38,7 +38,10 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
                     val cursor=cursors.getString(name,null)
                     val page=wrapper.discoveryPage(adapter.source,null,cursor)
                     if(page.status==Status.OK||page.status==Status.EMPTY){
-                        if(store.replaceFeed(adapter.source,page.works))ok=true
+                        val featured=adapter.featured()
+                        val cycle=System.currentTimeMillis()/TimeUnit.HOURS.toMillis(2)
+                        val window=DiscoveryRanking.window(featured.works,page.works,cycle)
+                        if(store.replaceFeed(adapter.source,window))ok=true
                         cursors.edit().putString(name,page.next?.takeIf{it!=cursor}).apply()
                     }else if(page.status==Status.BLOCKED){
                         cursors.edit().putLong("retry:$name",System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6)).apply()
