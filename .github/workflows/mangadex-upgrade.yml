@@ -90,23 +90,24 @@ jobs:
       - name: Verify profile filters and animated search after upgrading
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: "37.0"
+          api-level: "36"
           arch: x86_64
           target: default
           cores: 4
           ram-size: 3072M
-          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
+          emulator-options: -no-window -gpu software -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -no-metrics
           emulator-boot-timeout: 210
           script: |
             adb install /tmp/previous.apk
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            timeout 550 bash -c 'until curl -fsSL --max-time 55 https://github.com/osorio-ctrl/FreeManga/releases/download/android-162/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
+            timeout 100 bash -c 'until curl -fsSL --max-time 55 https://github.com/osorio-ctrl/FreeManga/releases/download/android-162/FreeManga.apk -o /tmp/updated.apk; do sleep 12; done'
             adb install -r /tmp/updated.apk
             adb shell dumpsys package com.osorio.freemanga | grep -F 'versionCode=162'
             adb shell am force-stop com.osorio.freemanga
             adb logcat -c
+            adb shell input keyevent 82
             adb shell am start -W -n com.osorio.freemanga/.MainActivity
-            python /tmp/freemanga-edge.py || { adb exec-out screencap -p > /tmp/freemanga-edge.png; adb logcat -d -b crash; exit 1; }
+            python /tmp/freemanga-edge.py || { adb logcat -d -b crash; exit 1; }
             adb shell pidof com.osorio.freemanga
             adb logcat -d -b crash
       - uses: actions/upload-artifact@v4
