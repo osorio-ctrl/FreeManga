@@ -1229,7 +1229,17 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             WorkIdentity(available,language).works.take(20)
         }
     }
-    val popularPager=rememberPagerState(initialPage=0){ranked.size}
+    var popularPage by rememberSaveable { mutableIntStateOf(0) }
+    val pageCount = ranked.size
+    val popularPager = key(pageCount) {
+        // A provider from the previous layout can still be reading page keys
+        // when an incoming catalog changes the carousel's length.
+        val state = rememberPagerState(initialPage = popularPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount }
+        LaunchedEffect(state) {
+            if (pageCount > 0) snapshotFlow { state.currentPage }.collect { popularPage = it }
+        }
+        state
+    }
     val coverContext=LocalContext.current
     // Warm the same Coil cache used by WorkCover at the carousel's maximum
     // display size. Limit prefetch to the featured row, never the entire feed.
@@ -1383,7 +1393,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                     Box(Modifier.fillMaxWidth().height((if(ranked.isNotEmpty())430.dp else 300.dp)+extra)){
                         GardenHero(garden,Modifier.fillMaxWidth().height(300.dp+extra).align(Alignment.TopCenter),animateTree)
                         if(ranked.isNotEmpty())Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()){
-                            PopularCoverFlow(ranked,popularPager,isSaved,onOpen,onSave)
+                            key(ranked.size) { PopularCoverFlow(ranked,popularPager,isSaved,onOpen,onSave) }
                         }
                     }
                     if(ranked.isEmpty()){
@@ -1408,10 +1418,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
         val side=((maxWidth-cardWidth)/2).coerceAtLeast(0.dp)
         HorizontalPager(state=state,pageSize=PageSize.Fixed(cardWidth),contentPadding=PaddingValues(horizontal=side),
             pageSpacing=(-18).dp,beyondViewportPageCount=2,verticalAlignment=Alignment.CenterVertically,
-            modifier=Modifier.fillMaxSize(),key={CatalogStore.workKey(works[it])}){page->
+            modifier=Modifier.fillMaxSize(),key={page->works.getOrNull(page)?.let(CatalogStore::workKey) ?: "pending-cover:$page"}){page->
+            val w=works.getOrNull(page) ?: return@HorizontalPager
             val offset=(page-state.currentPage)-state.currentPageOffsetFraction
             val distance=kotlin.math.abs(offset).coerceIn(0f,1f)
-            val w=works[page]
             Box(Modifier.fillMaxWidth().height(205.dp).zIndex(1f-distance).graphicsLayer{
                 scaleX=1f-.23f*distance
                 scaleY=1f-.23f*distance
