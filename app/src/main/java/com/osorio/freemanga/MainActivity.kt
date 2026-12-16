@@ -447,11 +447,11 @@ class MainActivity : ComponentActivity() {
             }
             candidates.filter { it != dex }.forEach { source ->
                 launch {
-                    val direct = if (known.any { it.source == source && ReadingLanguages.same(it.language, currentLocale) })
+                    val direct = if (known.any { it.source == source.name && ReadingLanguages.same(it.language, currentLocale) })
                         emptyList() else withTimeoutOrNull(12_000) { wrapper.relatedEditions(source, seed, currentLocale) }.orEmpty()
                     if (direct.isNotEmpty()) {
                         direct.forEach { launch { collect(it, seed) } }
-                    } else if (known.none { it.source == source && ReadingLanguages.same(it.language, currentLocale) }) {
+                    } else if (known.none { it.source == source.name && ReadingLanguages.same(it.language, currentLocale) }) {
                         val aliases = dexAliases.await()
                         val additional = aliases.flatMap { listOf(it.title) + it.aliases }
                             .filter { CatalogPolicy.titleKey(it) !in EditionCompatibility.titles(seed) }.distinct()
