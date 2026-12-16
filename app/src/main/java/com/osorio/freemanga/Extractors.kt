@@ -70,6 +70,10 @@ object CatalogPolicy {
     internal fun searchKey(text: String): String = Normalizer.normalize(
         Normalizer.normalize(normalize(text), Normalizer.Form.NFD)
             .replace(Regex("(?<=\\p{IsLatin})\\p{M}+"), ""), Normalizer.Form.NFC)
+    fun titleMatches(work:Work,query:String):Boolean {
+        val needle=searchKey(query)
+        return (listOf(work.title)+work.aliases).any{searchKey(it).contains(needle)}
+    }
     fun matches(work: Work, query: String): Boolean {
         val needle = searchKey(query)
         return (listOf(work.title, work.category) + work.aliases + work.artists + work.genres)
@@ -148,6 +152,9 @@ internal interface CatalogExtractor {
     val source: Source
     suspend fun search(query: String): CatalogResult
     suspend fun catalog(cursor: String?): CatalogResult = search("")
+    // A source may implement native public search pagination. Otherwise follow its published catalog.
+    suspend fun searchPage(query:String,cursor:String?):CatalogResult =
+        catalog(cursor).let{it.copy(works=it.works.filter{w->CatalogPolicy.titleMatches(w,query)})}
     suspend fun metadata(work:Work):CatalogResult=CatalogResult(source,emptyList(),Status.EMPTY,"No metadata adapter")
     suspend fun popular(): CatalogResult = CatalogResult(source, emptyList(), Status.EMPTY)
     suspend fun inspect(work: Work): WorkInspection = WorkInspection(work, chapters(work))
@@ -330,6 +337,9 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
 internal class MangaDexExtractor(private val client: OkHttpClient) : CatalogExtractor {
     override val source = Sources.all.first { it.name == "MangaDex" }
     override suspend fun search(query: String) = page(query, 0)
+    override suspend fun searchPage(query:String,cursor:String?)=page(query,cursor?.toIntOrNull()?:0).let{
+        it.copy(works=it.works.filter{w->CatalogPolicy.titleMatches(w,query)})
+    }
     override suspend fun catalog(cursor: String?) = page("", cursor?.toIntOrNull() ?: 0)
     private suspend fun page(query: String, offset: Int): CatalogResult {
         val url = "https://api.mangadex.org/manga".toHttpUrl().newBuilder()
@@ -433,6 +443,15 @@ class WrapperExtractor(cacheDirectory: File? = null) {
                 final
             }
         } }.awaitAll()
+    }
+    internal suspend fun discoveryPage(source:Source,query:String?,cursor:String?):CatalogResult {
+        val adapter=adapters.firstOrNull{it.source==source}
+            ?:return CatalogResult(source,emptyList(),Status.ERROR,"Unknown source")
+        return limit.withPermit {
+            try{if(query==null)adapter.catalog(cursor) else adapter.searchPage(query,cursor)}
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){CatalogResult(source,emptyList(),Status.ERROR,"Source failure")}
+        }
     }
     suspend fun chapters(work:Work): ChapterResult = inspect(work).chapters
     internal suspend fun inspect(work:Work): WorkInspection {

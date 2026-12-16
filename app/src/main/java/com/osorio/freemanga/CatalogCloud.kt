@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 internal class CatalogCloud(private val context:Context,private val store:CatalogStore){
     private val client=OkHttpClient.Builder().callTimeout(15,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
-    private val prefs=context.getSharedPreferences("catalog-cloud-v1",0)
+    private val prefs=context.getSharedPreferences("catalog-cloud-rotating-v2",0)
     private fun import(source:Source,body:String):Boolean {
         val data=JSONObject(body)
         if(data.optInt("schema")!=1||data.optString("source")!=source.name)return false
@@ -25,8 +25,7 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
             }?.copy(verified=false)
         }
         if(works.isEmpty())return false
-        store.save(CatalogResult(source,works,Status.OK))
-        return true
+        return store.replaceFeed(source,works)
     }
     fun seedBundled() {
         @Suppress("DEPRECATION")
@@ -35,6 +34,7 @@ internal class CatalogCloud(private val context:Context,private val store:Catalo
         val build=if(android.os.Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong()
         if(prefs.getLong("seeded-build",0)==build)return
         Sources.all.forEachIndexed{i,source->
+            if(store.hasFeed(source))return@forEachIndexed
             runCatching{
                 context.assets.open("catalog-seed/$i.json").bufferedReader().use{import(source,it.readText())}
             }

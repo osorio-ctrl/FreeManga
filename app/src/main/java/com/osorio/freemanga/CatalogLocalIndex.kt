@@ -7,6 +7,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     private val fields=works.map { w ->
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     }
+    fun findTitles(query:String):List<Work> = works.filter{CatalogPolicy.titleMatches(it,query)}
     fun find(query:String):List<Work>{
         val needle=CatalogPolicy.searchKey(query)
         if(needle.isBlank())return works

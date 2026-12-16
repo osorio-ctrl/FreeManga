@@ -24,7 +24,7 @@ def fetch(i):
         if not isinstance(rows, list):
             return 0
         # Prefer records with source-provided cover URLs; keep the APK seed small.
-        data["works"] = sorted(rows, key=lambda w: not bool(w.get("cover")))[:600]
+        data["works"] = sorted(rows, key=lambda w: not bool(w.get("cover")))[:125]
         while data["works"]:
             payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
             if len(payload) <= 256 * 1024:

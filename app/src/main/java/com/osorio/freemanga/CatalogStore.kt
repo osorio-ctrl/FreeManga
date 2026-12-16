@@ -8,14 +8,45 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Public catalog metadata and published episode links only. No remote chapter media. */
-class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,"catalog-v1.db",null,1){
+class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,"catalog-v1.db",null,2){
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE works (id TEXT PRIMARY KEY, source TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE episodes (work_id TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY(work_id,id))")
         db.execSQL("CREATE TABLE source_state (source TEXT PRIMARY KEY, status TEXT NOT NULL, checked INTEGER NOT NULL, reason TEXT)")
         db.execSQL("CREATE INDEX episode_recent ON episodes(first_seen)")
+        createFeed(db)
     }
-    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=Unit
+    private fun createFeed(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS rotating_feed (id TEXT PRIMARY KEY, source TEXT NOT NULL, payload TEXT NOT NULL, seen INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS rotating_feed_source ON rotating_feed(source)")
+    }
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){if(oldVersion<2)createFeed(db)}
+    // Separate temporary feed from persistent work/chapter/history records.
+    fun hasFeed(source:Source):Boolean=readableDatabase.rawQuery("SELECT 1 FROM rotating_feed WHERE source=? LIMIT 1",arrayOf(source.name)).use{it.moveToFirst()}
+    fun replaceFeed(source:Source,works:List<Work>):Boolean {
+        val rows=CatalogPolicy.unique(works.filter{valid(it)&&it.source==source.name&&it.title.isNotBlank()}).take(125)
+        if(rows.isEmpty())return false
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            db.delete("rotating_feed","source=?",arrayOf(source.name))
+            val now=System.currentTimeMillis()
+            for(w in rows)db.insertOrThrow("rotating_feed",null,ContentValues().apply{
+                put("id",workKey(w));put("source",source.name);put("payload",encodeWork(w).toString());put("seen",now)
+            })
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+    fun feedWorks():List<Work>{
+        val db=readableDatabase
+        return Sources.all.flatMap{source->
+            val table=if(hasFeed(source))"rotating_feed" else "works"
+            db.rawQuery("SELECT payload FROM "+table+" WHERE source=? ORDER BY seen DESC LIMIT 125",arrayOf(source.name)).use{c->
+                buildList<Work>{while(c.moveToNext())runCatching{decodeWork(JSONObject(c.getString(0)))}.getOrNull()?.takeIf(::valid)?.let{add(it)}}
+            }
+        }
+    }
     companion object{
         fun workKey(w:Work)=CatalogPolicy.canonical(w.url)
         fun encodeWork(w:Work)=JSONObject().put("title",w.title).put("url",w.url).put("source",w.source)

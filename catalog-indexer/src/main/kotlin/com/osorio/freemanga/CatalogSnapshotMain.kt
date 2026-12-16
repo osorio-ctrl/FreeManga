@@ -65,10 +65,7 @@ fun main()=runBlocking{
                 val prior=read(http,url)
                 if(prior!=null)check(prior.optInt("schema")==1&&prior.optString("source")==adapter.source.name)
                 val all=linkedMapOf<String,Work>()
-                prior?.optJSONArray("works")?.let{a->for(i in 0 until a.length()){
-                    val w=decode(a.getJSONObject(i))
-                    if(Sources.match(w.url)==adapter.source&&w.source==adapter.source.name)all[CatalogPolicy.canonical(w.url)]=w
-                }}
+                // Each run produces a new small window; retain the previous snapshot on failure.
                 var cursor=prior?.takeUnless{it.isNull("next")}?.optString("next")?.ifBlank{null}
                 val visited=mutableSetOf<String?>()
                 var fetched=false
@@ -76,7 +73,7 @@ fun main()=runBlocking{
                 var pageCount=0
                 var enriched=0
                 var blocked=false
-                for(pageNumber in 0 until 12){
+                for(pageNumber in 0 until 4){
                     if(!visited.add(cursor)){outcome="repeated cursor";break}
                     val page=adapter.catalog(cursor)
                     if(page.status!=Status.OK&&page.status!=Status.EMPTY){
@@ -94,12 +91,15 @@ fun main()=runBlocking{
                         candidate[key]=candidate[key]?.let{CatalogPolicy.mergeMetadata(it,w)}?:w
                     }
                     val next=page.next
-                    if(candidate.size>30000||snapshot(adapter.source,next,candidate.values).size>LIMIT){
+                    if(snapshot(adapter.source,next,candidate.values.take(125)).size>LIMIT){
                         outcome="snapshot size limit reached; cursor retained"
                         println("${adapter.source.name}: $outcome")
                         break
                     }
-                    all.clear();all.putAll(candidate);cursor=next;fetched=true
+                    all.clear()
+                    candidate.entries.take(125).forEach{all[it.key]=it.value}
+                    cursor=next;fetched=true
+                    if(all.size>=125){outcome="rotating feed window full";break}
                     if(cursor==null){outcome="end of discovered directory (not proof of complete site)";break}
                     delay(1500)
                 }

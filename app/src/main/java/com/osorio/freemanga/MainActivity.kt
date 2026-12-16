@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -173,42 +175,49 @@ class MainActivity : ComponentActivity() {
     val wrapper = remember { WrapperExtractor(java.io.File(context.cacheDir, "catalog-http")) }
     val store = remember { CatalogStore(context.applicationContext) }
     val language=LocalAppLanguage.current
-    var homeIndex by remember { mutableStateOf(CatalogLocalIndex(StarterCatalog.works,language)) }
-    fun isSaved(w:Work)=remote.any{homeIndex.identity.same(it,w)}
-    fun toggleWork(w:Work){
-        if(isSaved(w))remote.removeAll{homeIndex.identity.same(it,w)} else remote.add(w)
-        persistRemote()
-    }
+    var feedSeed by remember{mutableStateOf(StarterCatalog.works)}
     var selectedWork by remember { mutableStateOf<Work?>(null) }
     val catalogRevision by CatalogSyncWorker.revision.collectAsState()
-    suspend fun reloadLocalCatalog() {
-        val next = withContext(Dispatchers.IO) {
-            CatalogCloud(context.applicationContext,store).seedBundled()
-            CatalogLocalIndex(StarterCatalog.combine(store.search("")),language)
-        }
-        homeIndex = next
+    val liveScope=rememberCoroutineScope()
+    val feedSession=remember(catalogRevision){LiveCatalogSession(Sources.all,null,wrapper::discoveryPage)}
+    var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
+    var feedLoading by remember(feedSession){mutableStateOf(false)}
+    val homeIndex=remember(feedSeed,feedBatch,language){
+        CatalogLocalIndex(feedSeed+feedBatch.works,language)
     }
-    LaunchedEffect(catalogRevision,language) { reloadLocalCatalog() }
-    var searchingSources by remember { mutableStateOf(false) }
-    val recentSearches=remember{linkedMapOf<String,Long>()}
-    LaunchedEffect(query, search) {
-        if (!search || query.trim().length < 3) { searchingSources=false; return@LaunchedEffect }
-        delay(800)
-        val requested=query.trim()
-        // Keep immediate local results visible while supplementing them from sources.
-        val key=CatalogPolicy.searchKey(requested)
-        if(System.currentTimeMillis()-(recentSearches[key]?:0L)<15*60*1000L)return@LaunchedEffect
+    val requested=if(search)query.trim() else ""
+    val searchSession=remember(requested){LiveCatalogSession(Sources.all,requested,wrapper::discoveryPage)}
+    var searchBatch by remember(searchSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
+    var searchingSources by remember(searchSession){mutableStateOf(false)}
+    val searchIndex=remember(feedSeed,feedBatch,searchBatch,language,requested){
+        CatalogLocalIndex((feedSeed+feedBatch.works+searchBatch.works).filter{CatalogPolicy.titleMatches(it,requested)},language)
+    }
+    fun isSaved(w:Work)=remote.any{homeIndex.identity.same(it,w)||searchIndex.identity.same(it,w)}
+    fun toggleWork(w:Work){
+        if(isSaved(w))remote.removeAll{homeIndex.identity.same(it,w)||searchIndex.identity.same(it,w)} else remote.add(w)
+        persistRemote()
+    }
+    LaunchedEffect(catalogRevision,language){
+        feedSeed=withContext(Dispatchers.IO){
+            CatalogCloud(context.applicationContext,store).seedBundled()
+            StarterCatalog.combine(store.feedWorks())
+        }
+    }
+    fun moreFeed(){
+        if(feedLoading||!feedBatch.hasMore)return
+        feedLoading=true
+        liveScope.launch{
+            try{feedBatch=feedSession.next()}finally{feedLoading=false}
+        }
+    }
+    // Requests are tied to the query/session. Changing the text cancels the old effect.
+    var searchRequest by remember(searchSession){mutableIntStateOf(0)}
+    fun moreSearch(){if(!searchingSources&&searchBatch.hasMore)searchRequest++}
+    LaunchedEffect(searchSession,searchRequest){
+        if(requested.isBlank())return@LaunchedEffect
+        if(searchRequest==0)delay(850)
         searchingSources=true
-        try {
-            withContext(Dispatchers.IO) {
-                kotlinx.coroutines.withTimeoutOrNull(90_000) {
-                    wrapper.search(requested) { result -> if(result.works.isNotEmpty())store.save(result) }
-                }
-            }
-            recentSearches[key]=System.currentTimeMillis()
-            if(recentSearches.size>64)recentSearches.remove(recentSearches.keys.first())
-            reloadLocalCatalog()
-        } finally { searchingSources=false }
+        try{searchBatch=searchSession.next()}finally{searchingSources=false}
     }
     val scope = rememberCoroutineScope()
     val readingLog = remember { ReadingLog(context.applicationContext) }
@@ -350,7 +359,12 @@ class MainActivity : ComponentActivity() {
             }
             HorizontalPager(state=pager,modifier=Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top){page->
                 when(page){
-                    0,1->HomeCatalog(homeIndex,search,query,searchingSources,
+                    0,1->HomeCatalog(if(requested.isNotBlank())searchIndex else homeIndex,search,query,
+                        if(requested.isNotBlank())searchingSources else feedLoading,
+                        hasMore=if(requested.isNotBlank())searchBatch.hasMore else feedBatch.hasMore,
+                        unavailable=if(requested.isNotBlank())searchBatch.unavailable else feedBatch.unavailable,
+                        capped=if(requested.isNotBlank())searchBatch.capped else feedBatch.capped,
+                        onMore={if(requested.isNotBlank())moreSearch() else moreFeed()},
                         onToggleSearch={search=!search},onQuery={query=it},
                         onRefresh={CatalogSyncWorker.refresh(context.applicationContext)},isSaved=::isSaved,
                         onOpen=::selectBook,onSave=::toggleWork,
@@ -426,8 +440,8 @@ class MainActivity : ComponentActivity() {
     selectedWork?.let { work ->
         val chapter = readingChapter
         val book = readerResult?.chapter
-        val candidates = remember(homeIndex, work) {
-            CatalogPolicy.unique(listOf(work)+homeIndex.identity.editions(work))
+        val candidates = remember(work) {
+            CatalogPolicy.unique(listOf(work)+homeIndex.identity.editions(work)+searchIndex.identity.editions(work))
                 .map{ReaderEdition(it,it.source+(it.language?.let{lang->" · $lang"}?:""))}
         }
         val imageUris = remember(book) { book?.pages.orEmpty().map(Uri::parse) }
@@ -494,15 +508,12 @@ class MainActivity : ComponentActivity() {
 }
 @Composable private fun WorkCover(w:Work,modifier:Modifier,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,showSave:Boolean=true){
     val context=LocalContext.current
-    var lookup by remember(w){mutableStateOf(w.cover==null)}
-    val published by produceState<String?>(null,w,lookup){
-        if(lookup&&bundledCover(w)==null)value=CoverCache.resolve(context,w)
-    }
-    val cover=coverModel(w,published?:w.cover)
+    // No per-work detail request on browsing. Only published cover URLs are displayed.
+    val cover=coverModel(w,w.cover)
     var failed by remember(cover){mutableStateOf(false)}
     Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp)).clip(RoundedCornerShape(13.dp)).background(Sage).clickable(onClick=onOpen).semantics{contentDescription=w.title}){
         if(cover!=null&&!failed){
-            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true;lookup=true})
+            AsyncImage(cover,w.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }
@@ -540,6 +551,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 
 @Composable private fun HomeCatalog(
     index: CatalogLocalIndex, search: Boolean, query: String, refreshing: Boolean,
+    hasMore:Boolean,unavailable:Int,capped:Boolean,onMore:()->Unit,
     onToggleSearch: () -> Unit, onQuery: (String) -> Unit, onRefresh: () -> Unit,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
     articles:List<Article> = emptyList(),onArticle:(Article)->Unit = {},
@@ -550,9 +562,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     val language=LocalAppLanguage.current
     val works=index.works
     val requested=if(search)query else ""
-    val matches=remember(index,requested){index.find(requested)}
+    val matches=remember(index,requested){index.findTitles(requested)}
     val genres=remember(index){GenreTags.groups(works)}
-    val ordered=remember(index){works.sortedBy{CatalogPolicy.normalize(it.title)}}
+    // Keep arrival order so appending a new batch does not move the visible shelf.
+    val ordered=works
     val untagged=remember(index){ordered.filter{GenreTags.keys(it.genres).isEmpty()}}
     val allLabel=tr("Todas las obras")
     val unknownLabel=tr("Sin género registrado")
@@ -566,6 +579,25 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
     }
     fun label(key:String)=when(key){"@all"->allLabel;"@unknown"->unknownLabel;else->GenreTags.label(key,language)}
     val shelfScroll=rememberLazyListState()
+    val gridScroll=rememberLazyGridState()
+    val latestMore by rememberUpdatedState(onMore)
+    // A scroll position change, not a recomposition or a size change, triggers the prefetch.
+    LaunchedEffect(activePage,requested,expanded){
+        if(!activePage)return@LaunchedEffect
+        if(expanded!=null){
+            snapshotFlow{gridScroll.firstVisibleItemIndex to gridScroll.firstVisibleItemScrollOffset}
+                .distinctUntilChanged().collect{(i,offset)->
+                    val info=gridScroll.layoutInfo
+                    if((i>0||offset>0)&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-6}==true)latestMore()
+                }
+        }else if(requested.isNotBlank()){
+            snapshotFlow{shelfScroll.firstVisibleItemIndex to shelfScroll.firstVisibleItemScrollOffset}
+                .distinctUntilChanged().collect{(i,offset)->
+                    val info=shelfScroll.layoutInfo
+                    if((i>0||offset>0)&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-3}==true)latestMore()
+                }
+        }
+    }
     BackHandler(activePage&&expanded!=null){expanded=null}
     LaunchedEffect(requested){if(requested.isNotBlank())expanded=null}
     val selected=expanded
@@ -576,11 +608,14 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                 Text(label(selected),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
                 Text((shelves[selected]?.size?:0).toString(),style=MaterialTheme.typography.labelMedium)
             }
-            LazyVerticalGrid(columns=GridCells.Adaptive(108.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
+            LazyVerticalGrid(columns=GridCells.Adaptive(108.dp),state=gridScroll,modifier=Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement=Arrangement.spacedBy(9.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
                 contentPadding=PaddingValues(top=8.dp,bottom=16.dp)){
                 gridItems(shelves[selected].orEmpty(),key=CatalogStore::workKey){w->
                     WorkCover(w,Modifier.fillMaxWidth().aspectRatio(.70f),isSaved(w),{onOpen(w)},{onSave(w)})
+                }
+                if(hasMore)item(span={androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan)}){
+                    MoreCatalogButton(refreshing,onMore)
                 }
             }
         }
@@ -619,6 +654,10 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                         repeat(3-row.size){Spacer(Modifier.weight(1f))}
                     }
                 }
+                if(hasMore)item("search-more"){MoreCatalogButton(refreshing,onMore)}
+                if(unavailable>0||capped)item("search-status"){Text(
+                    if(capped)tr("Límite temporal de esta sesión alcanzado") else tr("Fuentes no disponibles")+": "+unavailable,
+                    style=MaterialTheme.typography.labelSmall)}
             }else{
                 if(mixed&&chapters.isNotEmpty())item("recent-chapters"){
                     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -638,9 +677,23 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
                             Text("${label(row.key)} · ${row.value.size}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                             IconButton(onClick={expanded=row.key}){Icon(Icons.Outlined.MoreVert,tr("Ver todas"),tint=Ink)}
                         }
-                        LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                        val rowScroll=rememberLazyListState()
+                        LaunchedEffect(activePage,row.key){
+                            if(!activePage)return@LaunchedEffect
+                            snapshotFlow{rowScroll.firstVisibleItemIndex to rowScroll.firstVisibleItemScrollOffset}
+                                .distinctUntilChanged().collect{(i,offset)->
+                                    val info=rowScroll.layoutInfo
+                                    if((i>0||offset>0)&&info.visibleItemsInfo.lastOrNull()?.index?.let{it>=info.totalItemsCount-3}==true)latestMore()
+                                }
+                        }
+                        LazyRow(state=rowScroll,horizontalArrangement=Arrangement.spacedBy(9.dp)){
                             items(row.value,key=CatalogStore::workKey){w->
                                 WorkCover(w,Modifier.width(112.dp).height(156.dp),isSaved(w),{onOpen(w)},{onSave(w)})
+                            }
+                            if(hasMore)item("next:"+row.key){
+                                Box(Modifier.width(92.dp).height(156.dp),contentAlignment=Alignment.Center){
+                                    MoreCatalogButton(refreshing,onMore)
+                                }
                             }
                         }
                     }
@@ -650,5 +703,12 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
             }
             if(!refreshing)item("refresh"){TextButton(onClick=onRefresh){Text(tr("Actualizar catálogo"))}}
         }
+    }
+}
+
+@Composable private fun MoreCatalogButton(loading:Boolean,onMore:()->Unit){
+    TextButton(onClick=onMore,enabled=!loading){
+        if(loading)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+        else Text(tr("Más obras"))
     }
 }

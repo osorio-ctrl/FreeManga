@@ -31,19 +31,24 @@ class CatalogSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker
             // Only sources missing from the central snapshot need on-device discovery.
             val missing=Sources.all.map{it.name}.toSet()-cloudSources
             if(missing.isNotEmpty()){
-                val importer=CatalogImport(applicationContext,store,wrapper)
-                withTimeoutOrNull(TimeUnit.MINUTES.toMillis(4)){
-                    repeat(2){
-                        val progress=importer.advance(only=missing)
-                        ok=ok||progress.succeeded
-                        if(!progress.hasMore)return@withTimeoutOrNull
-                        delay(15_000)
+                val cursors=applicationContext.getSharedPreferences("rotating-feed-cursors-v1",0)
+                for(adapter in wrapper.adapters.filter{it.source.name in missing}){
+                    val name=adapter.source.name
+                    if(System.currentTimeMillis()<cursors.getLong("retry:$name",0))continue
+                    val cursor=cursors.getString(name,null)
+                    val page=wrapper.discoveryPage(adapter.source,null,cursor)
+                    if(page.status==Status.OK||page.status==Status.EMPTY){
+                        if(store.replaceFeed(adapter.source,page.works))ok=true
+                        cursors.edit().putString(name,page.next?.takeIf{it!=cursor}).apply()
+                    }else if(page.status==Status.BLOCKED){
+                        cursors.edit().putLong("retry:$name",System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6)).apply()
                     }
+                    delay(1500)
                 }
             }
             // Publish a coherent local snapshot once, rather than per result.
             changes.value=changes.value+1
-            withTimeoutOrNull(30_000){CoverCache.warm(applicationContext,StarterCatalog.combine(store.search("")))}
+            withTimeoutOrNull(30_000){CoverCache.warm(applicationContext,StarterCatalog.combine(store.feedWorks()))}
             val prefs=applicationContext.getSharedPreferences("library",0)
             val saved=runCatching{
                 val a=JSONArray(prefs.getString("remote","[]"));(0 until a.length()).mapNotNull{i->
