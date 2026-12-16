@@ -26,7 +26,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
-internal data class Article(val title: String, val url: String, val tags: List<String>, val summary: String, val date: Long, val image:String?=null)
+internal data class Article(val title: String, val url: String, val tags: List<String>, val summary: String, val date: Long, val image:String?=null, val media:List<NewsMedia> = emptyList())
 internal data class Club(val title: String, val url: String, val source: String)
 internal data class ClubBoard(val description: String, val links: List<Pair<String, String>>)
 internal data class Clubs(val items: List<Club>, val next: List<String>, val unavailable: Set<String> = emptySet())
@@ -72,7 +72,7 @@ internal object CommunityFeed {
             row.selectFirst("enclosure[type^=image/]")?.attr("url"),
             description.selectFirst("img")?.absUrl("src")
         ).filterNotNull().firstOrNull(PublishedImages::validUrl)
-        Article(title,url,row.select("category").eachText(),description.text(),date,image)
+        Article(title,url,row.select("category").eachText(),description.text(),date,image,NewsMediaParser.feedMedia(row,url))
     }.distinctBy(Article::url).sortedByDescending(Article::date)
 
     suspend fun clubs(pages: List<String>): Clubs = coroutineScope {

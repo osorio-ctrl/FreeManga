@@ -19,6 +19,10 @@ internal object CoverCache {
         installed=true
         Coil.setImageLoader{
             ImageLoader.Builder(context.applicationContext)
+                .components {
+                    if(android.os.Build.VERSION.SDK_INT>=28)add(coil.decode.ImageDecoderDecoder.Factory())
+                    else add(coil.decode.GifDecoder.Factory())
+                }
                 .diskCache{DiskCache.Builder().directory(File(context.cacheDir,"cover-cache-v1")).maxSizeBytes(96L*1024*1024).build()}
                 .build()
         }

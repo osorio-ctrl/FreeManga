@@ -11,6 +11,21 @@ internal fun languageCode(preference:String):String =
     (if(preference=="system")Locale.getDefault().language else preference).takeIf{it in setOf("es","pt","en")} ?: "es"
 internal fun savedLanguage(context:Context)=context.getSharedPreferences("app-language",0).getString("choice","system")?:"system"
 private val messages=mapOf(
+    "Leer noticia" to ("Ler notícia" to "Read news"),
+    "Resumen de la publicación" to ("Resumo da publicação" to "Publisher summary"),
+    "Multimedia" to ("Multimídia" to "Media"),
+    "Abrir archivo" to ("Abrir arquivo" to "Open file"),
+    "No se pudo cargar la multimedia adicional." to ("Não foi possível carregar a mídia adicional." to "Additional media could not be loaded."),
+    "Texto completo disponible en la fuente original." to ("Texto completo disponível na fonte original." to "Full article available at the original source."),
+    "Leer publicación original" to ("Ler publicação original" to "Read original article"),
+    "No se pudo abrir el enlace." to ("Não foi possível abrir o link." to "Could not open the link."),
+    "Vídeo externo" to ("Vídeo externo" to "External video"),
+    "Abrir reproductor oficial" to ("Abrir reprodutor oficial" to "Open official player"),
+    "Audio" to ("Áudio" to "Audio"),
+    "Vídeo" to ("Vídeo" to "Video"),
+    "Reproducir" to ("Reproduzir" to "Play"),
+    "Cerrar reproductor" to ("Fechar reprodutor" to "Close player"),
+    "No se pudo reproducir este archivo." to ("Não foi possível reproduzir este arquivo." to "This file could not be played."),
     "Cargando página" to ("Carregando página" to "Loading page"),
     "No hay páginas disponibles" to ("Nenhuma página disponível" to "No pages available"),
     "Buscar por título" to ("Buscar por título" to "Search by title"),
