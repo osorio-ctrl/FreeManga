@@ -255,7 +255,7 @@ class MainActivity : ComponentActivity() {
     }
     val requested=if(search&&!groupSearch)query.trim() else ""
     val searchSession=remember(requested,language,enabledContent){LiveCatalogSession(discoverySources,requested,discoveryWrapper::discoveryPage,onPage=persistPage)}
-    SideEffect{
+    LaunchedEffect(search,groupSearch,query){
         val active=search&&!groupSearch
         searchResume.edit().putBoolean("active",active).putString("query",if(active)query.take(180)else "").apply()
     }

@@ -44,18 +44,21 @@ internal class LiveCatalogSession(
                 val ordered=pending.sortedBy{when(it.name){"WEBTOON"->0;"MangaDex"->1;else->2}}
                 ordered.forEach{s->launch(Dispatchers.IO){
                     val page=fetch(s,query,positions.getValue(s).next)
+                    onPage(page)
                     results.send(s to page)
                 }}
-                repeat(pending.size){val (source,page)=results.receive();onPage(page);accept(source,page);onPartial(snapshot())}
+                repeat(pending.size){val (source,page)=results.receive();accept(source,page);onPartial(snapshot())}
                 results.close()
             }
         }else{
             val groups=pending.chunked(3)
             for((groupIndex,group) in groups.withIndex()){
                 val results=supervisorScope{group.map{s->async(Dispatchers.IO){
-                    s to fetch(s,null,positions.getValue(s).next)
+                    val page=fetch(s,null,positions.getValue(s).next)
+                    onPage(page)
+                    s to page
                 }}.awaitAll()}
-                for((source,page) in results){onPage(page);accept(source,page)}
+                for((source,page) in results)accept(source,page)
                 onPartial(snapshot())
                 if(records.size>=maxRecords)break
                 if(groupIndex<groups.lastIndex)delay(pauseMs)

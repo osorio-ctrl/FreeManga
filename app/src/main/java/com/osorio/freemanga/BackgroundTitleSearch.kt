@@ -19,12 +19,17 @@ class BackgroundTitleSearch(context:Context,params:WorkerParameters):CoroutineWo
         val store=CatalogStore(applicationContext)
         var changed=false
         var failed=false
+        var remaining=false
         try{
             for(source in Sources.preferred.filter{DiscoveryLanguage.sourceAllowed(it,language)}){
                 val prefix=key+":"+source.name
-                if(prefs.getBoolean(prefix+":done",false))continue
+                if(prefs.getBoolean(prefix+":done",false)){
+                    if(System.currentTimeMillis()-prefs.getLong(prefix+":finished",0L)<TimeUnit.HOURS.toMillis(24))continue
+                    prefs.edit().remove(prefix+":done").remove(prefix+":next").remove(prefix+":pages").commit()
+                }
                 if(System.currentTimeMillis()<prefs.getLong(prefix+":retry",0L))continue
                 var cursor=prefs.getString(prefix+":next",null)
+                var pages=prefs.getInt(prefix+":pages",0)
                 for(round in 0 until 3){
                     if(prefs.getBoolean(prefix+":done",false))break
                     val page=wrapper.discoveryPage(source,query,cursor)
@@ -33,9 +38,11 @@ class BackgroundTitleSearch(context:Context,params:WorkerParameters):CoroutineWo
                             store.save(page.copy(status=Status.OK))
                             changed=changed||page.works.isNotEmpty()
                             val next=page.next
-                            val end=next==null||next==cursor
+                            pages++
+                            val end=next==null||next==cursor||pages>=18
                             prefs.edit().putString(prefix+":next",next)
-                                .putBoolean(prefix+":done",end).commit()
+                                .putBoolean(prefix+":done",end).putInt(prefix+":pages",pages)
+                                .apply{if(end)putLong(prefix+":finished",System.currentTimeMillis())}.commit()
                             cursor=next
                         }
                         Status.BLOCKED->{
@@ -46,9 +53,10 @@ class BackgroundTitleSearch(context:Context,params:WorkerParameters):CoroutineWo
                     }
                     delay(1000)
                 }
+                if(!prefs.getBoolean(prefix+":done",false)&&System.currentTimeMillis()>=prefs.getLong(prefix+":retry",0L))remaining=true
                 delay(650)
             }
-            if(failed&&runAttemptCount<2)Result.retry() else Result.success()
+            if((remaining&&runAttemptCount<5)||(failed&&runAttemptCount<2))Result.retry() else Result.success()
         }finally{
             store.close()
             if(changed)CatalogSyncWorker.notifyCatalogChanged()
