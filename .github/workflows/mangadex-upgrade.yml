@@ -90,11 +90,11 @@ jobs:
           tap("Settings", "Ajustes")
           tap("Open local images", "Abrir imágenes locales")
           try:
-              image = locate("free-manga-long-strip.webp", limit=2)
+              image = locate("free-manga-long-strip.webp", prefix=True, limit=2)
           except AssertionError:
               tap("Show roots", "Open navigation drawer", "Mostrar raíces", limit=4)
               tap("Downloads", "Descargas", limit=6)
-              image = locate("free-manga-long-strip.webp", limit=8)
+              image = locate("free-manga-long-strip.webp", prefix=True, limit=8)
           x,y = center(image)
           adb("shell", "input", "tap", str(x), str(y))
           try:
