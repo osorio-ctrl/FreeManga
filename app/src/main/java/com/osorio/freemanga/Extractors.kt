@@ -291,7 +291,10 @@ internal class PublicHtmlExtractor(override val source: Source, private val clie
             if (next != null) delay(1000)
         }
         if(next!=null&&partialReason==null)partialReason="Chapter index continuation remains"
-        val lastPageRead=next==null&&partialReason==null
+        val declaredTotal=doc.selectFirst("[data-total-chapters], [data-chapter-count]")?.let{
+            it.attr("data-total-chapters").ifBlank{it.attr("data-chapter-count")}.toIntOrNull()?.takeIf{n->n>0}
+        }
+        val lastPageRead=next==null&&partialReason==null&&declaredTotal!=null&&rows.distinctBy(CatalogPolicy::chapterKey).size==declaredTotal
         // The WEBTOON reader often publishes its full index in the episode menu.
         if (source.name == "WEBTOON") {
             val first = rows.firstOrNull { it.number == "1" }

@@ -43,6 +43,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Dimension
@@ -217,6 +218,15 @@ internal fun LocalComicReader(
             }
         }
     }
+    // Warm just the next two visible pages in memory, not the entire series.
+    LaunchedEffect(pages,vertical,displayWidth){
+        snapshotFlow{if(vertical)scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:initial else pager.settledPage}
+            .collectLatest{last->
+                for(i in last+1..minOf(last+2,pages.lastIndex)){
+                    if(pages[i].scheme=="https")context.imageLoader.execute(readerRequest(context,pages[i],referer,displayWidth,0))
+                }
+            }
+    }
     if (vertical) {
         LazyColumn(Modifier.fillMaxSize(), state = scroll) {
             itemsIndexed(pages) { index, uri ->
@@ -238,12 +248,7 @@ internal fun LocalComicReader(
     var failed by remember(uri) { mutableStateOf(false) }
     var loadingPage by remember(uri){mutableStateOf(true)}
     val model = remember(uri, referer, width, attempt) {
-        ImageRequest.Builder(context).data(uri).apply {
-            referer?.let { setHeader("Referer", it) }
-            if (uri.scheme == "https") diskCachePolicy(CachePolicy.DISABLED)
-            size(Size(Dimension.Pixels(width), Dimension.Undefined))
-            if (attempt > 0) memoryCachePolicy(CachePolicy.WRITE_ONLY)
-        }.build()
+        readerRequest(context,uri,referer,width,attempt)
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         AsyncImage(model, "Página ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
@@ -319,3 +324,11 @@ internal fun LocalComicReader(
         TextButton(onClick = onClose) { Text(tr("Salir del lector")) }
     }
 }
+
+private fun readerRequest(context:android.content.Context,uri:Uri,referer:String?,width:Int,attempt:Int)=
+    ImageRequest.Builder(context).data(uri).apply{
+        referer?.let{setHeader("Referer",it)}
+        if(uri.scheme=="https")diskCachePolicy(CachePolicy.DISABLED)
+        size(Size(Dimension.Pixels(width),Dimension.Undefined))
+        if(attempt>0)memoryCachePolicy(CachePolicy.WRITE_ONLY)
+    }.build()

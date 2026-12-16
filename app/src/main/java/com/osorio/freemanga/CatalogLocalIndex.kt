@@ -8,7 +8,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
             val key=CatalogPolicy.canonical(w.url)
             put(key,get(key)?.let{CatalogPolicy.mergeMetadata(it,w)}?:w)
         }
-    }.values.toList()
+    }.values.filter{PublishedTitle.valid(it.title)}
     val identity=WorkIdentity(merged,preferredLanguage)
     val works=identity.works
     private val fields=works.map { w ->

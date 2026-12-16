@@ -85,7 +85,8 @@ internal class TmoExtractor(override val source: Source, private val client: OkH
                     artists = listOf(nuxt.stringAt(series, "author"), nuxt.stringAt(series, "artist")).filter(String::isNotBlank).distinct(),
                     genres = doc.select(".genre-chip").eachText().distinct()
                 )
-                val complete = nuxt.listAt(series, "chapters").size >= nuxt.intAt(series, "total_chapters")
+                val expected=nuxt.intAt(series,"total_chapters")
+                val complete=expected>0&&chapters.distinctBy(CatalogPolicy::chapterKey).size>=expected
                 return inspection(result, chapters, complete)
             }
             return inspection(work, emptyList(), false)
