@@ -447,8 +447,17 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(searchSession, searchingSources, aliasPending) {
         if (queries.isEmpty() || searchingSources || aliasPending) return@LaunchedEffect
         val missing = withContext(Dispatchers.Default) {
-            queries.filter { term -> listOf(homeIndex,starterSearch,extraSearch).all { it.findRanked(listOf(term)).isEmpty() } &&
-                (searchBatch.works + aliasPage).none { CatalogPolicy.titleMatches(it,term) } }
+            queries.filter { term ->
+                val key = CatalogPolicy.titleKey(term)
+                val topic = GenreTags.key(term)
+                val candidates = listOf(homeIndex,starterSearch,extraSearch).flatMap { it.findRanked(listOf(term)) } +
+                    searchBatch.works + aliasPage
+                candidates.none { work ->
+                    topic in GenreTags.keys(work.genres) ||
+                        (!GenreTags.recognized(term) && key in EditionCompatibility.titles(work)) ||
+                        (WebPublic.source(term) != null && CatalogPolicy.canonical(term) == CatalogPolicy.canonical(work.url))
+                }
+            }
         }
         if (missing.isEmpty()) return@LaunchedEffect
         webPending = true
@@ -457,6 +466,9 @@ class MainActivity : ComponentActivity() {
                 missing.forEach { term -> launch {
                     WebComics.search(term,GenreTags.recognized(term)) { found ->
                         webWorks = CatalogPolicy.unique(webWorks + found)
+                        WebPublic.source(found.url)?.let { source -> withContext(Dispatchers.IO) {
+                            store.save(CatalogResult(source,listOf(found),Status.OK))
+                        } }
                     }
                 } }
             }
@@ -688,7 +700,8 @@ class MainActivity : ComponentActivity() {
         readerAttempt = 0
     }
 
-    LaunchedEffect(selectedWork, indexAttempt) {
+    var needWebCopies by remember(selectedWork) { mutableStateOf(false) }
+    LaunchedEffect(selectedWork, indexAttempt, needWebCopies) {
         val work = selectedWork ?: return@LaunchedEffect
         val currentLocale = readerLanguage
         val rootKey = CatalogStore.workKey(work)
@@ -762,12 +775,13 @@ class MainActivity : ComponentActivity() {
                         if (EditionCompatibility.sameWork(work, match)) collect(match,work)
                     }
                 }
-                if (work.source.startsWith("Web · ")) launch { searchWebEditions() }
+                val searchWeb = needWebCopies || work.source.startsWith("Web · ")
+                if (searchWeb) launch { searchWebEditions() }
                 wrapper.discoverEditions(work, currentLocale, known) { editions, anchor ->
                     coroutineScope { editions.forEach { edition -> launch { collect(edition, anchor) } } }
                 }
                 inspections.forEach { it.join() }
-                if (!work.source.startsWith("Web · ") && editionIndices.values.none { it.chapters.chapters.isNotEmpty() }) searchWebEditions()
+                if (!searchWeb && editionIndices.values.none { it.chapters.chapters.isNotEmpty() }) searchWebEditions()
             }
         } finally {
             indexLoading = false
@@ -800,16 +814,17 @@ class MainActivity : ComponentActivity() {
     val copies = remember(readingChapter, allChapters) {
         readingChapter?.let { ChapterTimeline.alternatives(it, allChapters) }.orEmpty()
     }
-    LaunchedEffect(readingChapter, copies, readerResult?.status) {
+    LaunchedEffect(readingChapter, copies, readerResult?.status, indexLoading) {
         if (readerResult?.status !in setOf(Status.ERROR, Status.EMPTY, Status.BLOCKED) || readerResult?.chapter != null) return@LaunchedEffect
         for (alternative in copies) {
             val replacement = chapterReader.loadCached(alternative)
             if (replacement.chapter != null) {
                 actualChapter = replacement.redirected ?: alternative
                 readerResult = replacement
-                break
+                return@LaunchedEffect
             }
         }
+        if (!indexLoading && selectedWork?.source?.startsWith("Web · ") == false) needWebCopies = true
     }
 
     val displayedChapter = actualChapter ?: readingChapter

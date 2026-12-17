@@ -53,11 +53,22 @@ internal class InlineComicDom(private val context: Context) {
                                 WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(ByteArray(0)))
                             override fun onPageFinished(view: WebView, url: String) {
                                 if (!continuation.isActive) return
-                                view.evaluateJavascript("document.documentElement.outerHTML.slice(0,1500000)") { raw ->
-                                    if (continuation.isActive) continuation.resume(runCatching {
-                                        JSONTokener(raw).nextValue() as? String
-                                    }.getOrNull())
+                                fun snapshot(attempt: Int) {
+                                    if (!continuation.isActive) return
+                                    // Allow timers and deferred framework updates to populate the empty reader.
+                                    val script = if (attempt >= 6) "document.documentElement.outerHTML" else
+                                        """document.querySelector('#readerarea img,.reader-area img,.reading-content img,
+                                        img#cc-comic,.webcomic-page img,img.manga-page,#pages img')
+                                        ? document.documentElement.outerHTML : null""".trimIndent().replace("\n"," ")
+                                    view.evaluateJavascript("($script || '').slice(0,1500000)") { raw ->
+                                        if (!continuation.isActive) return@evaluateJavascript
+                                        val html = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()
+                                        if (html.isNullOrEmpty() && attempt < 6)
+                                            view.postDelayed({ snapshot(attempt + 1) },150)
+                                        else continuation.resume(html)
+                                    }
                                 }
+                                snapshot(0)
                             }
                         }
                         web.loadDataWithBaseURL(null,sandbox,"text/html","UTF-8",null)

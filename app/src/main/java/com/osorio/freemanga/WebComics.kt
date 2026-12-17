@@ -48,12 +48,12 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
         val renderer = renderInline ?: return null
         if (gated(doc)) return null
         val copy = doc.clone()
-        val localScripts = copy.select("script[src]").filter { script ->
-            val url = pub(script,"src") ?: return@filter false
-            val path = url.toHttpUrlOrNull()?.encodedPath.orEmpty()
-            Sources.host(url) == Sources.host(doc.location()) &&
-                listOf("reader","chapter","comic").any { path.contains(it,true) }
-        }.take(3)
+        val localScripts = copy.select("script[src]").mapNotNull { script ->
+            val url = pub(script,"src") ?: return@mapNotNull null
+            if (Sources.host(url) != Sources.host(doc.location())) return@mapNotNull null
+            script to url.toHttpUrlOrNull()?.encodedPath.orEmpty()
+        }.sortedByDescending { (_,path) -> listOf("reader","chapter","comic").any { path.contains(it,true) } }
+            .take(4).map { it.first }
         coroutineScope {
             localScripts.map { script -> async {
                 script to fetchPublic(client,script.absUrl("src"),"application/javascript",250_000,sameHostRedirects=true)
@@ -160,7 +160,7 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
         }
         if (pageLists.isNotEmpty()) archives[work.url] = Cached(System.nanoTime(),pageLists)
         return WorkInspection(work,ChapterResult(ChapterOrder.sorted(chapters.values.toList()),
-            if (chapters.isEmpty()) Status.EMPTY else Status.OK,chapters.isNotEmpty() && partial == null,partial))
+            if (chapters.isEmpty()) Status.EMPTY else Status.OK,false,partial))
     }
 
     suspend fun chapter(link: ChapterLink): ReaderResult {
@@ -242,8 +242,9 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
             .select("item > link").map { it.text().trim() }.filter { WebPublic.source(it) != null }.map { Candidate(it) }
     }
 
-    private suspend fun probe(candidate: Candidate, query: String, genre: Boolean, direct: Boolean = false): Work? {
-        val landing = document(candidate.url) ?: return null
+    private suspend fun probe(candidate: Candidate, query: String, genre: Boolean, direct: Boolean = false,
+        page: Document? = null): Work? {
+        val landing = page ?: document(candidate.url) ?: return null
         if (WebPublic.source(landing.location()) == null) return null
         val archive = landing.select("a[href]").firstOrNull { it.text().trim().lowercase() in
             setOf("archive","archives","chapter list","lista de capítulos","chapters","capítulos","archivo") &&
@@ -251,7 +252,11 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
         suspend fun check(doc: Document): Work? {
             val source = WebPublic.source(doc.location()) ?: return null
             val name = candidate.name ?: title(doc) ?: return null
-            val tags = candidate.tags + doc.select("[rel=tag], .genres a, .genres-content a").eachText()
+            val tags = candidate.tags + listOf(landing,doc).distinct().flatMap {
+                it.select("[rel=tag], [itemprop=genre], .genres a, .genres-content a").map { tag ->
+                    tag.attr("content").ifBlank { tag.text() }
+                }
+            }
             val tagMatch = tags.any { GenreTags.key(it) == GenreTags.key(query) }
             if (genre && !tagMatch) return null
             val artists = candidate.artists + doc.select("[itemprop=author], .author-content a, .artist-content a").eachText()
@@ -277,6 +282,18 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
         return doc?.let { check(it) } ?: check(landing) ?: rendered(doc ?: landing)?.let { check(it) }
     }
 
+    private fun shelfCandidates(page: Document, query: String): List<Candidate> {
+        val heading = page.selectFirst("h1")?.text() ?: return emptyList()
+        val label = heading.replace(Regex("""(?i)^(?:genre|category|tag|género|gênero)\s*[:–-]\s*"""), "")
+        if (GenreTags.key(label) != GenreTags.key(query)) return emptyList()
+        return page.select(".page-item-detail h3 a[href], .series-card a[href], .listupd .bs a[href], article h2 a[href], [itemtype$=ComicSeries] a[href]")
+            .mapNotNull { anchor ->
+                val url = pub(anchor,"href") ?: return@mapNotNull null
+                if (WebPublic.source(url) == null) return@mapNotNull null
+                Candidate(url,tags=listOf(query))
+            }.distinctBy { it.url }.take(5)
+    }
+
     suspend fun search(query: String, genre: Boolean, onWork: suspend (Work) -> Unit = {}): List<Work> = coroutineScope {
         val key = "$genre|${if (WebPublic.source(query) != null) CatalogPolicy.canonical(query) else CatalogPolicy.titleKey(query)}"
         if (query.trim().length < 2) return@coroutineScope emptyList()
@@ -296,12 +313,23 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
                 val matched = java.util.concurrent.atomic.AtomicBoolean(false)
                 candidates.mapNotNull { candidate ->
                     if (seen.add(CatalogPolicy.canonical(candidate.url) + "|" + candidate.tags + "|" + candidate.name)) launch {
-                        val found = try {
-                            limit.withPermit { withTimeoutOrNull(18_000) { probe(candidate,query,genre) } }
-                        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                        if (found != null) {
-                            matched.set(true)
-                            ready.send(found)
+                        try {
+                            limit.withPermit {
+                                withTimeoutOrNull(24_000) {
+                                    val page = document(candidate.url) ?: return@withTimeoutOrNull
+                                    suspend fun emit(work: Work?) {
+                                        if (work != null) {
+                                            matched.set(true)
+                                            ready.send(work)
+                                        }
+                                    }
+                                    val shelf = if (candidate.name == null) shelfCandidates(page,query) else emptyList()
+                                    if (shelf.isEmpty()) emit(probe(candidate,query,genre,page=page))
+                                    else for (entry in shelf) emit(probe(entry,query,true))
+                                }
+                            }
+                        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                            // A malformed origin must not cancel sibling publisher checks.
                         }
                     } else null
                 }.joinAll()

@@ -11,11 +11,9 @@ import java.util.concurrent.TimeUnit
 
 /** Discovered sites have a source identity scoped to exactly one publisher host. */
 internal object WebPublic {
-    private val retired = setOf("mangavault", "kumanga", "kmanga", "mangaoni", "novelcool")
     fun source(url: String): Source? {
         if (!PublishedImages.validUrl(url) || Sources.match(url) != null) return null
         val host = Sources.host(url) ?: return null
-        if (host.split('.').any { it.replace("-", "") in retired }) return null
         return Source("Web · $host", "https://${url.toHttpUrlOrNull()!!.host}/")
     }
 
