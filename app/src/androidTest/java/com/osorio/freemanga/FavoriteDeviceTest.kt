@@ -1,0 +1,51 @@
+package com.osorio.freemanga
+
+import android.content.Context
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+
+class FavoriteDeviceTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private fun control(label: String): SemanticsNodeInteraction {
+        val matcher = hasContentDescription(label) and hasClickAction()
+        compose.waitUntil(15_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().size == 1 }
+        return compose.onNode(matcher)
+    }
+
+    @Test fun heartUpdatesInPlaceAndSurvivesRelaunch() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("app-language", 0).edit().putString("choice", "es").commit()
+        context.getSharedPreferences("app-updates", 0).edit().putBoolean("automatic", false).commit()
+        val existing = StarterCatalog.works.first { it.title == "Tower of God" }
+        val work = Work("Prueba de favoritos", "https://comic.example.org/series", "Web · comic.example.org", language = "es")
+        context.getSharedPreferences("library", 0).edit()
+            .putString("remote", JSONArray().put(CatalogStore.encodeWork(existing)).toString()).commit()
+        ReadingLog(context).use { it.started(work) }
+        val add = "Añadir a favoritos: " + work.title
+        val remove = "Quitar de favoritos: " + work.title
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            control("Biblioteca").performClick()
+            control("Historial").performClick()
+            control(add).performTouchInput { click() }
+            control(remove).assertIsDisplayed()
+            assertEquals(setOf(existing.url, work.url), favoriteWorks(context).map { it.url }.toSet())
+            control(remove).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            control("Biblioteca").performClick()
+            control(remove).performTouchInput { click() }
+            compose.waitUntil(10_000) { favoriteWorks(context).map { it.url } == listOf(existing.url) }
+            control("Historial").performClick()
+            control(add).assertIsDisplayed()
+        }
+    }
+}
