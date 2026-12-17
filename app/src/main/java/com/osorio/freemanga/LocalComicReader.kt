@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -98,13 +99,15 @@ internal fun LocalComicReader(
     onReadStarted: () -> Unit = {}, onPageRead: (Int, Int) -> Unit = { _, _ -> },
     fallbackPages: List<Uri?> = emptyList(), work: Work? = null, discussionEditions: List<Work> = emptyList(),
     availableLanguages: List<String> = emptyList(), episodeCounts: Map<String, Int> = emptyMap(), onPublisher: (() -> Unit)? = null,
+    pageDocuments: Boolean = false, similarContent: @Composable () -> Unit = {},
     onRefreshPages: (() -> Unit)? = null, onAlternateCopy: (() -> Unit)? = null, onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
-    var menuOpen by remember { mutableStateOf(false) }
-    var commentsOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(work?.url) { mutableStateOf(false) }
+    var menuTab by remember(work?.url) { mutableIntStateOf(0) }
+    val zoom = remember(progressKey, mode, pages.isEmpty()) { ReaderZoom() }
     var horizontalAspect by remember(progressKey, mode) { mutableStateOf<Float?>(null) }
     var lastManifestRefresh by remember(progressKey) { mutableLongStateOf(-30_000L) }
     val refreshManifest = onRefreshPages?.let { refresh ->
@@ -116,8 +119,8 @@ internal fun LocalComicReader(
             }
         }
     }
-    val openMenu = { commentsOpen = false; menuOpen = true }
-    val closeMenu = { commentsOpen = false; menuOpen = false }
+    val openMenu = { menuTab = 0; menuOpen = true }
+    val closeMenu = { menuTab = 0; menuOpen = false }
     val changeMenu by rememberUpdatedState(if (menuOpen) closeMenu else openMenu)
     val layer = rememberGraphicsLayer()
     val backdrop = remember(layer) { PageBackdrop(layer) }
@@ -166,12 +169,13 @@ internal fun LocalComicReader(
             }
         }
         BackHandler(menuOpen) {
-            if (commentsOpen) commentsOpen = false else menuOpen = false
+            if (menuTab != 0) menuTab = 0 else menuOpen = false
         }
         val horizontalReading = mode != "vertical" && pages.isNotEmpty() && error == null && !loading
-        val readerGesture = Modifier.pointerInput(mode, menuOpen, horizontalReading) {
+        val readerGesture = Modifier.pointerInput(mode, menuOpen, horizontalReading, zoom) {
             awaitEachGesture {
                 val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (!menuOpen && zoom.scale > 1f) return@awaitEachGesture
                 val outsideArtwork = !menuOpen && horizontalReading
                 if (outsideArtwork) {
                     val artwork = horizontalReaderArtwork(size.width.toFloat(), size.height.toFloat(),
@@ -182,10 +186,12 @@ internal fun LocalComicReader(
                 val threshold = if (menuOpen) (size.width * .28f).coerceAtLeast(56.dp.toPx()) else 56.dp.toPx()
                 do {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.size > 1 || (!menuOpen && zoom.scale > 1f)) break
                     val change = event.changes.firstOrNull { it.id == first.id } ?: break
                     val dx = (change.position.x - first.position.x) * if (menuOpen) -1 else 1
                     val dy = change.position.y - first.position.y
                     val accepted = dx >= threshold && dx > abs(dy) * 1.55f
+                    if (change.isConsumed && !outsideArtwork) break
                     if (outsideArtwork || accepted) change.consume()
                     if (!change.pressed) {
                         if (accepted) changeMenu()
@@ -194,7 +200,7 @@ internal fun LocalComicReader(
                 } while (true)
             }
         }
-        Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds().then(readerGesture).semantics {
+        Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds().readerZoom(zoom,!menuOpen && pages.isNotEmpty()).then(readerGesture).semantics {
             customActions = listOf(CustomAccessibilityAction(
                 if (menuOpen) "Cerrar menú de lectura" else "Abrir menú de lectura") { changeMenu(); true })
         }) {
@@ -216,9 +222,12 @@ internal fun LocalComicReader(
                     }
                     pages.isEmpty() -> Text(tr("No hay páginas disponibles"), color = Color.White)
                     else -> key(progressKey ?: pages) {
-                        ReaderPages(pages, referer, progressKey, mode, !menuOpen, onReadStarted, onPageRead,
-                            fallbackPages, chapter?.source == "MangaDex", refreshManifest, onAlternateCopy,
-                            previous?.displayed, next?.displayed, turnChapter, onHorizontalAspect = { horizontalAspect = it })
+                        Box(Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = zoom.scale; scaleY = zoom.scale
+                            translationX = zoom.offset.x; translationY = zoom.offset.y
+                        }) { ReaderPages(pages, referer, progressKey, mode, !menuOpen, onReadStarted, onPageRead,
+                            fallbackPages, chapter?.source, refreshManifest, onAlternateCopy,
+                            previous?.displayed, next?.displayed, turnChapter, onHorizontalAspect = { horizontalAspect = it }, pageDocuments = pageDocuments) }
                     }
                 }
             }
@@ -230,7 +239,7 @@ internal fun LocalComicReader(
                     ))))
                     CompositionLocalProvider(LocalContentColor provides Color.White) {
                         ReaderMenu(title, work, mode, chapter, chapterChoices, sources, readerLanguage, availableLanguages,
-                            episodeCounts, searchingChapters, incompleteIndex, onRefreshIndex, commentsOpen, { commentsOpen = it }, discussionEditions, {
+                            episodeCounts, searchingChapters, incompleteIndex, onRefreshIndex, menuTab, { menuTab = it }, similarContent, discussionEditions, {
                                 mode = it
                                 prefs.edit().putString("view-mode", it).apply()
                                 menuOpen = false
@@ -249,12 +258,12 @@ internal fun LocalComicReader(
 @Composable private fun ReaderPages(
     pages: List<Uri?>, referer: String?, progressKey: String?, mode: String, qualify: Boolean,
     onReadStarted: () -> Unit, onPageRead: (Int, Int) -> Unit, fallbackPages: List<Uri?>,
-    isMangaDex: Boolean, onRefresh: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, previous: ChapterLink?, next: ChapterLink?,
-    onChapter: (ChapterLink) -> Unit, onHorizontalAspect: (Float?) -> Unit,
+    source: String?, onRefresh: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, previous: ChapterLink?, next: ChapterLink?,
+    onChapter: (ChapterLink) -> Unit, onHorizontalAspect: (Float?) -> Unit, pageDocuments: Boolean,
 ) {
     val context = LocalContext.current
-    val loader = remember(context, isMangaDex) {
-        if (isMangaDex) CoverCache.mangaDexImages(context) else context.imageLoader
+    val loader = remember(context, source) {
+        CoverCache.images(context,source)
     }
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     val initial = remember { (progressKey?.let { prefs.getInt(it, 0) } ?: 0).coerceIn(0, pages.lastIndex) }
@@ -313,7 +322,7 @@ internal fun LocalComicReader(
     }
     // Warm just the next two visible pages in memory, not the entire series.
     LaunchedEffect(pages,vertical,displayWidth,qualify){
-        if (!qualify) return@LaunchedEffect
+        if (!qualify || pageDocuments) return@LaunchedEffect
         snapshotFlow{if(vertical)scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:initial else pager.settledPage}
             .collectLatest{last->
                 for(i in last+1..minOf(last+2,pages.lastIndex)){
@@ -356,7 +365,7 @@ internal fun LocalComicReader(
                     itemsIndexed(pages) { index, uri ->
                         ComicPanel(uri, index, referer, displayWidth, Modifier.fillMaxWidth().aspectRatio(loaded[index] ?: .7f)
                             .chapterEdgeFade(index == 0, index == pages.lastIndex, horizontal = false),
-                            loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
+                            loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, pageDocuments, onLoaded = { loaded[index] = it })
                     }
                 }
             }
@@ -377,7 +386,7 @@ internal fun LocalComicReader(
                         .padding(vertical = horizontalReaderGutter).chapterEdgeFade(first = index == (if (rtl) pages.lastIndex else 0),
                             last = index == (if (rtl) 0 else pages.lastIndex), horizontal = true,
                             aspectRatio = loaded[index]),
-                        loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, onLoaded = { loaded[index] = it })
+                        loader, fallbackPages.getOrNull(index), onRefresh, onAlternateCopy, pageDocuments, onLoaded = { loaded[index] = it })
                 }
             }
         }
@@ -432,7 +441,7 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
 
 @Composable private fun ComicPanel(
     uri: Uri?, index: Int, referer: String?, width: Int, modifier: Modifier, loader: coil.ImageLoader,
-    fallback: Uri?, refreshChapter: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, onLoaded: (Float) -> Unit,
+    fallback: Uri?, refreshChapter: (() -> Unit)?, onAlternateCopy: (() -> Unit)?, pageDocuments: Boolean, onLoaded: (Float) -> Unit,
 ) {
     val context = LocalContext.current
     var attempt by remember(uri) { mutableIntStateOf(0) }
@@ -442,8 +451,17 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
     var usingFallback by remember(uri, fallback) { mutableStateOf(false) }
     var loadingPage by remember(uri){mutableStateOf(true)}
     val selected = if (usingFallback) fallback ?: uri else uri
-    val model = remember(selected, referer, width, attempt) {
-        selected?.let { readerRequest(context, it, referer, width, attempt) }
+    var documentLoading by remember(selected) { mutableStateOf(pageDocuments) }
+    val resolved by produceState(if (pageDocuments) null else selected, selected, pageDocuments, attempt) {
+        if (!pageDocuments || selected == null) value = selected
+        else {
+            documentLoading = true
+            value = WebComics.pageImage(selected.toString())?.let(Uri::parse)
+            documentLoading = false
+        }
+    }
+    val model = remember(resolved, referer, width, attempt) {
+        resolved?.let { readerRequest(context, it, if (pageDocuments) selected.toString() else referer, width, attempt) }
     }
     LaunchedEffect(failed, restricted, attempt) {
         if (failed && !restricted && attempt < 2) {
@@ -471,15 +489,15 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
                 if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
                     onLoaded((image.intrinsicWidth.toFloat() / image.intrinsicHeight).coerceIn(.01f, 10f))
             })
-        if (model != null && loadingPage && !failed) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (documentLoading || (model != null && loadingPage && !failed)) Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(Modifier.size(26.dp),color=Color.White,strokeWidth=2.dp)
             Text(tr("Cargando página")+" "+(index+1),color=Color.White)
         }
-        if (model == null || (failed && (restricted || attempt >= 2))) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if ((!documentLoading && model == null) || (failed && (restricted || attempt >= 2))) Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (restricted || model == null) Text(tr("Página no disponible"), color = Color.White)
             if (!restricted && (model != null || refreshChapter != null)) TextButton(onClick = {
                 if (stale || model == null) refreshChapter?.invoke()
-                if (model != null) {
+                if (model != null || pageDocuments) {
                     failed = false
                     loadingPage = true
                     attempt++
@@ -496,20 +514,20 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
 @Composable private fun ReaderMenu(
     title: String, work: Work?, mode: String, chapter: ChapterLink?, chapters: List<ChapterChoice>,
     sources: List<String>, language: String?, availableLanguages: List<String>, episodeCounts: Map<String, Int>, searching: Boolean,
-    incompleteIndex: Boolean, onRefreshIndex: () -> Unit, comments: Boolean, onComments: (Boolean) -> Unit, editions: List<Work>, onMode: (String) -> Unit,
+    incompleteIndex: Boolean, onRefreshIndex: () -> Unit, tab: Int, onTab: (Int) -> Unit, similarContent: @Composable () -> Unit, editions: List<Work>, onMode: (String) -> Unit,
     onChapter: (ChapterLink) -> Unit, onLanguage: (String) -> Unit,
     onSource: (String) -> Unit, onDismiss: () -> Unit, onClose: () -> Unit,
 ) {
     val list = rememberLazyListState()
     val index = remember(chapter, chapters) { chapters.indexOfFirst { it.contains(chapter) } }
-    LaunchedEffect(chapter, language, comments) {
-        if (index >= 0 && !comments) list.scrollToItem(index)
+    LaunchedEffect(chapter, language, tab) {
+        if (index >= 0 && tab == 0) list.scrollToItem(index)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (work?.cover != null) {
-                AsyncImage(dataForReaderCover(work), null, Modifier.size(58.dp, 82.dp).clipToBounds(),
+                AsyncImage(dataForReaderCover(work), null, CoverCache.images(LocalContext.current,work.source.takeIf { it.startsWith("Web · ") }), Modifier.size(58.dp, 82.dp).clipToBounds(),
                     contentScale = ContentScale.Crop)
                 Spacer(Modifier.width(12.dp))
             }
@@ -519,15 +537,18 @@ private fun Modifier.chapterEdgeFade(first: Boolean, last: Boolean, horizontal: 
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             if (work != null) {
-                TextButton(onClick = { onComments(false) }) {
-                    Text(tr("Capítulos"), color = Color.White.copy(alpha = if (comments) .62f else 1f))
-                }
-                TextButton(onClick = { onComments(true) }) {
-                    Text(tr("Comentarios"), color = Color.White.copy(alpha = if (comments) 1f else .62f))
+                listOf("Capítulos","Comentarios","Obras semejantes").forEachIndexed { index, label ->
+                    Box(Modifier.weight(1f).selectable(tab == index,role = Role.Tab,onClick = { onTab(index) })
+                        .heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                        Text(tr(label),color=Color.White.copy(alpha = if (tab == index) 1f else .62f),
+                            textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                 }
             }
         }
-        if (comments && work != null) {
+        if (tab == 2 && work != null) {
+            Box(Modifier.weight(1f)) { similarContent() }
+        } else if (tab == 1 && work != null) {
             Box(Modifier.weight(1f)) { ReaderComments(work, chapter, editions) }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -626,3 +647,20 @@ private fun readerRequest(context:android.content.Context,uri:Uri,referer:String
         scale(Scale.FIT)
         if(attempt>0)memoryCachePolicy(CachePolicy.WRITE_ONLY)
     }.build()
+
+@Composable internal fun SimilarWorkList(rows: List<SimilarWork>?, onSelect: (Work) -> Unit) {
+    if (rows == null) { CircularProgressIndicator(); return }
+    if (rows.isEmpty()) { Text(tr("Sin obras semejantes por ahora"),color=Color.White); return }
+    val language = LocalAppLanguage.current
+    LazyColumn { items(rows, key = { it.work.url }) { row ->
+        Row(Modifier.fillMaxWidth().clickable { onSelect(row.work) }.padding(vertical=6.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            AsyncImage(dataForReaderCover(row.work),null,CoverCache.images(LocalContext.current,row.work.source.takeIf { it.startsWith("Web · ") }),Modifier.size(52.dp,72.dp),contentScale=ContentScale.Crop)
+            Column(Modifier.padding(start=12.dp)) {
+                Text(row.work.title,color=Color.White)
+                Text((listOfNotNull(row.artist, if (row.recommended) tr("Lectores de AniList") else null) + row.genres.map { GenreTags.label(it,language) }).joinToString(" · "),
+                    color=Color.LightGray,style=MaterialTheme.typography.bodySmall)
+            }
+        }
+    } }
+}

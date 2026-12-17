@@ -5,7 +5,7 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
     // Merge newly discovered metadata for identical URLs without changing arrival order.
     private val merged=linkedMapOf<String,Work>().apply{
         for(w in input){
-            if(Sources.match(w.url)?.name!=w.source)continue
+            if(WebPublic.owner(w.url,w.source) == null)continue
             val key=CatalogPolicy.canonical(w.url)
             put(key,get(key)?.let{CatalogPolicy.mergeMetadata(it,w)}?:w)
         }
@@ -26,10 +26,13 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     } }
     fun findRanked(queries: List<String>): List<Work> {
+        val addresses = queries.filter { WebPublic.source(it) != null }.map(CatalogPolicy::canonical).toSet()
         val terms = queries.map { CatalogPolicy.titleKey(it) to GenreTags.key(it) }.filter { it.first.isNotBlank() }
         return works.mapIndexedNotNull { index, work ->
             val (titles, genres) = normalized[index]
-            val score = terms.maxOfOrNull { (needle, genre) ->
+            val byAddress = addresses.isNotEmpty() && (CatalogPolicy.canonical(work.url) in addresses ||
+                work.references.any { it.startsWith("web-index:") && it.removePrefix("web-index:") in addresses })
+            val score = if (byAddress) 8 else terms.maxOfOrNull { (needle, genre) ->
                 val title = titles.maxOfOrNull { CatalogPolicy.titleScore(it, needle) } ?: 0
                 when {
                     title > 0 -> title

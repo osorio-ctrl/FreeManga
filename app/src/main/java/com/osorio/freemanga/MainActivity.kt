@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
         CoverCache.install(applicationContext)
         CatalogSyncWorker.schedule(applicationContext)
         TrackedChapterSync.schedule(applicationContext)
+        WebComics.renderInline = InlineComicDom(applicationContext)::render
         NewPipeBridge.install(OkHttpClient())
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
@@ -373,7 +374,7 @@ class MainActivity : ComponentActivity() {
         .filter(String::isNotBlank) else emptyList()
     val searchingCatalog = queries.isNotEmpty()
     val genreSearch = queries.any(GenreTags::recognized)
-    fun searchCatalog(title: String) = LiveCatalogSession(Sources.preferred, title, { source, requested, cursor ->
+    fun searchCatalog(title: String) = LiveCatalogSession(if (WebPublic.source(title) == null) Sources.preferred else emptyList(), title, { source, requested, cursor ->
         wrapper.searchDiscovery(source, requested, cursor, language)
     }, pauseMs = 0L, parallelSources = Sources.preferred.size)
     val searchSession = remember(queries, language, retryCatalog, wrapper) {
@@ -382,11 +383,13 @@ class MainActivity : ComponentActivity() {
     var searchBatch by remember(searchSession) { mutableStateOf(LiveCatalogSession.Batch(emptyList(), true, 0, false)) }
     var searchingSources by remember(searchSession) { mutableStateOf(searchingCatalog) }
     var aliasPage by remember(searchSession) { mutableStateOf<List<Work>>(emptyList()) }
-    var aliasPending by remember(searchSession) { mutableStateOf(queries.size == 1 && !genreSearch) }
+    var aliasPending by remember(searchSession) { mutableStateOf(queries.size == 1 && !genreSearch && WebPublic.source(queries.first()) == null) }
+    var webWorks by remember(searchSession) { mutableStateOf(emptyList<Work>()) }
+    var webPending by remember(searchSession) { mutableStateOf(false) }
     val emptySearchIndex = remember(language) { CatalogLocalIndex(emptyList(), language) }
-    val extraSearch by produceState(emptySearchIndex, searchBatch.works, aliasPage, language, zonaMetadata, correctedMetadata) {
+    val extraSearch by produceState(emptySearchIndex, searchBatch.works, aliasPage, webWorks, language, zonaMetadata, correctedMetadata) {
         value = withContext(Dispatchers.Default) {
-            CatalogLocalIndex((searchBatch.works + aliasPage).map(::applyCorrection), language)
+            CatalogLocalIndex((searchBatch.works + aliasPage + webWorks).map(::applyCorrection), language)
         }
     }
     val rankedPopular by produceState(emptyList<Work>(), popularWorks, homeIndex, enabledContent, zonaMetadata, correctedMetadata) {
@@ -429,7 +432,7 @@ class MainActivity : ComponentActivity() {
     val (rankedResults, hiddenSearch) = filteredSearch
     val directResults by rememberUpdatedState(results.isNotEmpty())
     LaunchedEffect(searchSession) {
-        val requested = queries.singleOrNull()?.takeUnless { genreSearch } ?: return@LaunchedEffect
+        val requested = queries.singleOrNull()?.takeUnless { genreSearch || WebPublic.source(it) != null } ?: return@LaunchedEffect
         try {
             delay(950)
             if (directResults) return@LaunchedEffect
@@ -440,6 +443,24 @@ class MainActivity : ComponentActivity() {
                 aliasPage = batch.works.map { it.copy(aliases = it.aliases + requested) }
             }
         } finally { aliasPending = false }
+    }
+    LaunchedEffect(searchSession, searchingSources, aliasPending) {
+        if (queries.isEmpty() || searchingSources || aliasPending) return@LaunchedEffect
+        val missing = withContext(Dispatchers.Default) {
+            queries.filter { term -> listOf(homeIndex,starterSearch,extraSearch).all { it.findRanked(listOf(term)).isEmpty() } &&
+                (searchBatch.works + aliasPage).none { CatalogPolicy.titleMatches(it,term) } }
+        }
+        if (missing.isEmpty()) return@LaunchedEffect
+        webPending = true
+        try {
+            coroutineScope {
+                missing.forEach { term -> launch {
+                    WebComics.search(term,GenreTags.recognized(term)) { found ->
+                        webWorks = CatalogPolicy.unique(webWorks + found)
+                    }
+                } }
+            }
+        } finally { webPending = false }
     }
     fun sameSavedEdition(a: Work, b: Work) = ReadingLanguages.code(a.language) == ReadingLanguages.code(b.language) &&
         (homeIndex.identity.same(a, b) || searchIndex.identity.same(a, b) || EditionCompatibility.sameWork(a, b))
@@ -624,16 +645,28 @@ class MainActivity : ComponentActivity() {
         positionToMatch = null
         readerLanguage = ReadingLanguages.base(chapter?.language)
             ?: ReadingLanguages.base(work.language).takeIf { pager.settledPage in 3..4 }
+            ?: work.language?.takeIf { work.source.startsWith("Web · ") }?.let(ReadingLanguages::base)
             ?: language
         preferredSource = work.source
         indexLoading = true
         readerResult = null
-        readingChapter = chapter?.takeIf { Sources.match(it.url)?.name == it.source }
+        readingChapter = chapter?.takeIf { WebPublic.owner(it.url,it.source) != null }
         readerAttempt = 0
         val catalogEdition = (searchIndex.identity.editions(work) + homeIndex.identity.editions(work))
             .firstOrNull { CatalogStore.workKey(it) == CatalogStore.workKey(work) && it != work }
         selectedWork = catalogEdition?.copy(language = work.language) ?: work
         indexAttempt++
+    }
+
+    val suggestionHistory = remember { mutableListOf<Pair<Work,ChapterLink?>>() }
+    fun exitBook() {
+        val parent = suggestionHistory.removeLastOrNull()
+        if (parent != null) selectBook(parent.first,parent.second)
+        else {
+            selectedWork = null
+            readingChapter = null
+            readerResult = null
+        }
     }
 
     fun readChapter(chapter: ChapterLink) {
@@ -719,14 +752,22 @@ class MainActivity : ComponentActivity() {
         }
         try {
             coroutineScope {
-                launch { collect(work) }
+                val inspections = mutableListOf(launch { collect(work) })
                 val trusted = remembered.mapTo(hashSetOf(), CatalogStore::workKey)
                 known.filter { CatalogStore.workKey(it) != rootKey }.forEach { edition ->
-                    launch { collect(edition, work.takeUnless { CatalogStore.workKey(edition) in trusted }) }
+                    inspections += launch { collect(edition, work.takeUnless { CatalogStore.workKey(edition) in trusted }) }
                 }
+                suspend fun searchWebEditions() {
+                    WebComics.search(work.title,false) { match ->
+                        if (EditionCompatibility.sameWork(work, match)) collect(match,work)
+                    }
+                }
+                if (work.source.startsWith("Web · ")) launch { searchWebEditions() }
                 wrapper.discoverEditions(work, currentLocale, known) { editions, anchor ->
                     coroutineScope { editions.forEach { edition -> launch { collect(edition, anchor) } } }
                 }
+                inspections.forEach { it.join() }
+                if (!work.source.startsWith("Web · ") && editionIndices.values.none { it.chapters.chapters.isNotEmpty() }) searchWebEditions()
             }
         } finally {
             indexLoading = false
@@ -956,7 +997,7 @@ class MainActivity : ComponentActivity() {
                             onOpenWork = { rememberSearch(groupQuery); selectBook(it) }, isSaved = ::isSaved,
                             onSave = ::toggleWork, enabledContent = enabledContent, known = homeIndex.identity)
                     } else {
-                        MangaSearchResults(rankedResults, queries, hiddenSearch, searchingSources || aliasPending || (genreSearch && feedLoading),
+                        MangaSearchResults(rankedResults, queries, hiddenSearch, searchingSources || aliasPending || webPending || (genreSearch && feedLoading),
                             searchBatch.hasMore || (genreSearch && feedBatch.hasMore), searchBatch.unavailable > 0,
                             { if (searchBatch.hasMore) moreSearch() else if (genreSearch) moreFeed() }, { retryCatalog++ },
                             ::isSaved, { work -> rememberSearch(query); selectBook(work) }, ::toggleWork)
@@ -1010,6 +1051,21 @@ class MainActivity : ComponentActivity() {
                 else -> "Las fuentes consultadas no tienen capítulos públicos de esta obra."
             }) else null,
             fallbackPages = fallbackUris, work = inspectedWork ?: work,
+            pageDocuments = book?.pageDocuments == true,
+            similarContent = {
+                val anchor = inspectedWork ?: work
+                val rows by produceState<List<SimilarWork>?>(null,anchor,homeIndex,enabledContent,zonaMetadata,correctedMetadata) {
+                    val catalog = homeIndex
+                    value = withContext(Dispatchers.Default) { catalog.similar(anchor) { visible(it,catalog.identity) } }
+                    SuggestionLookup.forWork(anchor)?.let { published ->
+                        value = withContext(Dispatchers.Default) { catalog.similar(anchor,published) { visible(it,catalog.identity) } }
+                    }
+                }
+                SimilarWorkList(rows) { target ->
+                    selectBook(target)
+                    if (selectedWork?.url == target.url) suggestionHistory.add(work to chapter)
+                }
+            },
             discussionEditions = discussionEditions,
             availableLanguages = availableLanguages,
             episodeCounts = remember(allChapters) { allChapters.mapNotNull(ChapterLink::language)
@@ -1042,7 +1098,7 @@ class MainActivity : ComponentActivity() {
                     val changed = withContext(Dispatchers.IO) { readingLog.record(edition, CatalogPolicy.chapterKey(chapter), page, total) }
                     if (changed) readingRevision++
                 }
-            }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
+            }, onClose = ::exitBook)
     }
     if (updateSettings) UpdatesDialog(
         automatic = automatic, status = updateStatus, installed = installedVersion,
@@ -1082,7 +1138,7 @@ class MainActivity : ComponentActivity() {
     val cover = coverModel(w, imageSize)
     val context = LocalContext.current
     val loader = remember(context, w.source) {
-        if (w.source == "MangaDex") CoverCache.mangaDexImages(context) else context.imageLoader
+        CoverCache.images(context,w.source)
     }
     var failed by remember(cover){mutableStateOf(false)}
     val gesture = if (onLongPress == null) Modifier.clickable(onClick = onOpen)
@@ -1127,7 +1183,7 @@ private fun bundledCover(work: Work): Int? = if (work.source == "WEBTOON") when 
 
 
 internal fun workCoverRequest(context: android.content.Context, work: Work, size: Pair<Int, Int>? = null): coil.request.ImageRequest? {
-    val source = Sources.match(work.url)?.takeIf { it.name == work.source } ?: return null
+    val source = WebPublic.owner(work.url,work.source) ?: return null
     val model = bundledCover(work) ?: work.cover ?: return null
     return coil.request.ImageRequest.Builder(context).data(model)
         .setHeader("Referer", source.root)

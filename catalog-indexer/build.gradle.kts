@@ -14,7 +14,7 @@ kotlin {
     jvmToolchain(17)
     sourceSets.named("main") {
         kotlin.srcDir("../app/src/main/java")
-        kotlin.include("com/osorio/freemanga/Extractors.kt", "com/osorio/freemanga/TmoExtractor.kt",
+        kotlin.include("com/osorio/freemanga/GenreTags.kt", "com/osorio/freemanga/WebComics.kt", "com/osorio/freemanga/WebPublic.kt", "com/osorio/freemanga/Extractors.kt", "com/osorio/freemanga/TmoExtractor.kt",
             "com/osorio/freemanga/PublishedImages.kt", "com/osorio/freemanga/MangaDexSupport.kt", "com/osorio/freemanga/EpisodeIndex.kt", "com/osorio/freemanga/ChapterReader.kt",
             "com/osorio/freemanga/ReadingLanguages.kt", "com/osorio/freemanga/WorkReferences.kt",
             "com/osorio/freemanga/EditionCompatibility.kt", "com/osorio/freemanga/RegionalCatalog.kt", "com/osorio/freemanga/AnimeBbgExtractor.kt", "com/osorio/freemanga/PublishedTitleLookup.kt", "com/osorio/freemanga/CatalogSnapshotMain.kt")

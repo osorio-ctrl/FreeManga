@@ -16,6 +16,13 @@ internal object CoverCache {
     private var installed=false
     private var dexLoader: ImageLoader? = null
 
+    private var webLoader: ImageLoader? = null
+    @Synchronized fun images(context: Context, source: String?): ImageLoader {
+        if (source == "MangaDex") return mangaDexImages(context)
+        if (source?.startsWith("Web · ") != true) return context.imageLoader
+        return webLoader ?: context.applicationContext.imageLoader.newBuilder()
+            .okHttpClient { WebPublic.client }.build().also { webLoader = it }
+    }
     @Synchronized fun mangaDexImages(context: Context): ImageLoader {
         val app = context.applicationContext
         return dexLoader ?: app.imageLoader.newBuilder()
@@ -61,7 +68,7 @@ internal object CoverCache {
                     val request=ImageRequest.Builder(context).data(cover).size(240,360).apply{
                         Sources.match(w.url)?.let{setHeader("Referer",it.root)}
                     }.build()
-                    val loader = if (w.source == "MangaDex") mangaDexImages(context) else context.imageLoader
+                    val loader = images(context,w.source)
                     loader.execute(request)
                 }catch(e:CancellationException){throw e}catch(_:Exception){}
             }}.awaitAll()

@@ -198,7 +198,7 @@ internal suspend fun <T> Call.readPublic(read: (Response) -> T): T = suspendCanc
 }
 
 internal suspend fun fetchPublic(client:OkHttpClient,url:String,accept:String,maxBytes:Long=2_000_000L,
-    sameHostRedirects:Boolean=false):Fetch=withContext(Dispatchers.IO){
+    sameHostRedirects:Boolean=false, publicRedirects:Boolean=false):Fetch=withContext(Dispatchers.IO){
     val origin=Sources.host(url)?:return@withContext Fetch(Status.ERROR,reason="Invalid HTTPS URL")
     // Always inspect each redirect before following it. No cookies, authorization,
     // browser impersonation, challenge solving or access-control retries.
@@ -219,7 +219,8 @@ internal suspend fun fetchPublic(client:OkHttpClient,url:String,accept:String,ma
                 if(challenge)return@readPublic Fetch(Status.BLOCKED,reason="HTTP $code: Cloudflare challenge",finalUrl=current)
                 if(code in setOf(301,302,303,307,308)){
                     val target=r.header("Location")?.let{r.request.url.resolve(it)?.toString()}
-                    if(sameHostRedirects&&target!=null&&Sources.host(target)==origin&&hop<4){
+                    if(target!=null && hop<4 && ((sameHostRedirects && Sources.host(target)==origin) ||
+                        (publicRedirects && PublishedImages.validUrl(target)))){
                         next=target
                         return@readPublic Fetch(Status.ERROR,reason="Redirect pending")
                     }
@@ -840,6 +841,8 @@ class WrapperExtractor(cacheDirectory: File? = null, allowAdult: Boolean = false
 
     suspend fun chapters(work:Work): ChapterResult = inspect(work).chapters
     internal suspend fun inspect(work: Work, onPreview: suspend (WorkInspection) -> Unit = {}): WorkInspection {
+        if (work.source.startsWith("Web · ") && WebPublic.owner(work.url,work.source) != null)
+            return withContext(Dispatchers.IO) { WebComics.inspect(work) }
         val adapter=adapters.firstOrNull{it.source.name==work.source && Sources.match(work.url)?.name==work.source}
             ?: return WorkInspection(work, ChapterResult(emptyList(),Status.ERROR,false,"Invalid source"))
         val caller = currentCoroutineContext().minusKey(Job)

@@ -1,0 +1,31 @@
+name: Reader gestures and discovery
+on:
+  workflow_dispatch:
+  push:
+    branches: [reader-discovery-check]
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build and test reader
+        run: gradle :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug
+      - name: Enable hardware acceleration
+        run: sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          script: gradle :app:connectedDebugAndroidTest

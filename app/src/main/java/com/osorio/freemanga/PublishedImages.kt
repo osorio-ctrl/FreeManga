@@ -56,7 +56,7 @@ internal object PublishedImages {
 
     private val uchuReaderCall = Regex("""(?:^|[;\s])ts_reader\.run\s*\(""")
 
-    private fun uchuPages(scripts: List<Element>, expected: Int?): Manifest? {
+    internal fun uchuPages(scripts: List<Element>, expected: Int?): Manifest? {
         val payload = scripts.firstNotNullOfOrNull { script ->
             val data = script.data()
             val call = uchuReaderCall.find(data) ?: return@firstNotNullOfOrNull null
