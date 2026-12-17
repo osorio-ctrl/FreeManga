@@ -97,7 +97,7 @@ private val messages=mapOf(
     "No hay páginas disponibles" to ("Nenhuma página disponível" to "No pages available"),
     "Buscar por título" to ("Buscar por título" to "Search by title"),
     "Ver todos los géneros" to ("Ver todos os gêneros" to "Show all genres"),
-    "Limpiar selección" to ("Limpar seleção" to "Clear selection"),
+    "Mostrar menos géneros" to ("Mostrar menos gêneros" to "Show fewer genres"),
     "Géneros" to ("Gêneros" to "Genres"),
     "Más obras" to ("Mais obras" to "More works"),
     "Fuentes no disponibles" to ("Fontes indisponíveis" to "Unavailable sources"),

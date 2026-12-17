@@ -1,10 +1,9 @@
 package com.osorio.freemanga
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.*
@@ -12,7 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.text.Collator
 import java.util.Locale
@@ -34,49 +34,32 @@ private fun toggleGenre(selected: List<String>, key: String): List<String> = whe
     else -> (selected - "@unknown") + key
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CatalogGenrePicker(labels: Map<String, String>, selected: List<String>, onSelect: (List<String>) -> Unit) {
     val language = LocalAppLanguage.current
     val sorted = remember(labels, language) { sortedGenreKeys(labels, language) }
-    val preview = remember(sorted, selected) {
-        if (selected.isEmpty()) sorted.take(4) else sorted.filter { it in selected }
-    }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(preview, key = { it }) { key ->
-                FilterChip(selected = key in selected, onClick = { onSelect(toggleGenre(selected, key)) },
-                    label = { Text(labels.getValue(key), maxLines = 1) })
+    val scroll = rememberLazyListState()
+    val groupLabel = tr("Géneros")
+    val arrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+    val button: @Composable (String) -> Unit = { key ->
+        CatalogFilterButton(labels.getValue(key), key in selected) { onSelect(toggleGenre(selected, key)) }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically) {
+        val genreArea = Modifier.weight(1f).semantics { contentDescription = groupLabel }
+        if (expanded) {
+            FlowRow(genreArea, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                sorted.forEach { button(it) }
+            }
+        } else {
+            LazyRow(genreArea, state = scroll, horizontalArrangement = arrangement) {
+                items(sorted, key = { it }) { button(it) }
             }
         }
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Outlined.MoreHoriz, tr("Ver todos los géneros"))
+        IconButton(onClick = { expanded = !expanded }) {
+            Icon(Icons.Outlined.MoreHoriz, tr(if (expanded) "Mostrar menos géneros" else "Ver todos los géneros"))
         }
-    }
-    if (expanded) {
-        var draft by rememberSaveable { mutableStateOf(ArrayList(selected)) }
-        AlertDialog(onDismissRequest = { expanded = false }, title = { Text(tr("Géneros")) },
-            text = {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    items(sorted, key = { it }) { key ->
-                        val checked = key in draft
-                        Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox,
-                            onValueChange = { draft = ArrayList(toggleGenre(draft, key)) })
-                            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked, onCheckedChange = null)
-                            Text(labels.getValue(key), Modifier.padding(start = 12.dp))
-                        }
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = draft.isNotEmpty(), onClick = { draft = arrayListOf() }) { Text(tr("Limpiar selección")) }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onSelect(draft.filter { it in labels })
-                    expanded = false
-                }) { Text(tr("Listo")) }
-            })
     }
 }

@@ -29,9 +29,11 @@ internal fun AutoPage(active: Boolean, ready: Boolean, pageKey: Any?, closeToEnd
     val next by rememberUpdatedState(load)
     LaunchedEffect(active, ready, pageKey) {
         if (active && ready) {
-            snapshotFlow { atEnd() }.first { it }
-            delay(130)
-            if (atEnd()) next()
+            do {
+                snapshotFlow { atEnd() }.first { it }
+                delay(130)
+            } while (!atEnd())
+            next()
         }
     }
 }

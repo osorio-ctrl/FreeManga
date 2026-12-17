@@ -1242,7 +1242,7 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
     return remember(work.url, work.cover, size) { workCoverRequest(context, work, size) }
 }
 
-@Composable private fun HomeCatalog(
+@Composable internal fun HomeCatalog(
     index: CatalogLocalIndex, refreshing: Boolean,
     hasMore: Boolean, sourcesFailed: Boolean, onRetry: () -> Unit, onMore: () -> Unit, topSpace: Dp, bottomSpace: Dp,
     isSaved: (Work) -> Boolean, onOpen: (Work) -> Unit, onSave: (Work) -> Unit,
@@ -1280,11 +1280,11 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
         else -> if (GenreTags.recognized(key)) GenreTags.label(key, language) else official[key]?.label ?: GenreTags.label(key, language)
     }
     LaunchedEffect(genres, kind) {
-        gridScroll.scrollToItem(0)
+        if (flat && gridScroll.firstVisibleItemIndex > 0) gridScroll.scrollToItem(0)
     }
 
     if (flat) {
-        AutoPage(activePage, hasMore && !refreshing, entries.size, { gridScroll.nearEnd() && (genres.isEmpty() || gridScroll.canScrollBackward) }, onMore)
+        AutoPage(activePage, hasMore && !refreshing, entries.size, { gridScroll.nearEnd() }, onMore)
         LazyVerticalGrid(columns = GridCells.Adaptive(105.dp), state = gridScroll,
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -1305,9 +1305,6 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
             }
             gridItems(entries, key = CatalogStore::workKey) { work ->
                 WorkCover(work, Modifier.fillMaxWidth().aspectRatio(.70f), isSaved(work), { onOpen(work) }, { onSave(work) })
-            }
-            if (genres.isNotEmpty() && hasMore && !refreshing) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                TextButton(onClick = onMore) { Text(tr("Más obras")) }
             }
             if (entries.isEmpty() && !refreshing && !hasMore) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 if (sourcesFailed) RetryCatalog(onRetry) else EndOfResults()
@@ -1387,13 +1384,18 @@ private fun CatalogFilterButtons(label: String, selected: String?, options: List
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         items(options, key = { it }) { option ->
             val active = selected == option
-            Surface(onClick = { onSelect(option.takeUnless { active }) }, shape = RoundedCornerShape(12.dp),
-                color = Coral.copy(alpha = if (active) .72f else .32f), contentColor = Ink,
-                modifier = Modifier.semantics { this.selected = active }) {
-                Text(name(option), Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-            }
+            CatalogFilterButton(name(option), active) { onSelect(option.takeUnless { active }) }
         }
+    }
+}
+
+@Composable
+internal fun CatalogFilterButton(label: String, active: Boolean, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(12.dp),
+        color = Coral.copy(alpha = if (active) .72f else .32f), contentColor = Ink,
+        modifier = Modifier.semantics { this.selected = active }) {
+        Text(label, Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodyMedium, maxLines = 1)
     }
 }
 
