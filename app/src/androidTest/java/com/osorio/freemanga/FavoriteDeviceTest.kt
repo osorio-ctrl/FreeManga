@@ -20,6 +20,21 @@ class FavoriteDeviceTest {
         return compose.onNode(matcher)
     }
 
+    @Test fun catalogHeartTogglesWithoutLeavingTheGrid() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("app-language", 0).edit().putString("choice", "es").commit()
+        context.getSharedPreferences("app-updates", 0).edit().putBoolean("automatic", false).commit()
+        context.getSharedPreferences("library", 0).edit().remove("remote").commit()
+        val title = StarterCatalog.works.first { it.source == "AnimeBbg" }.title
+        ActivityScenario.launch(MainActivity::class.java).use {
+            control("Mangas").performClick()
+            control("Añadir a favoritos: " + title).performTouchInput { click() }
+            control("Quitar de favoritos: " + title).assertIsOn().performTouchInput { click() }
+            control("Añadir a favoritos: " + title).assertIsOff()
+            assertEquals(emptyList<Work>(), favoriteWorks(context))
+        }
+    }
+
     @Test fun heartUpdatesInPlaceAndSurvivesRelaunch() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("app-language", 0).edit().putString("choice", "es").commit()
