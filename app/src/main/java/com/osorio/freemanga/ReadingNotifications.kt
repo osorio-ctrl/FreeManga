@@ -17,7 +17,10 @@ import java.util.concurrent.TimeUnit
 
 internal fun favoriteWorks(context: Context): List<Work> {
     val favorites = context.getSharedPreferences("library", 0).getString("remote", "[]").orEmpty()
-    return runCatching { JSONArray(favorites).objects().map(CatalogStore::decodeWork) }.getOrDefault(emptyList())
+    val entries = runCatching { JSONArray(favorites) }.getOrNull() ?: return emptyList()
+    return (0 until entries.length()).mapNotNull { index ->
+        entries.optJSONObject(index)?.let { runCatching { CatalogStore.decodeWork(it) }.getOrNull() }
+    }
 }
 
 internal fun trackedWorks(context: Context): List<Work> {

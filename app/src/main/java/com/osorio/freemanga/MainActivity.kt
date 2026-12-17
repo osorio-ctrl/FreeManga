@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -257,11 +258,7 @@ class MainActivity : ComponentActivity() {
         val key = CatalogPolicy.titleKey(term)
         saveSearchHistory((listOf(term) + history.filter { CatalogPolicy.titleKey(it) != key }).take(35))
     }
-    val prefs = remember { context.getSharedPreferences("library", 0) }
-    val remote = remember { mutableStateListOf<Work>().apply {
-        runCatching { val a = org.json.JSONArray(prefs.getString("remote", "[]")); for (i in 0 until a.length()) { val o=a.getJSONObject(i); add(CatalogStore.decodeWork(o)) } }
-    } }
-    fun persistRemote() { val a=org.json.JSONArray(); remote.forEach { a.put(CatalogStore.encodeWork(it)) }; prefs.edit().putString("remote",a.toString()).apply() }
+    var savedWorks by remember { mutableStateOf(favoriteWorks(context)) }
     fun open(url: String) {
         val host = Sources.host(url)
         if (host == null || (host != "animenewsnetwork.com" && Sources.match(url) == null &&
@@ -476,24 +473,28 @@ class MainActivity : ComponentActivity() {
     }
     fun sameSavedEdition(a: Work, b: Work) = ReadingLanguages.code(a.language) == ReadingLanguages.code(b.language) &&
         (homeIndex.identity.same(a, b) || searchIndex.identity.same(a, b) || EditionCompatibility.sameWork(a, b))
-    val savedWorks = remote.toList()
-    val savedLookup = remember(savedWorks, homeIndex, searchIndex) {
-        savedWorks.groupBy { ReadingLanguages.code(it.language) }.mapValues { (_, editions) ->
-            val keys = editions.flatMap { homeIndex.identity.editions(it) + searchIndex.identity.editions(it) }
+    val isSaved: (Work) -> Boolean = remember(savedWorks, homeIndex, searchIndex) {
+        val editionsByLanguage = savedWorks.groupBy { ReadingLanguages.code(it.language) }
+        val keysByLanguage = editionsByLanguage.mapValues { (_, editions) ->
+            editions.flatMap { homeIndex.identity.editions(it) + searchIndex.identity.editions(it) }
                 .mapTo(hashSetOf(), CatalogStore::workKey)
-            keys to editions
         }
+        val matches = mutableMapOf<Work, Boolean>()
+        val lookup: (Work) -> Boolean = { work ->
+            val languageCode = ReadingLanguages.code(work.language)
+            val editions = editionsByLanguage[languageCode]
+            editions != null && (keysByLanguage.getValue(languageCode).contains(CatalogStore.workKey(work)) ||
+                matches.getOrPut(work) { editions.any { sameSavedEdition(it, work) } })
+        }
+        lookup
     }
-    val favoriteCache = remember(savedLookup, homeIndex, searchIndex) { mutableMapOf<Pair<String, String?>, Boolean>() }
-    fun isSaved(w: Work): Boolean {
-        val locale = ReadingLanguages.code(w.language)
-        val (keys, equivalents) = savedLookup[locale] ?: return false
-        val key = CatalogStore.workKey(w)
-        return key in keys || favoriteCache.getOrPut(key to locale) { equivalents.any { sameSavedEdition(it, w) } }
-    }
-    fun toggleWork(w: Work) {
-        if (remote.any { sameSavedEdition(it, w) }) remote.removeAll { sameSavedEdition(it, w) } else remote.add(w)
-        persistRemote()
+    val toggleWork: (Work) -> Unit = { work ->
+        val current = savedWorks
+        val remaining = current.filterNot { sameSavedEdition(it, work) }
+        val updated = if (remaining.size == current.size) current + work else remaining
+        savedWorks = updated
+        context.getSharedPreferences("library", 0).edit()
+            .putString("remote", org.json.JSONArray(updated.map(CatalogStore::encodeWork)).toString()).apply()
         TrackedChapterSync.kick(context)
     }
     LaunchedEffect(catalogRevision,language){
@@ -624,8 +625,8 @@ class MainActivity : ComponentActivity() {
     var readerAttempt by remember { mutableIntStateOf(0) }
     val chapterReader = remember { ChapterReader() }
     val lastChapter = remember { context.getSharedPreferences("last-chapter", 0) }
-    LaunchedEffect(remote.toList(), readingStats.works) {
-        zona.enrich((remote.toList() + readingStats.works).take(36))
+    LaunchedEffect(savedWorks, readingStats.works) {
+        zona.enrich((savedWorks + readingStats.works).take(36))
     }
     val allChapters = remember(editionIndices) { editionIndices.values.flatMap { it.chapters.chapters } }
     val timeline = remember(allChapters, readerLanguage, preferredSource, actualChapter, readingChapter) {
@@ -912,8 +913,8 @@ class MainActivity : ComponentActivity() {
                                     if (!genreLoading) genreNext?.let { if (it != genrePage) genrePage = it }
                                 } else moreFeed()
                             },
-                            topSpace = topSpace, bottomSpace = bottomSpace, isSaved=::isSaved,
-                            onOpen=::selectBook,onSave=::toggleWork,
+                            topSpace = topSpace, bottomSpace = bottomSpace, isSaved=isSaved,
+                            onOpen=::selectBook,onSave=toggleWork,
                             articles=if(page==0)filteredNews else emptyList(),onArticle={selectedArticle=it},
                             mixed = page == 0, popularWorks = if (page == 0) rankedPopular else emptyList(),
                             official = officialByKey, enabledContent = enabledContent, pagesRead = readingStats.uniquePages,
@@ -926,7 +927,7 @@ class MainActivity : ComponentActivity() {
                             onAnime = { animeNews = !animeNews }, onManga = { mangaNews = !mangaNews },
                             onArticle = { selectedArticle = it }, topSpace=topSpace, bottomSpace=bottomSpace)
                         6->ClubsScreen(::open, emptyList(), topSpace, bottomSpace,
-                            onOpenWork = { selectBook(it) }, isSaved = ::isSaved, onSave = ::toggleWork,
+                            onOpenWork = { selectBook(it) }, isSaved = isSaved, onSave = toggleWork,
                             enabledContent = enabledContent, known = homeIndex.identity)
                         7->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                             .padding(top = topSpace, bottom = bottomSpace)) {
@@ -943,7 +944,7 @@ class MainActivity : ComponentActivity() {
                                     WorkIdentity(entries + entries.flatMap(homeIndex.identity::editions), language).libraryEditions(entries)
                                 }
                             }
-                            LibraryBooks(books, history, topSpace, bottomSpace, ::isSaved, { selectBook(it) }, ::toggleWork,
+                            LibraryBooks(books, history, topSpace, bottomSpace, isSaved, { selectBook(it) }, toggleWork,
                                 warnings = if (history) historyWarnings else emptyMap()) { book ->
                                 val editions = readingStats.works.filter { sameSavedEdition(it, book) }
                                 scope.launch {
@@ -1009,13 +1010,13 @@ class MainActivity : ComponentActivity() {
                     onClear = ::clearSearch, onClose = { search = false; clearSearch() }) {
                     if (groupSearch && groupQueries.isNotEmpty()) {
                         ClubsScreen(::open, groupQueries, 4.dp, 12.dp,
-                            onOpenWork = { rememberSearch(groupQuery); selectBook(it) }, isSaved = ::isSaved,
-                            onSave = ::toggleWork, enabledContent = enabledContent, known = homeIndex.identity)
+                            onOpenWork = { rememberSearch(groupQuery); selectBook(it) }, isSaved = isSaved,
+                            onSave = toggleWork, enabledContent = enabledContent, known = homeIndex.identity)
                     } else {
                         MangaSearchResults(rankedResults, queries, hiddenSearch, searchingSources || aliasPending || webPending || (genreSearch && feedLoading),
                             searchBatch.hasMore || (genreSearch && feedBatch.hasMore), searchBatch.unavailable > 0,
                             { if (searchBatch.hasMore) moreSearch() else if (genreSearch) moreFeed() }, { retryCatalog++ },
-                            ::isSaved, { work -> rememberSearch(query); selectBook(work) }, ::toggleWork)
+                            isSaved, { work -> rememberSearch(query); selectBook(work) }, toggleWork)
                     }
                 }
             } }
@@ -1160,14 +1161,13 @@ class MainActivity : ComponentActivity() {
         else Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongPress)
     val description = if (deleting) tr("Borrar del historial") + ": " + w.title else w.title
     Box(modifier.shadow(3.dp,RoundedCornerShape(13.dp)).border(2.dp,Paper,RoundedCornerShape(13.dp))
-        .clip(RoundedCornerShape(13.dp)).background(Sage).then(gesture)
-        .semantics { contentDescription = description }){
+        .clip(RoundedCornerShape(13.dp)).background(Sage)){
         if(cover!=null&&!failed){
-            AsyncImage(cover,w.title,loader,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
+            AsyncImage(cover,null,loader,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,onError={failed=true})
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC263D2F)))).padding(start=6.dp,end=if(showSave)35.dp else 6.dp,top=18.dp,bottom=7.dp)){
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC263D2F)))).padding(start=6.dp,end=if(showSave)46.dp else 6.dp,top=18.dp,bottom=7.dp)){
             Column {
                 if (showLanguage && w.language != null) Text(ReadingLanguages.label(w.language),
                     color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -1179,8 +1179,16 @@ class MainActivity : ComponentActivity() {
                 Icon(Icons.Outlined.Delete, null, tint = Color.White, modifier = Modifier.size(36.dp))
             }
         }
-        if(showSave && !deleting)IconButton(onClick=onSave,modifier=Modifier.align(Alignment.BottomEnd).padding(4.dp).size(31.dp).background(Paper,CircleShape)){
-            Icon(if(saved)Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,tr(if(saved)"Quitar de favoritos: " else "Añadir a favoritos: ")+w.title,tint=if(saved)Coral else Green,modifier=Modifier.size(17.dp))
+        Box(Modifier.matchParentSize().then(gesture).semantics { contentDescription = description })
+        if (showSave && !deleting) {
+            IconToggleButton(checked = saved, onCheckedChange = { onSave() },
+                modifier = Modifier.align(Alignment.BottomEnd).size(48.dp)) {
+                Box(Modifier.size(31.dp).background(Paper, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(if (saved) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        tr(if (saved) "Quitar de favoritos: " else "Añadir a favoritos: ") + w.title,
+                        tint = if (saved) Coral else Green, modifier = Modifier.size(19.dp))
+                }
+            }
         }
     }
 }
