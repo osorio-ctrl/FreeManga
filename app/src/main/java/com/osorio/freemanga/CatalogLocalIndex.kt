@@ -26,10 +26,13 @@ internal class CatalogLocalIndex(input:List<Work>, preferredLanguage:String="es"
         (listOf(w.title,w.category)+w.aliases+w.genres.flatMap(GenreTags::searchAliases)+w.artists).map(CatalogPolicy::searchKey)
     } }
     fun findRanked(queries: List<String>): List<Work> {
+        val addresses = queries.filter { WebPublic.source(it) != null }.map(CatalogPolicy::canonical).toSet()
         val terms = queries.map { CatalogPolicy.titleKey(it) to GenreTags.key(it) }.filter { it.first.isNotBlank() }
         return works.mapIndexedNotNull { index, work ->
             val (titles, genres) = normalized[index]
-            val score = terms.maxOfOrNull { (needle, genre) ->
+            val byAddress = addresses.isNotEmpty() && (CatalogPolicy.canonical(work.url) in addresses ||
+                work.references.any { it.startsWith("web-index:") && it.removePrefix("web-index:") in addresses })
+            val score = if (byAddress) 8 else terms.maxOfOrNull { (needle, genre) ->
                 val title = titles.maxOfOrNull { CatalogPolicy.titleScore(it, needle) } ?: 0
                 when {
                     title > 0 -> title

@@ -374,7 +374,7 @@ class MainActivity : ComponentActivity() {
         .filter(String::isNotBlank) else emptyList()
     val searchingCatalog = queries.isNotEmpty()
     val genreSearch = queries.any(GenreTags::recognized)
-    fun searchCatalog(title: String) = LiveCatalogSession(Sources.preferred, title, { source, requested, cursor ->
+    fun searchCatalog(title: String) = LiveCatalogSession(if (WebPublic.source(title) == null) Sources.preferred else emptyList(), title, { source, requested, cursor ->
         wrapper.searchDiscovery(source, requested, cursor, language)
     }, pauseMs = 0L, parallelSources = Sources.preferred.size)
     val searchSession = remember(queries, language, retryCatalog, wrapper) {
@@ -383,7 +383,7 @@ class MainActivity : ComponentActivity() {
     var searchBatch by remember(searchSession) { mutableStateOf(LiveCatalogSession.Batch(emptyList(), true, 0, false)) }
     var searchingSources by remember(searchSession) { mutableStateOf(searchingCatalog) }
     var aliasPage by remember(searchSession) { mutableStateOf<List<Work>>(emptyList()) }
-    var aliasPending by remember(searchSession) { mutableStateOf(queries.size == 1 && !genreSearch) }
+    var aliasPending by remember(searchSession) { mutableStateOf(queries.size == 1 && !genreSearch && WebPublic.source(queries.first()) == null) }
     var webWorks by remember(searchSession) { mutableStateOf(emptyList<Work>()) }
     var webPending by remember(searchSession) { mutableStateOf(false) }
     val emptySearchIndex = remember(language) { CatalogLocalIndex(emptyList(), language) }
@@ -432,7 +432,7 @@ class MainActivity : ComponentActivity() {
     val (rankedResults, hiddenSearch) = filteredSearch
     val directResults by rememberUpdatedState(results.isNotEmpty())
     LaunchedEffect(searchSession) {
-        val requested = queries.singleOrNull()?.takeUnless { genreSearch } ?: return@LaunchedEffect
+        val requested = queries.singleOrNull()?.takeUnless { genreSearch || WebPublic.source(it) != null } ?: return@LaunchedEffect
         try {
             delay(950)
             if (directResults) return@LaunchedEffect
@@ -455,8 +455,9 @@ class MainActivity : ComponentActivity() {
         try {
             coroutineScope {
                 missing.forEach { term -> launch {
-                    val found = WebComics.search(term,GenreTags.recognized(term))
-                    webWorks = CatalogPolicy.unique(webWorks + found)
+                    WebComics.search(term,GenreTags.recognized(term)) { found ->
+                        webWorks = CatalogPolicy.unique(webWorks + found)
+                    }
                 } }
             }
         } finally { webPending = false }
@@ -656,6 +657,17 @@ class MainActivity : ComponentActivity() {
         indexAttempt++
     }
 
+    val suggestionHistory = remember { mutableListOf<Pair<Work,ChapterLink?>>() }
+    fun exitBook() {
+        val parent = suggestionHistory.removeLastOrNull()
+        if (parent != null) selectBook(parent.first,parent.second)
+        else {
+            selectedWork = null
+            readingChapter = null
+            readerResult = null
+        }
+    }
+
     fun readChapter(chapter: ChapterLink) {
         if (chapter == readingChapter || chapter == actualChapter) return
         positionToMatch = null
@@ -743,6 +755,11 @@ class MainActivity : ComponentActivity() {
                 val trusted = remembered.mapTo(hashSetOf(), CatalogStore::workKey)
                 known.filter { CatalogStore.workKey(it) != rootKey }.forEach { edition ->
                     launch { collect(edition, work.takeUnless { CatalogStore.workKey(edition) in trusted }) }
+                }
+                if (work.source.startsWith("Web · ")) launch {
+                    WebComics.search(work.title,false) { match ->
+                        if (EditionCompatibility.sameWork(work, match)) collect(match,work)
+                    }
                 }
                 wrapper.discoverEditions(work, currentLocale, known) { editions, anchor ->
                     coroutineScope { editions.forEach { edition -> launch { collect(edition, anchor) } } }
@@ -1036,7 +1053,10 @@ class MainActivity : ComponentActivity() {
                 val rows by produceState<List<SimilarWork>?>(null,anchor,homeIndex,enabledContent,zonaMetadata,correctedMetadata) {
                     value = withContext(Dispatchers.Default) { homeIndex.similar(anchor) { visible(it,homeIndex.identity) } }
                 }
-                SimilarWorkList(rows) { target -> selectBook(target) }
+                SimilarWorkList(rows) { target ->
+                    selectBook(target)
+                    if (selectedWork?.url == target.url) suggestionHistory.add(work to chapter)
+                }
             },
             discussionEditions = discussionEditions,
             availableLanguages = availableLanguages,
@@ -1070,7 +1090,7 @@ class MainActivity : ComponentActivity() {
                     val changed = withContext(Dispatchers.IO) { readingLog.record(edition, CatalogPolicy.chapterKey(chapter), page, total) }
                     if (changed) readingRevision++
                 }
-            }, onClose = { selectedWork = null; readingChapter = null; readerResult = null })
+            }, onClose = ::exitBook)
     }
     if (updateSettings) UpdatesDialog(
         automatic = automatic, status = updateStatus, installed = installedVersion,

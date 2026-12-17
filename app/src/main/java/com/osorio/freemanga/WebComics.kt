@@ -5,12 +5,14 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.Collections
 
 /** A page collection is either a strip of published images or an archive of individual reader documents. */
 internal object WebComics {
+    private val volume = Regex("""(?i)\b(?:volume|volumen|vol\.?)\s*(\d+)""")
     private val number = Regex("""(?i)(?:chapter|cap[ií]tulo|chapitre|episode|episodio|ch\.?)\s*[-:#.]?\s*(\d+(?:[.,]\d+)?)\b""")
     private val seriesSuffix = Regex("""(?i)\s*[-|–:]\s*(archive|chapters?|webcomic|manga|comic|capítulos)\s*$""")
     private val limit = Semaphore(3)
@@ -43,7 +45,7 @@ internal object WebComics {
     internal fun pageImages(doc: Document): List<String?> {
         if (gated(doc)) return emptyList()
         PublishedImages.uchuPages(doc.select("script"), null)?.let { return it.urls }
-        val nodes = doc.select("#cc-comic, #comic img, .reading-content img, #readerarea img, .reader-area img, .chapter-pages img, [itemprop=comicPanel] img, img.wp-manga-chapter-img, #pages img, img.manga-page")
+        val nodes = doc.select("#cc-comic, #comic img, .reading-content img, #readerarea img, .reader-area img, .chapter-pages img, [itemprop=comicPanel] img, img.wp-manga-chapter-img, .webcomic-page img, #pages img, img.manga-page")
         return nodes.map { PublishedImages.imageUrl(it) }.takeIf { it.any { url -> url != null } }.orEmpty()
     }
 
@@ -58,7 +60,7 @@ internal object WebComics {
             val n = number.find(label)?.groupValues?.get(1)?.takeUnless { label.contains("guest",true) }
             // Archive address survives process death, so single-page document groups can be rebuilt.
             val id = if (pages.isEmpty()) url else work.url + "\n" + url
-            chapters += ChapterLink(id,label,n,null,lang,url,work.source,pages.size.takeIf { it > 0 })
+            chapters += ChapterLink(id,label,n,volume.find(label)?.groupValues?.get(1),lang,url,work.source,pages.size.takeIf { it > 0 })
             if (pages.isNotEmpty()) pageLists[url] = pages
         }
         if (sections.isNotEmpty()) {
@@ -98,14 +100,31 @@ internal object WebComics {
         doc.selectFirst("h1.entry-title, .post-title h1, [itemprop=name].series-title")?.text(),
         doc.selectFirst("meta[property=og:site_name]")?.attr("content")?.takeIf { doc.selectFirst(".cc-storyline-header") != null },
         doc.selectFirst("meta[property=og:title]")?.attr("content"),doc.title(),doc.selectFirst("h1")?.text()
-    ).filterNotNull().map { it.replace(seriesSuffix,"").trim() }.firstOrNull { PublishedTitle.valid(it) && it.lowercase() !in setOf("archive","chapters","home") }
+    ).filterNotNull().map { it.replace(seriesSuffix,"").trim() }.map { name ->
+        val halves = name.split(" - ",limit=2); if (halves.size == 2 && halves.first().equals(halves.last(),true)) halves.first() else name
+    }.firstOrNull { PublishedTitle.valid(it) && it.lowercase() !in setOf("archive","chapters","home") }
 
     internal suspend fun inspect(work: Work): WorkInspection {
         val doc = document(work.url) ?: return WorkInspection(work,ChapterResult(emptyList(),Status.ERROR,false))
-        var (chapters, pageLists) = index(doc,work)
-        if (chapters.isEmpty()) rendered(doc)?.let { val parsed = index(it,work); chapters = parsed.first; pageLists = parsed.second }
+        val chapters = linkedMapOf<String,ChapterLink>()
+        val pageLists = linkedMapOf<String,List<String>>()
+        val visited = mutableSetOf<String>()
+        var current = doc
+        var partial: String? = null
+        while (visited.add(current.location())) {
+            var parsed = index(current,work)
+            if (parsed.first.isEmpty()) rendered(current)?.let { parsed = index(it,work) }
+            parsed.first.forEach { chapters[it.url] = it }
+            pageLists.putAll(parsed.second)
+            val next = current.select(".pagination a[rel=next], .wp-pagenavi a.nextpostslink, a.next.page-numbers, link[rel=next]")
+                .mapNotNull { pub(it,"href") }.firstOrNull { WebPublic.owner(it,work.source) != null } ?: break
+            val nextDoc = if (next in visited || visited.size >= 20) null else document(next)
+            if (nextDoc == null || nextDoc.location() in visited) { partial = "Chapter index continuation remains"; break }
+            current = nextDoc
+        }
         if (pageLists.isNotEmpty()) archives[work.url] = Cached(System.nanoTime(),pageLists)
-        return WorkInspection(work,ChapterResult(chapters,if (chapters.isEmpty()) Status.EMPTY else Status.OK,false))
+        return WorkInspection(work,ChapterResult(ChapterOrder.sorted(chapters.values.toList()),
+            if (chapters.isEmpty()) Status.EMPTY else Status.OK,false,partial))
     }
 
     suspend fun chapter(link: ChapterLink): ReaderResult {
@@ -159,15 +178,22 @@ internal object WebComics {
     private suspend fun fromSearch(query: String): List<Candidate> {
         val url = "https://html.duckduckgo.com/html/".toHttpUrlOrNull()!!.newBuilder()
             .addQueryParameter("q","$query manga comic chapters archive").build()
-        val doc = document(url.toString()) ?: return emptyList()
-        return doc.select("a.result__a[href]").mapNotNull { el ->
+        val doc = document(url.toString())
+        val found = doc?.select("a.result__a[href]").orEmpty().mapNotNull { el ->
             val link = pub(el,"href")?.toHttpUrlOrNull() ?: return@mapNotNull null
             val target = if (link.host.endsWith("duckduckgo.com")) link.queryParameter("uddg") else link.toString()
             target?.takeIf { WebPublic.source(it) != null }?.let { Candidate(it) }
         }
+        if (found.isNotEmpty()) return found
+        val rss = "https://www.bing.com/search".toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("format","rss").addQueryParameter("q","$query manga comic chapters archive").build()
+        val response = fetchPublic(WebPublic.client,rss.toString(),"application/rss+xml, application/xml",publicRedirects=true)
+        if (response.status != Status.OK) return emptyList()
+        return Jsoup.parse(response.body,rss.toString(),org.jsoup.parser.Parser.xmlParser())
+            .select("item > link").map { it.text().trim() }.filter { WebPublic.source(it) != null }.map { Candidate(it) }
     }
 
-    private suspend fun probe(candidate: Candidate, query: String, genre: Boolean): Work? {
+    private suspend fun probe(candidate: Candidate, query: String, genre: Boolean, direct: Boolean = false): Work? {
         val landing = document(candidate.url) ?: return null
         if (WebPublic.source(landing.location()) == null) return null
         val archive = landing.select("a[href]").firstOrNull { it.text().trim().lowercase() in
@@ -181,27 +207,61 @@ internal object WebComics {
             val artists = candidate.artists + doc.select("[itemprop=author], .author-content a, .artist-content a").eachText()
             val work = Work(name,doc.location(),source.name,candidate.cover ?: doc.selectFirst("meta[property=og:image]")?.let { pub(it,"content") },
                 doc.select("html").attr("lang").ifBlank { if (candidate.name != null) "en" else "" }.takeIf(String::isNotBlank),
-                genres=tags.distinct(),artists=artists.distinct())
-            if (!genre && !CatalogPolicy.titleMatches(work,query)) return null
+                aliases=WorkReferences.aliases(doc), genres=tags.distinct(),artists=artists.distinct(),
+                references=WorkReferences.fromDocument(doc) + if (direct) listOf("web-index:" + CatalogPolicy.canonical(candidate.url)) else emptyList())
+            if (!direct && !genre && !CatalogPolicy.titleMatches(work,query)) return null
             val (rows,groups) = index(doc,work)
             if (rows.isEmpty()) return null
-            if (groups.isNotEmpty()) archives[work.url] = Cached(System.nanoTime(),groups)
-            return work
+            for (sample in rows.take(2)) {
+                val docs = groups[sample.url]
+                val readable = if (!docs.isNullOrEmpty()) pageImage(docs.first()) != null
+                    else chapter(sample).chapter?.pages?.any { it != null } == true
+                if (readable) {
+                    if (groups.isNotEmpty()) archives[work.url] = Cached(System.nanoTime(),groups)
+                    return work
+                }
+            }
+            return null
         }
         val doc = archive?.let { document(it.absUrl("href")) }
         return doc?.let { check(it) } ?: check(landing) ?: rendered(doc ?: landing)?.let { check(it) }
     }
 
-    suspend fun search(query: String, genre: Boolean): List<Work> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String, genre: Boolean, onWork: suspend (Work) -> Unit = {}): List<Work> = coroutineScope {
         val key = "$genre|${CatalogPolicy.titleKey(query)}"
-        if (query.trim().length < 2) return@withContext emptyList()
-        results[key]?.takeIf { it.fresh() }?.let { return@withContext it.data }
-        val internet = async { fromSearch(query) }
-        val candidates = (fromDirectory(query,genre).take(6) + internet.await().take(9)).distinctBy { CatalogPolicy.canonical(it.url) }
-        val found = candidates.map { candidate -> async {
-            limit.withPermit { withTimeoutOrNull(12_000) { probe(candidate,query,genre) } }
-        } }.awaitAll().filterNotNull().distinctBy { CatalogPolicy.canonical(it.url) }
-        if (found.isNotEmpty()) results[key] = Cached(System.nanoTime(),found)
-        found
+        if (query.trim().length < 2) return@coroutineScope emptyList()
+        results[key]?.takeIf { it.fresh() }?.let { cached ->
+            cached.data.forEach { onWork(it) }
+            return@coroutineScope cached.data
+        }
+        if (WebPublic.source(query) != null) {
+            val work = withContext(Dispatchers.IO) { withTimeoutOrNull(18_000) { probe(Candidate(query),query,false,direct=true) } }
+            if (work != null) onWork(work)
+            return@coroutineScope listOfNotNull(work)
+        }
+        val ready = Channel<Work>(capacity = 16)
+        val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val producer = launch(Dispatchers.IO) {
+            suspend fun probeAll(candidates: List<Candidate>) = coroutineScope {
+                candidates.forEach { candidate ->
+                    if (seen.add(CatalogPolicy.canonical(candidate.url))) launch {
+                        val found = limit.withPermit { withTimeoutOrNull(18_000) { probe(candidate,query,genre) } }
+                        if (found != null) ready.send(found)
+                    }
+                }
+            }
+            try {
+                coroutineScope {
+                    launch { probeAll(fromDirectory(query,genre).take(6)) }
+                    launch { probeAll(fromSearch(query).take(9)) }
+                }
+            } finally { ready.close() }
+        }
+        val works = linkedMapOf<String,Work>()
+        for (work in ready) {
+            if (works.putIfAbsent(CatalogPolicy.canonical(work.url),work) == null) onWork(work)
+        }
+        producer.join()
+        works.values.toList().also { if (it.isNotEmpty()) results[key] = Cached(System.nanoTime(),it) }
     }
 }

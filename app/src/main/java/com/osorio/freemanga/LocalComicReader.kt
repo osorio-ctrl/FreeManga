@@ -105,7 +105,7 @@ internal fun LocalComicReader(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("reading-progress", 0) }
     var mode by remember { mutableStateOf(prefs.getString("view-mode", "vertical") ?: "vertical") }
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(work?.url) { mutableStateOf(false) }
     var menuTab by remember(work?.url) { mutableIntStateOf(0) }
     val zoom = remember(progressKey, mode, pages.isEmpty()) { ReaderZoom() }
     var horizontalAspect by remember(progressKey, mode) { mutableStateOf<Float?>(null) }

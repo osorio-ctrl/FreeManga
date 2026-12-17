@@ -34,8 +34,9 @@ class WebComicsTest {
     @Test fun liveIndependentPublishersFromDiscoveryToImage() {
         assumeTrue(System.getenv("FREEMANGA_LIVE_WEB") == "1")
         runBlocking {
-            for (title in listOf("Devil's Candy","Sleepless Domain")) {
-                val edition = WebComics.search(title,false).first { it.title == title && Sources.match(it.url) == null }
+            val direct = "https://www.peppercarrot.com/en/webcomics/index.html"
+            for (title in listOf("Devil's Candy","Sleepless Domain",direct)) {
+                val edition = WebComics.search(title,false).first { (title == direct || it.title == title) && Sources.match(it.url) == null }
                 val rows = WrapperExtractor().chapters(edition).chapters
                 assertTrue(rows.size > 5)
                 for (row in listOf(rows.first(),rows.last())) {
