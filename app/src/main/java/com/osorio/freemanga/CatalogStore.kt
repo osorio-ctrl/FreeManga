@@ -122,7 +122,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
             return Work(o.getString("title"),o.getString("url"),o.getString("source"),o.optString("cover").ifBlank{null},
                 o.optString("language").ifBlank{null},strings("aliases"), o.optString("category"), strings("genres"), strings("artists"), ranks, o.optBoolean("verified"), strings("references"), strings("translations"))
         }
-        fun valid(w:Work)=Sources.match(w.url)?.name==w.source
+        fun valid(w:Work)=WebPublic.owner(w.url,w.source) != null
         private fun encodeChapter(c:ChapterLink)=JSONObject().put("id",c.id).put("title",c.title).put("number",c.number.orEmpty())
             .put("volume",c.volume.orEmpty()).put("language",c.language.orEmpty()).put("url",c.url).put("source",c.source).put("pages", c.expectedPages ?: -1).put("publishedNumber",c.publishedNumber)
         private fun decodeChapter(o:JSONObject)=ChapterLink(o.getString("id"),o.getString("title"),o.optString("number").ifBlank{null},
@@ -177,7 +177,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
      * Never change work identity or mark a failed inspection as successful. */
     internal fun saveInspection(requested:Work,inspection:WorkInspection){
         val work=inspection.work
-        val source=Sources.match(requested.url)?:return
+        val source=WebPublic.owner(requested.url,requested.source)?:return
         if(!valid(requested)||!valid(work)||requested.source!=work.source||workKey(requested)!=workKey(work))return
         if(inspection.chapters.status in setOf(Status.BLOCKED,Status.ERROR))return
         val db=writableDatabase
@@ -195,7 +195,7 @@ class CatalogStore(context:Context):SQLiteOpenHelper(context.applicationContext,
         db.beginTransaction()
         try{
             val validChapters = result.chapters.filter { chapter ->
-                Sources.match(chapter.url)?.name == chapter.source &&
+                WebPublic.owner(chapter.url,chapter.source) != null &&
                     (chapter.source == work.source || (work.source == "MangaDex" &&
                         MangaDexSupport.externalChapter(chapter.url, chapter.title, chapter.number, chapter.volume, chapter.language) != null))
             }

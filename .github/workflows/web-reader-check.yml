@@ -1,0 +1,25 @@
+name: Verify reader discovery
+on: [push]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/diagnostics/web-reader-discovery'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle -p catalog-indexer test
+      - run: gradle :app:testDebugUnitTest
+      - name: Verify independent publisher archives and page bytes
+        env:
+          FREEMANGA_LIVE_WEB: '1'
+        run: |
+          gradle -p catalog-indexer test --rerun-tasks --tests '*WebComicsTest.liveIndependentPublishersFromDiscoveryToImage'
+          cat catalog-indexer/build/test-results/test/TEST-*WebComicsTest.xml

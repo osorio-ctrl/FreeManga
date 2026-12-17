@@ -41,6 +41,8 @@ private val messages=mapOf(
     "Borrar del historial" to ("Apagar do histórico" to "Remove from history"),
     "Foro" to ("Fórum" to "Forum"),
     "Respuestas" to ("Respostas" to "Replies"),
+    "Sin obras semejantes por ahora" to ("Ainda não há obras semelhantes" to "No similar series yet"),
+    "Obras semejantes" to ("Obras semelhantes" to "Similar series"),
     "Comentarios" to ("Comentários" to "Comments"),
     "Obra" to ("Obra" to "Series"),
     "Tipo de obra" to ("Tipo de obra" to "Series type"),

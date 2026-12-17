@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class ReadableChapter(val pages:List<String?>,val credit:String,val referer:String?=null,
-    val fallbackPages: List<String?> = emptyList())
+    val fallbackPages: List<String?> = emptyList(), val pageDocuments: Boolean = false)
 data class ReaderResult(val chapter:ReadableChapter?=null,val reason:String?=null,val status:Status=Status.ERROR,
     val redirected: ChapterLink? = null)
 
@@ -45,6 +45,7 @@ class ChapterReader internal constructor(private val client:OkHttpClient) {
     }
 
     suspend fun load(chapter:ChapterLink):ReaderResult=withContext(Dispatchers.IO){
+        if (chapter.source.startsWith("Web · ")) return@withContext WebComics.chapter(chapter)
         if(Sources.match(chapter.url)?.name!=chapter.source)
             return@withContext ReaderResult(reason="El enlace no pertenece a esta fuente.")
         if (chapter.source != "MangaDex") {
