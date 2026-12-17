@@ -73,14 +73,46 @@ class WebComicsTest {
             for (chapter in chapters) assertEquals(2,extractor.chapter(chapter).chapter!!.pages.size)
         }
     }
+    private fun liveClient(): okhttp3.OkHttpClient {
+        val proxy = System.getenv("FREEMANGA_TEST_PROXY")?.let { address ->
+            val uri = java.net.URI(address)
+            java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress(uri.host,uri.port))
+        }
+        val client = WebPublic.client.newBuilder().apply { if (proxy != null) proxy(proxy) }.build()
+        return client
+    }
+
+    @Test fun findsAnUncataloguedPublisherGenre() {
+        assumeTrue(System.getenv("FREEMANGA_LIVE_WEB") == "1")
+        runBlocking {
+            val extractor = WebComicExtractor(liveClient())
+            val topic = "Fairytale"
+            assertFalse(GenreTags.recognized(topic))
+            val edition = extractor.search(topic,false).first { topic in it.genres }
+            val rows = extractor.inspect(edition).chapters.chapters
+            assertTrue(rows.size > 1)
+            assertNotNull(extractor.chapter(rows.first()).chapter)
+            println("Publisher genre '$topic': ${edition.title}, ${rows.size} entries")
+        }
+    }
+
+    @Test fun openWebTitleOutsideTheDirectory() {
+        assumeTrue(System.getenv("FREEMANGA_LIVE_WEB") == "1")
+        runBlocking {
+            val extractor = WebComicExtractor(liveClient())
+            val works = extractor.search("Pepper&Carrot", false)
+            val selected = works.first { Sources.host(it.url) == "peppercarrot.com" && it.language == "en" }
+            val chapters = extractor.inspect(selected).chapters.chapters
+            assertTrue(chapters.size >= 39)
+            assertTrue(extractor.chapter(chapters.first()).chapter!!.pages.size >= 4)
+            println("Web title search: ${selected.title}, ${chapters.size} entries on ${selected.url}")
+        }
+    }
+
     @Test fun liveIndependentPublishersFromDiscoveryToImage() {
         assumeTrue(System.getenv("FREEMANGA_LIVE_WEB") == "1")
         runBlocking {
-            val proxy = System.getenv("FREEMANGA_TEST_PROXY")?.let { address ->
-                val uri = java.net.URI(address)
-                java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress(uri.host,uri.port))
-            }
-            val client = WebPublic.client.newBuilder().apply { if (proxy != null) proxy(proxy) }.build()
+            val client = liveClient()
             val extractor = WebComicExtractor(client)
             val direct = "https://www.peppercarrot.com/en/webcomics/index.html"
             for (title in listOf("Devil's Candy","Sleepless Domain",direct)) {

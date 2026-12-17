@@ -222,8 +222,18 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
         }
     }
 
-    private suspend fun fromSearch(query: String, rssOnly: Boolean): List<Candidate> {
-        if (!rssOnly) {
+    private enum class SearchEngine { BRAVE, DUCKDUCKGO, BING }
+
+    private suspend fun fromSearch(query: String, engine: SearchEngine): List<Candidate> {
+        if (engine == SearchEngine.BRAVE) {
+            val url = "https://search.brave.com/search".toHttpUrlOrNull()!!.newBuilder()
+                .addQueryParameter("q","\"$query\" webcomic").build()
+            return document(url.toString())?.select(".snippet > a[href], a.result-header[href]")
+                .orEmpty().mapNotNull { anchor ->
+                    pub(anchor,"href")?.takeIf { WebPublic.source(it) != null }?.let { Candidate(it) }
+                }.distinctBy { it.url }
+        }
+        if (engine == SearchEngine.DUCKDUCKGO) {
             val url = "https://html.duckduckgo.com/html/".toHttpUrlOrNull()!!.newBuilder()
                 .addQueryParameter("q","$query manga comic chapters archive").build()
             val doc = document(url.toString())
@@ -247,7 +257,7 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
         val landing = page ?: document(candidate.url) ?: return null
         if (WebPublic.source(landing.location()) == null) return null
         val archive = landing.select("a[href]").firstOrNull { it.text().trim().lowercase() in
-            setOf("archive","archives","chapter list","lista de capítulos","chapters","capítulos","archivo") &&
+            setOf("archive","archives","chapter list","lista de capítulos","chapters","capítulos","archivo","webcomics","all episodes") &&
             Sources.host(it.absUrl("href")) == Sources.host(landing.location()) && it.absUrl("href") != landing.location() }
         suspend fun check(doc: Document): Work? {
             val source = WebPublic.source(doc.location()) ?: return null
@@ -338,7 +348,11 @@ internal open class WebComicExtractor(private val client: okhttp3.OkHttpClient) 
             try {
                 coroutineScope {
                     launch { probeAll(fromDirectory(query,genre).take(6)) }
-                    launch { if (!probeAll(fromSearch(query,false).take(9))) probeAll(fromSearch(query,true).take(9)) }
+                    launch {
+                        for (engine in SearchEngine.entries) {
+                            if (probeAll(fromSearch(query,engine).take(6))) break
+                        }
+                    }
                 }
             } finally { ready.close() }
         }
