@@ -1,6 +1,7 @@
 package com.osorio.freemanga
 
 import android.content.Context
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.dp
@@ -57,8 +58,20 @@ class FavoriteDeviceTest {
         }
         ActivityScenario.launch(MainActivity::class.java).use {
             control("Biblioteca").performClick()
-            control(remove).performTouchInput { click() }
-            compose.waitUntil(10_000) { favoriteWorks(context).map { it.url } == listOf(existing.url) }
+            compose.waitUntil(15_000) {
+                compose.onAllNodes(hasContentDescription("Favoritos") and isSelected()).fetchSemanticsNodes().size == 1
+            }
+            // Library navigation moves the whole pager after the new tab is composed.
+            compose.mainClock.advanceTimeBy(500)
+            compose.waitForIdle()
+            val heart = control(remove).assertIsDisplayed()
+            val bounds = heart.fetchSemanticsNode().boundsInRoot
+            val controlsAtTap = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
+                .filter { it.boundsInRoot.contains(bounds.center) }
+                .flatMap { if (SemanticsProperties.ContentDescription in it.config) it.config[SemanticsProperties.ContentDescription] else emptyList() }
+            heart.performTouchInput { click() }
+            compose.waitForIdle()
+            assertEquals("Tap at $bounds, controls $controlsAtTap", listOf(existing.url), favoriteWorks(context).map { it.url })
             control("Historial").performClick()
             control(add).assertIsDisplayed()
         }
