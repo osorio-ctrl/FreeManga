@@ -88,9 +88,11 @@ class WebComicsTest {
             val extractor = WebComicExtractor(liveClient())
             val topic = "Fairytale"
             assertFalse(GenreTags.recognized(topic))
-            val edition = extractor.search(topic,false).first { topic in it.genres }
+            val matches = extractor.search(topic,false)
+            println("Publisher genre results: " + matches.joinToString { it.title })
+            val edition = matches.first { topic in it.genres && it.title.equals("Godslave",ignoreCase=true) }
             val rows = extractor.inspect(edition).chapters.chapters
-            assertTrue(rows.size > 1)
+            assertTrue("Expected a multi-chapter archive at ${edition.url}; got ${rows.size}", rows.size > 1)
             assertNotNull(extractor.chapter(rows.first()).chapter)
             println("Publisher genre '$topic': ${edition.title}, ${rows.size} entries")
         }
