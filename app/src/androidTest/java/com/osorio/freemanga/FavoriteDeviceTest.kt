@@ -9,6 +9,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 
@@ -69,6 +70,7 @@ class FavoriteDeviceTest {
             val controlsAtTap = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
                 .filter { it.boundsInRoot.contains(bounds.center) }
                 .flatMap { if (SemanticsProperties.ContentDescription in it.config) it.config[SemanticsProperties.ContentDescription] else emptyList() }
+            assertFalse("Navigation covers the favorite action: $controlsAtTap", "Inicio" in controlsAtTap || "Biblioteca" in controlsAtTap || "Cuenta" in controlsAtTap)
             heart.performTouchInput { click() }
             compose.waitForIdle()
             assertEquals("Tap at $bounds, controls $controlsAtTap", listOf(existing.url), favoriteWorks(context).map { it.url })

@@ -1167,7 +1167,7 @@ class MainActivity : ComponentActivity() {
         }else{
             Icon(Icons.Outlined.MenuBook,null,modifier=Modifier.align(Alignment.Center).size(32.dp),tint=Green)
         }
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC263D2F)))).padding(start=6.dp,end=if(showSave)46.dp else 6.dp,top=18.dp,bottom=7.dp)){
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC263D2F)))).padding(start=if(showSave && !deleting)48.dp else 6.dp,end=6.dp,top=18.dp,bottom=7.dp)){
             Column {
                 if (showLanguage && w.language != null) Text(ReadingLanguages.label(w.language),
                     color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -1182,7 +1182,7 @@ class MainActivity : ComponentActivity() {
         Box(Modifier.matchParentSize().then(gesture).semantics { contentDescription = description })
         if (showSave && !deleting) {
             IconToggleButton(checked = saved, onCheckedChange = { onSave() },
-                modifier = Modifier.align(Alignment.BottomEnd).size(48.dp)) {
+                modifier = Modifier.align(Alignment.BottomStart).size(48.dp)) {
                 Box(Modifier.size(31.dp).background(Paper, CircleShape), contentAlignment = Alignment.Center) {
                     Icon(if (saved) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         tr(if (saved) "Quitar de favoritos: " else "Añadir a favoritos: ") + w.title,
