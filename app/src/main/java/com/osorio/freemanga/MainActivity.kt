@@ -231,12 +231,12 @@ class MainActivity : ComponentActivity() {
             navigate(destination)
         }
     }
-    var mangaGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    var mangaGenres by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var mangaKind by rememberSaveable { mutableStateOf<String?>(null) }
     fun browseGenre(genre: String) {
         clearSearch()
         search = false
-        mangaGenre = genre.takeUnless { it == "@all" }
+        mangaGenres = ArrayList(listOfNotNull(genre.takeUnless { it == "@all" }))
         mangaKind = null
         navigate(1)
     }
@@ -324,18 +324,38 @@ class MainActivity : ComponentActivity() {
     }
     var feedBatch by remember(feedSession){mutableStateOf(LiveCatalogSession.Batch(emptyList(),true,0,false))}
     var feedLoading by remember(feedSession){mutableStateOf(false)}
-    val requestedTag = mangaGenre?.let(officialByKey::get)
-    var genrePage by remember(requestedTag) { mutableIntStateOf(1) }
-    var genreNext by remember(requestedTag) { mutableStateOf<Int?>(1) }
-    var genreWorks by remember(requestedTag) { mutableStateOf(emptyList<Work>()) }
-    var genreLoading by remember(requestedTag) { mutableStateOf(false) }
-    LaunchedEffect(requestedTag, genrePage) {
-        val tag = requestedTag ?: return@LaunchedEffect
+    LaunchedEffect(enabledContent) {
+        mangaGenres = ArrayList(mangaGenres.filter { it !in ContentPreferences.categories || it in enabledContent })
+    }
+    val requestedTags = remember(mangaGenres, officialByKey, language, enabledContent) {
+        mangaGenres.filter { it !in ContentPreferences.categories || it in enabledContent }
+            .mapNotNull(officialByKey::get).filter { language == "es" }
+    }
+    var genreRequest by remember(requestedTags) { mutableIntStateOf(0) }
+    var genreNext by remember(requestedTags) { mutableStateOf(requestedTags.associateWith { 1 }) }
+    var genreWorks by remember(requestedTags) { mutableStateOf(emptyList<Work>()) }
+    var failedGenrePages by remember(requestedTags) { mutableStateOf(emptyMap<ZonaGenre, Int>()) }
+    var genreLoading by remember(requestedTags) { mutableStateOf(requestedTags.isNotEmpty()) }
+    LaunchedEffect(requestedTags, genreRequest) {
+        if (requestedTags.isEmpty()) return@LaunchedEffect
         genreLoading = true
         try {
-            val result = zona.genrePage(tag, genrePage)
-            genreWorks = CatalogPolicy.unique(genreWorks + result.works.map { it.copy(genres = it.genres + tag.label) })
-            genreNext = result.next?.toIntOrNull()
+            val pages = genreNext.toList()
+            for (batch in pages.chunked(3)) {
+                val replies = coroutineScope {
+                    batch.map { (tag, page) -> async { tag to zona.genrePage(tag, page) } }.map { it.await() }
+                }
+                for ((tag, result) in replies) {
+                    val page = genreNext.getValue(tag)
+                    genreNext = genreNext - tag
+                    if (result.status in setOf(Status.ERROR, Status.BLOCKED)) {
+                        failedGenrePages = failedGenrePages + (tag to page)
+                    } else {
+                        genreWorks = genreWorks + result.works.map { it.copy(genres = (it.genres + tag.label).distinct()) }
+                        result.next?.toIntOrNull()?.takeIf { it > page }?.let { genreNext = genreNext + (tag to it) }
+                    }
+                }
+            }
         } finally { genreLoading = false }
     }
     val initialHomeIndex = remember(language) { CatalogLocalIndex(localized(StarterCatalog.works), language) }
@@ -345,13 +365,10 @@ class MainActivity : ComponentActivity() {
             CatalogLocalIndex(localized(feedSeed + feedBatch.works), language).also { it.shelves }
         }
     }
-    val genreIndex by produceState<Pair<ZonaGenre?, CatalogLocalIndex>?>(null, requestedTag, genreWorks,
-        homeIndex, language, correctedMetadata, zonaMetadata) {
-        value = requestedTag?.let { tag ->
-            withContext(Dispatchers.Default) {
-                val records = homeIndex.shelves[tag.key].orEmpty().flatMap(homeIndex.identity::editions)
-                tag to CatalogLocalIndex(localized(records + genreWorks), language).also { it.shelves }
-            }
+    val genreIndex by produceState(homeIndex, homeIndex, genreWorks, language, correctedMetadata, zonaMetadata) {
+        value = if (genreWorks.isEmpty()) homeIndex else withContext(Dispatchers.Default) {
+            val editions = homeIndex.works.flatMap(homeIndex.identity::editions)
+            CatalogLocalIndex(editions + localized(genreWorks), language).also { it.shelves }
         }
     }
     val topChecks = remember(popularWorks, feedSeed, feedBatch.works, genreWorks) {
@@ -904,13 +921,20 @@ class MainActivity : ComponentActivity() {
                     val bottomSpace = if (page in 0..1 || page == 6) systemBottom + 74.dp else systemBottom + 16.dp
                     when(page){
                         0,1->HomeCatalog(
-                            if (page == 1) genreIndex?.takeIf { it.first == requestedTag }?.second ?: homeIndex else homeIndex, if (page == 1 && requestedTag != null) genreLoading else feedLoading,
-                            hasMore = if (page == 1 && requestedTag != null) genreNext != null else feedBatch.hasMore,
-                            sourcesFailed = feedBatch.unavailable > 0,
-                            onRetry = { retryCatalog++ },
+                            if (page == 1 && requestedTags.isNotEmpty()) genreIndex else homeIndex,
+                            refreshing = if (page == 1 && requestedTags.isNotEmpty()) genreLoading else feedLoading,
+                            hasMore = if (page == 1 && requestedTags.isNotEmpty()) genreNext.isNotEmpty() else feedBatch.hasMore,
+                            sourcesFailed = if (page == 1 && requestedTags.isNotEmpty()) failedGenrePages.isNotEmpty() else feedBatch.unavailable > 0,
+                            onRetry = {
+                                if (page == 1 && requestedTags.isNotEmpty()) {
+                                    genreNext = genreNext + failedGenrePages
+                                    failedGenrePages = emptyMap()
+                                    genreRequest++
+                                } else retryCatalog++
+                            },
                             onMore = {
-                                if (page == 1 && requestedTag != null) {
-                                    if (!genreLoading) genreNext?.let { if (it != genrePage) genrePage = it }
+                                if (page == 1 && requestedTags.isNotEmpty()) {
+                                    if (!genreLoading && genreNext.isNotEmpty()) genreRequest++
                                 } else moreFeed()
                             },
                             topSpace = topSpace, bottomSpace = bottomSpace, isSaved=isSaved,
@@ -921,7 +945,7 @@ class MainActivity : ComponentActivity() {
                             harvested = mango.harvested, showHarvest = mango.harvested > shownHarvest,
                             onHarvestShown = { shownHarvest = mango.harvested },
                             activePage = pager.settledPage == page && feedMotion && !searchOpen,
-                            genre = mangaGenre, kind = mangaKind, onGenre = { mangaGenre = it },
+                            genres = mangaGenres, kind = mangaKind, onGenres = { mangaGenres = ArrayList(it) },
                             onKind = { mangaKind = it }, onBrowseGenre = ::browseGenre)
                         2->NewsScreen(filteredNews, newsLoading, animeNews, mangaNews,
                             onAnime = { animeNews = !animeNews }, onManga = { mangaNews = !mangaNews },
@@ -1225,7 +1249,7 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
     articles: List<Article>, onArticle: (Article) -> Unit,
     mixed: Boolean, popularWorks: List<Work>, activePage: Boolean,
     official: Map<String, ZonaGenre>, enabledContent: Set<String>, pagesRead: Int, harvested: Int, showHarvest: Boolean, onHarvestShown: () -> Unit,
-    genre: String?, kind: String?, onGenre: (String?) -> Unit, onKind: (String?) -> Unit, onBrowseGenre: (String) -> Unit,
+    genres: List<String>, kind: String?, onGenres: (List<String>) -> Unit, onKind: (String?) -> Unit, onBrowseGenre: (String) -> Unit,
 ) {
     val language = LocalAppLanguage.current
     val visibility by produceState(emptyList<Work>() to emptyMap<String, List<Work>>(), index, enabledContent, official, mixed) {
@@ -1233,7 +1257,7 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
             val admitted = index.works.filter { work -> ContentPreferences.allows(work, enabledContent) &&
                 index.identity.editions(work).all { enabledContent.containsAll(ContentPreferences.restrictions(it)) } }
             val allowed = admitted.mapTo(hashSetOf(), CatalogStore::workKey)
-            val shelves = index.shelves.filterKeys { it.startsWith("@") || official.isEmpty() || it in official }
+            val shelves = index.shelves.filterKeys { !mixed || it.startsWith("@") || official.isEmpty() || it in official }
                 .mapValues { (_, works) -> works.filter { CatalogStore.workKey(it) in allowed } }
                 .filterValues { it.isNotEmpty() }
             admitted to shelves
@@ -1243,12 +1267,9 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
     val shelfScroll = rememberLazyListState()
     val gridScroll = rememberLazyGridState()
     val flat = !mixed
-    val entries by produceState(emptyList<Work>(), admitted, shelves, genre, kind, mixed) {
-        value = withContext(Dispatchers.Default) {
-            if (mixed) admitted else {
-                val scope = genre?.let { shelves[it].orEmpty() } ?: admitted
-                if (kind == null) scope else scope.filter { workKind(it) == kind }
-            }
+    val entries by produceState(emptyList<Work>(), admitted, genres, kind, mixed) {
+        value = if (mixed) admitted else withContext(Dispatchers.Default) {
+            admitted.filter { work -> (kind == null || workKind(work) == kind) && matchesCatalogGenres(work, genres) }
         }
     }
     val allLabel = tr("Todas las obras")
@@ -1256,33 +1277,37 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
     fun label(key: String) = when (key) {
         "@all" -> allLabel
         "@unknown" -> unknownLabel
-        else -> official[key]?.label ?: GenreTags.label(key, language)
+        else -> if (GenreTags.recognized(key)) GenreTags.label(key, language) else official[key]?.label ?: GenreTags.label(key, language)
     }
-    LaunchedEffect(genre, kind) {
+    LaunchedEffect(genres, kind) {
         gridScroll.scrollToItem(0)
     }
 
     if (flat) {
-        AutoPage(activePage, hasMore && !refreshing, entries.size, { gridScroll.nearEnd() }, onMore)
+        AutoPage(activePage, hasMore && !refreshing, entries.size, { gridScroll.nearEnd() && (genres.isEmpty() || gridScroll.canScrollBackward) }, onMore)
         LazyVerticalGrid(columns = GridCells.Adaptive(105.dp), state = gridScroll,
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(9.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(top = topSpace, bottom = bottomSpace)) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                val options = remember(shelves, genre, official, enabledContent) {
-                    (listOfNotNull(genre) + shelves.keys.filterNot { it == "@all" } + official.keys)
+                val options = remember(shelves, genres, official, enabledContent, language) {
+                    (genres + shelves.keys.filterNot { it == "@all" } + official.keys)
                         .distinct().filter { it !in ContentPreferences.categories || it in enabledContent }
+                        .associateWith(::label)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val types = listOf("Manga", "Manhwa", "Manhua", "Webtoon", "Cómic")
                     val translated = types.associateWith { tr(it) }
                     CatalogFilterButtons(tr("Tipo de obra"), kind, types, { translated[it] ?: it }, onKind)
-                    if (options.isNotEmpty()) CatalogFilterButtons(tr("Géneros"), genre, options, ::label, onGenre)
+                    if (options.isNotEmpty()) CatalogGenrePicker(options, genres, onGenres)
                 }
             }
             gridItems(entries, key = CatalogStore::workKey) { work ->
                 WorkCover(work, Modifier.fillMaxWidth().aspectRatio(.70f), isSaved(work), { onOpen(work) }, { onSave(work) })
+            }
+            if (genres.isNotEmpty() && hasMore && !refreshing) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                TextButton(onClick = onMore) { Text(tr("Más obras")) }
             }
             if (entries.isEmpty() && !refreshing && !hasMore) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 if (sourcesFailed) RetryCatalog(onRetry) else EndOfResults()
@@ -1295,6 +1320,12 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
             if (newsWindow < articles.size) newsWindow += 12
             if (hasMore && !refreshing) onMore()
         }
+        val rows = remember(shelves, official, language) {
+            val keys = sortedGenreKeys(shelves.keys.associateWith(::label), language)
+            (listOf("@all") + keys.filterNot { it.startsWith("@") } + "@unknown").mapNotNull { key ->
+                shelves[key]?.let { key to it }
+            }
+        }
         LazyColumn(Modifier.fillMaxSize(), state = shelfScroll,
             contentPadding = PaddingValues(bottom = bottomSpace), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item("featured") {
@@ -1303,23 +1334,22 @@ internal fun workCoverRequest(context: android.content.Context, work: Work, size
                 } }
                 FeaturedWorks(popularWorks, activePage && featuredVisible, enabledContent, pagesRead, harvested, showHarvest, onHarvestShown, isSaved, onOpen, onSave)
             }
-            val rows = shelves.entries.toList()
             val headlines = articles.take(newsWindow)
             for (i in 0 until maxOf(rows.size, headlines.size)) {
-                if (i < rows.size) item("shelf:" + rows[i].key) {
+                if (i < rows.size) item("shelf:" + rows[i].first) {
                     val row = rows[i]
                     val rowScroll = rememberLazyListState()
-                    AutoPage(activePage, hasMore && !refreshing, row.value.size,
+                    AutoPage(activePage, hasMore && !refreshing, row.second.size,
                         { rowScroll.firstVisibleItemIndex > 0 && rowScroll.nearEnd(4) }, onMore)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth().padding(start = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(label(row.key), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                            IconButton(onClick = { onBrowseGenre(row.key) }) {
+                            Text(label(row.first), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            IconButton(onClick = { onBrowseGenre(row.first) }) {
                                 Icon(Icons.Outlined.MoreVert, tr("Ver todas"), tint = Ink)
                             }
                         }
                         LazyRow(state = rowScroll, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            items(row.value, key = CatalogStore::workKey) { work ->
+                            items(row.second, key = CatalogStore::workKey) { work ->
                                 WorkCover(work, Modifier.width(112.dp).height(156.dp), isSaved(work), { onOpen(work) }, { onSave(work) })
                             }
                         }
