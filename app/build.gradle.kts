@@ -27,6 +27,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.osorio.freemanga"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 35
         versionCode = System.getenv("FREEMANGA_VERSION_CODE")?.toIntOrNull() ?: 1
@@ -65,6 +66,10 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.24.8")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

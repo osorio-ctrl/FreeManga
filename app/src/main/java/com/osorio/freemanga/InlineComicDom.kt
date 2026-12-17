@@ -26,7 +26,7 @@ internal class InlineComicDom(private val context: Context) {
         if (html.length > 1_000_000) return@withPermit null
         val sandbox = withContext(Dispatchers.Default) {
             Jsoup.parse(html).apply {
-                select("iframe,frame,base,object,embed,link,form,meta[http-equiv],script[src]").remove()
+                select("iframe,frame,base,object,embed,link,form,meta[http-equiv=refresh],script[src]").remove()
                 head().prependElement("meta").attr("http-equiv","Content-Security-Policy")
                     .attr("content","default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
             }.outerHtml()
@@ -44,6 +44,10 @@ internal class InlineComicDom(private val context: Context) {
                             domStorageEnabled = false
                         }
                         web.webViewClient = object : WebViewClient() {
+                            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                                if (continuation.isActive) continuation.resume(null)
+                                return true
+                            }
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
                                 WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(ByteArray(0)))
@@ -60,7 +64,6 @@ internal class InlineComicDom(private val context: Context) {
                     }
                 }
             } finally {
-                web.stopLoading()
                 web.destroy()
             }
         }

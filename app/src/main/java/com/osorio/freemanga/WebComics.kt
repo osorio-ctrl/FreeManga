@@ -38,8 +38,26 @@ internal object WebComics {
     }
 
     private suspend fun rendered(doc: Document): Document? {
-        if (doc.select("script:not([src])").none { it.data().isNotBlank() } || gated(doc)) return null
-        return renderInline?.invoke(doc.outerHtml())?.let { Jsoup.parse(it, doc.location()) }?.takeUnless(::gated)
+        val renderer = renderInline ?: return null
+        if (gated(doc)) return null
+        val copy = doc.clone()
+        val localScripts = copy.select("script[src]").filter { script ->
+            val url = pub(script,"src") ?: return@filter false
+            val path = url.toHttpUrlOrNull()?.encodedPath.orEmpty()
+            Sources.host(url) == Sources.host(doc.location()) &&
+                listOf("reader","chapter","comic").any { path.contains(it,true) }
+        }.take(3)
+        coroutineScope {
+            localScripts.map { script -> async {
+                script to fetchPublic(WebPublic.client,script.absUrl("src"),"application/javascript",250_000,sameHostRedirects=true)
+            } }.awaitAll().forEach { (script,reply) ->
+                if (reply.status == Status.OK && !reply.body.trimStart().startsWith("<")) {
+                    script.removeAttr("src").empty().appendChild(org.jsoup.nodes.DataNode(reply.body))
+                }
+            }
+        }
+        if (copy.select("script:not([src])").none { it.data().isNotBlank() }) return null
+        return renderer(copy.outerHtml())?.let { Jsoup.parse(it, doc.location()) }?.takeUnless(::gated)
     }
 
     internal fun pageImages(doc: Document): List<String?> {

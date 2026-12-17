@@ -23,3 +23,27 @@ jobs:
         run: |
           gradle -p catalog-indexer test --rerun-tasks --tests '*WebComicsTest.liveIndependentPublishersFromDiscoveryToImage'
           cat catalog-indexer/build/test-results/test/TEST-*WebComicsTest.xml
+  device:
+    if: github.ref == 'refs/heads/diagnostics/web-reader-discovery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: |
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: '35'
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: gradle :app:connectedDebugAndroidTest || { cat app/build/outputs/androidTest-results/connected/debug/*/*.xml; exit 1; }
